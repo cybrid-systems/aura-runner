@@ -1,10 +1,11 @@
 ## The profile on the nightly `a792cf81c` (2026-11-29): eight hours of live tick, and what is left after the env-index fix
 
 **This section replaces the `8004cc70b` profile below; the numbers there are
-kept for the record.** The repo's pin is `eab10a180`
-(`baseline/aura-baseline.json`); the numbers below were measured on
-`a792cf81c` (aura main HEAD, 2026-11-29T14:14Z, the newest nightly of that
-day), so they are one step ahead of the pin.
+kept for the record.** The repo's pin was `eab10a180` when this run
+started (the CI has since followed `d3e068277`); the numbers below were
+measured on `a792cf81c` (aura main HEAD, 2026-11-29T14:14Z, the newest
+nightly of that day), so they are one step ahead of the pin they were
+taken against.
 
 The run was an eight-hour long-stability soak, not a micro-benchmark: the
 same process that a player talks to (`core/main.aura`, the Aura core) was
