@@ -1,15 +1,183 @@
-# perf harness
+## The profile on the nightly `a792cf81c` (2026-11-29): eight hours of live tick, and what is left after the env-index fix
 
-Two aura-perf targets for this repository: the physics the server tick
-runs, and the autopilot the fairness gate runs.
+**This section replaces the `8004cc70b` profile below; the numbers there are
+kept for the record.** The repo's pin is `eab10a180`
+(`baseline/aura-baseline.json`); the numbers below were measured on
+`a792cf81c` (aura main HEAD, 2026-11-29T14:14Z, the newest nightly of that
+day), so they are one step ahead of the pin.
 
-    aura-perf autotune perf/spec.aura            ; the physics
-    aura-perf autotune perf/spec-autopilot.aura  ; the fairness gate
+The run was an eight-hour long-stability soak, not a micro-benchmark: the
+same process that a player talks to (`core/main.aura`, the Aura core) was
+driven for eight hours and sampled with `aura-perf` along the way.
 
-The target program is `lib/phys.aura`. The runtime set-codes the seed
-(`lib/phys.aura` + `perf/workload.aura`), so the defines a candidate
-rebinds - `nudge-flyers`, `step-poppers`, `collide-far?`, `pset` - live in
-the module the runtime mutates.
+```sh
+# the stack: the newest Aura runs the game core, the Node bridge serves the page
+aura-perf profile --pid <core_pid> --seconds 60 --out out/core-001
+# the load: perf/mine-run.aura (saturating) for the first hour,
+#           a browser-paced client (one tick per 16 ms) for the other seven
+```
+
+### The eight-hour outcome
+
+| what | first hour | last hour | verdict |
+|---|---|---|---|
+| tick round trip (p50, browser cadence) | 7.09 ms | 6.99 ms | **flat** (slope −0.0002 ms/min) |
+| tick round trip (p99) | 49.03 ms | 50.87 ms | **flat** (slope +0.005 ms/min) |
+| ticks delivered | — | **1 231 663** | 0 errors, 0 reconnects, 0 stalls |
+| core RSS | 260 MB (boot) | **2 968 MB** | **grows without bound** (+4.4 MB/min) |
+| core threads / file descriptors | 1 / 4 | 1 / 5 | stable |
+| bridge file descriptors | 22 | **68** | one leaked socket pair per browser connection |
+
+So the *timing* of eight hours of play is flat — no drift, no stalls, no
+errors — and the *memory* is not: the core ends the run with 2.9 GB
+resident that it never gives back.
+
+### The CPU: the node decode and a discarded assertion
+
+Self time of the live tick (60 s window, dwarf call graph, `cycles`, no
+degradation; two consecutive windows agree to 0.2 points):
+
+| symbol | self | what it is |
+|---|---|---|
+| `FlatAST::assemble_nodeview(unsigned int)` | **8.34% / 8.17%** | every node access rebuilds a fat `NodeView` (13 columns, 13 bounds checks) |
+| `Env::lookup_cell_index(std::string_view)` | 4.25% / 4.64% | the name-based cell lookup behind `set!` |
+| `__memcmpeq` | 4.59% / 4.47% | the string comparisons of that lookup |
+| `let_bind_kind_cached(...)` | 3.12% / 3.00% | the let-kind memo |
+| `try_eval_flat_hot(...)` | 3.07% / 2.90% | the flat-AST fast path |
+| `eval_flat_prepare_visit(...)` | 2.86% / 2.94% | per-visit preparation |
+| `file_reclaim_mark_value(...)` | 2.57% / 1.75% | the file-mode mark |
+| `reclaim_tw_unreachable(...)` | 1.73% + 0.86% | the file-mode sweep |
+
+The `#5654` fix (the per-call env index rebuild) is in this nightly, and it
+moved: `_Hash_bytes` 6.12% → **1.03%**, `Env::rebuild_symid_index` 4.16% →
+**gone**, `_Map_base<string,…>` 3.73% → **gone**. What is left on top is the
+node decode.
+
+Two of those are filed with the runtime:
+
+- **[aura#5659](https://github.com/cybrid-systems/aura/issues/5659)** —
+  `assemble_nodeview` is the top symbol of the live tick (8.2-8.3%), and
+  the lean view `#5532` added (`FlatAST::get_core()`) has **no caller in the
+  runtime** (only the benchmark uses it). The four columns the lean view
+  drops (`line`, `col`, `name_line`, `name_col`) are read only on diagnostic
+  paths.
+- **[aura#5660](https://github.com/cybrid-systems/aura/issues/5660)** —
+  `EnvFrame::ensure_dual_path_consistent()` runs after **every bind**,
+  re-resolving every binding name of the frame (`StringPool::resolve` +
+  string compare) and **throwing the verdict away** (only counters are
+  bumped). With children it is **10.47%** of the live tick; the check is
+  O(bindings) per bind, so a frame with n bindings pays O(n²).
+
+The call graph says where the rest goes (same window, `--children`):
+
+```
+ 84.70%  eval_flat_body            (the whole flat evaluation)
+ 45.43%   eval_flat_on_call
+ 36.69%    eval_flat_on_let_letrec -> let_bind_kind_cached 12.60%
+ 34.25%    eval_flat_on_closure
+ 32.01%   eval_flat_prepare_visit -> try_eval_flat_hot 25.63%
+ 17.49%   eval_flat_on_primitive
+ 12.12%   materialize_call_env     (the #5654 snapshot path)
+  6.68%   eval_flat_on_set -> Env::lookup_cell_index 5.14%
+ 10.47%  EnvFrame::ensure_dual_path_consistent   (assertion, verdict dropped)
+ 10.28%  FlatAST::get -> assemble_nodeview 8.73%
+```
+
+### The memory: `json-parse` leaks a hash table per parsed object
+
+The long-stability part of the soak is the memory curve. The core's
+resident size grows without bound — **260 MB at boot, 2 968 MB after eight
+hours (+4.4 MB/min, no plateau)** — and the growth is entirely on the
+glibc malloc heap (the module arenas, the string heap and the pair arena
+stay flat):
+
+```
+/proc/<core>/smaps, two samples 60 s apart
+  [heap]          401 408 kB -> 417 792 kB   (+16.4 MB/min)
+  anon mmap #1     91 492 kB ->  91 492 kB
+  anon mmap #2     84 440 kB ->  84 440 kB
+  anon mmap #3     34 820 kB ->  34 820 kB
+```
+
+The cause is in the runtime, not in this repository:
+**[aura#5658](https://github.com/cybrid-systems/aura/issues/5658)** —
+`json-parse` publishes its parsed object's hash table straight into the
+process-global `g_hash_tables` instead of going through
+`Evaluator::mint_hash_table` (`#4613`), so the file-mode reclaim never
+releases it (the slot carries no owner stamp) and the next mint never
+reuses the block. Measured, same nightly, same machine:
+
+| loop (30 000 iterations) | RSS growth | per call |
+|---|---|---|
+| `(hash "a" 1)` | +2048 KB | 68 B |
+| `(hash "a" 1 ... "l" 12)` | **0 KB** | 0 |
+| `(json-parse <12-key object>)` | **+18432 KB** | **614 B** |
+| `(stats:get "gc-heap-stats")` (20 000 iterations) | +22528 KB | 1126 B |
+
+One tick of this game's core is exactly one `json-parse` of the client's
+tick message, so the game pays 614 B per tick in the runtime's JSON path.
+A standalone probe of that exact tick (parse the tick, build the 40-key
+state hash, encode it back) grows **614 B per tick** and nothing else.
+
+The rest of the core's growth (~1.5-3.6 KB/tick at the soak's 180 tick/s)
+is this repository's own per-tick allocation churn - the 16-cell
+functional player list that is rebuilt on every write
+([aura-runner#63](https://github.com/cybrid-systems/aura-runner/issues/63)).
+The two must not be booked on the same ticket.
+
+### One more, in this repository: a silent client loses the run
+
+**[aura-runner#65](https://github.com/cybrid-systems/aura-runner/issues/65)** —
+the core reads with `tcp-recv`, and the accepted socket has
+`SO_RCVTIMEO = 10 s`; a timed-out read and a closed peer both come back as
+"void", and the core's `read-msg` treats that as EOF and closes the
+session. A client that says nothing for ten seconds therefore loses its
+connection, the bridge opens a *new* core session on the browser's
+reconnect, and `on-hello` runs `reset-run!`: the run (score, level,
+distance) is gone. Measured: a client that only says hello reconnects
+**5 times a minute**; a client that ticks every 16 ms reconnects **0
+times in ten minutes**.
+
+### And the tick's own spikes: the evolution trials
+
+Per-tick latency log of a four-minute run at the browser's cadence, lined
+up against that run's evolution log:
+
+```
+ticks=12980 p50=4.79ms p90=7.16ms p99=47.81ms max=159.25ms
+spikes over p99: 128 (one every 1.88 s)
+  the spike is the tick that ran an evolution trial: 82 / 128 (64%)
+```
+
+The trials that cause it are the cosmetic arms (dress, biome, pals, tune):
+the evolution log of that run holds 1.66 records per second, and the four
+largest spikes (148-159 ms) sit 13-17 ms after a `dress TRIAL` record.
+**[aura-runner#66](https://github.com/cybrid-systems/aura-runner/issues/66)**
+asks for those trials to leave the tick's critical path (the core already
+runs its LLM arms on fibers).
+
+### What this run filed
+
+| issue | where | what |
+|---|---|---|
+| [aura#5658](https://github.com/cybrid-systems/aura/issues/5658) | aura | `json-parse` leaks one hash table per parsed object (614 B/call, unbounded) |
+| [aura#5659](https://github.com/cybrid-systems/aura/issues/5659) | aura | `assemble_nodeview` is the top symbol of the live tick; the lean view `get_core()` has no runtime caller |
+| [aura#5660](https://github.com/cybrid-systems/aura/issues/5660) | aura | `ensure_dual_path_consistent()` costs 10.5% per bind and throws its verdict away |
+| [aura-runner#65](https://github.com/cybrid-systems/aura-runner/issues/65) | this repo | a client that is silent for 10 s loses the run (read timeout read as EOF) |
+| [aura-runner#66](https://github.com/cybrid-systems/aura-runner/issues/66) | this repo | the cosmetic evolution trials block a tick for 50-160 ms every ~1.9 s |
+| [aura-runner#67](https://github.com/cybrid-systems/aura-runner/issues/67) | this repo | the Node bridge leaks two sockets per browser connection (22 -> 68 fds) |
+
+### The artifacts
+
+The soak's raw output is in `perf/out/soak8h/` (git-ignored): the
+per-minute resource CSV, the per-window latency CSV, one `aura-perf`
+profile every 10 (then 30) minutes, and the probes that isolate each
+finding.
+
+```sh
+python3 perf/out/soak8h/analyze.py           # the curves
+python3 perf/out/soak8h/analyze-profiles.py  # the hotspot drift
+```
 
 ## The profile on the pinned nightly `8004cc70b` (2026-11-28): the feedback tax is gone, the IR interpreter is what is left
 
