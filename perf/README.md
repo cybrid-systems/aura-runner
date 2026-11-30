@@ -125,18 +125,16 @@ functional player list that is rebuilt on every write
 ([aura-runner#63](https://github.com/cybrid-systems/aura-runner/issues/63)).
 The two must not be booked on the same ticket.
 
-### One more, in this repository: a silent client loses the run
+### One more, in this repository: a silent client used to lose the run
 
 **[aura-runner#65](https://github.com/cybrid-systems/aura-runner/issues/65)** —
-the core reads with `tcp-recv`, and the accepted socket has
-`SO_RCVTIMEO = 10 s`; a timed-out read and a closed peer both come back as
-"void", and the core's `read-msg` treats that as EOF and closes the
-session. A client that says nothing for ten seconds therefore loses its
-connection, the bridge opens a *new* core session on the browser's
-reconnect, and `on-hello` runs `reset-run!`: the run (score, level,
-distance) is gone. Measured: a client that only says hello reconnects
-**5 times a minute**; a client that ticks every 16 ms reconnects **0
-times in ten minutes**.
+the core used to read with `tcp-recv`. The accepted socket has
+`SO_RCVTIMEO = 10 s`, and that primitive returns void for both the
+deadline and a closed peer, so `read-msg` closed a quiet page. The
+bridge then opened a new session and `hello` ran `reset-run!`. Measured
+on this soak: a client that only said hello reconnected **5 times a
+minute**. `read-msg` now waits on `tcp-recv-timeout` and treats only a
+closed peer as the end of the session, so a silent stretch keeps the run.
 
 ### And the tick's own spikes: the evolution trials
 
@@ -163,7 +161,7 @@ runs its LLM arms on fibers).
 | [aura#5658](https://github.com/cybrid-systems/aura/issues/5658) | aura | `json-parse` leaks one hash table per parsed object (614 B/call, unbounded) |
 | [aura#5659](https://github.com/cybrid-systems/aura/issues/5659) | aura | `assemble_nodeview` is the top symbol of the live tick; the lean view `get_core()` has no runtime caller |
 | [aura#5660](https://github.com/cybrid-systems/aura/issues/5660) | aura | `ensure_dual_path_consistent()` costs 10.5% per bind and throws its verdict away |
-| [aura-runner#65](https://github.com/cybrid-systems/aura-runner/issues/65) | this repo | a client that is silent for 10 s loses the run (read timeout read as EOF) |
+| [aura-runner#65](https://github.com/cybrid-systems/aura-runner/issues/65) | this repo | fixed: a silent client keeps the run (`tcp-recv-timeout`, a deadline is not EOF) |
 | [aura-runner#66](https://github.com/cybrid-systems/aura-runner/issues/66) | this repo | the cosmetic evolution trials block a tick for 50-160 ms every ~1.9 s |
 | [aura-runner#67](https://github.com/cybrid-systems/aura-runner/issues/67) | this repo | the Node bridge leaks two sockets per browser connection (22 -> 68 fds) |
 

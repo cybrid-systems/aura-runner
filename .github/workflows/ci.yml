@@ -69,6 +69,7 @@ jobs:
           node --check web/runstate.mjs
           node --check scripts/check-setcode.mjs
           node --check scripts/check-play.mjs
+          node --check scripts/check-idle.mjs
           node --check scripts/check-probe.mjs
           node --check scripts/check-music.mjs
           node --check scripts/check-musicdir.mjs
@@ -137,5 +138,7 @@ jobs:
         run: node scripts/check-edsl-e2e.mjs
       - name: Rebind refusal falls back to set-code
         run: node scripts/check-setcode.mjs
+      - name: A quiet client keeps the run
+        run: node scripts/check-idle.mjs
       - name: Ten minute run with a hung model call
         run: node scripts/check-play.mjs
