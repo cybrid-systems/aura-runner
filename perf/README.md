@@ -2,10 +2,9 @@
 
 **This section replaces the `8004cc70b` profile below; the numbers there are
 kept for the record.** The repo's pin was `eab10a180` when this run
-started (the CI has since followed `d3e068277`); the numbers below were
-measured on `a792cf81c` (aura main HEAD, 2026-11-29T14:14Z, the newest
-nightly of that day), so they are one step ahead of the pin they were
-taken against.
+started. The numbers below were measured on `a792cf81c` (aura main HEAD,
+2026-11-29T14:14Z), one step ahead of that pin. Later pin moves are not
+re-measured here.
 
 The run was an eight-hour long-stability soak, not a micro-benchmark: the
 same process that a player talks to (`core/main.aura`, the Aura core) was
@@ -382,7 +381,7 @@ too now IR-compiles (`ir-calls=27.3M`).
 | aura-perf | [#36](https://github.com/cybrid-systems/aura-perf/issues/36) | workload 根 self 主导时 hot-node 误归因，negative memory 键失真 |
 | aura-perf | [#59](https://github.com/cybrid-systems/aura-perf/issues/59) | profile 符号化丢 ~15% 样本权重、热点归错函数（perf 符号列给的是外层帧）|
 | aura-runner | [#63](https://github.com/cybrid-systems/aura-runner/issues/63) | player 表示横切杠杆（需先解决 trial 隔离）|
-| aura-runner | [#64](https://github.com/cybrid-systems/aura-runner/issues/64) | 本 README 的 profile 段已过期：pinned nightly 里 feedback 税已消失 |
+| aura-runner | [#64](https://github.com/cybrid-systems/aura-runner/issues/64) | done: profile 段已按 `8004cc70b` 重写（feedback 税已消失），其上是 `a792cf81c` 的 8 小时长稳 |
 
 ### pset-share re-trial on `760246314`: behavior-preserving, but 3x slower
 
