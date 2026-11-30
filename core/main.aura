@@ -6127,12 +6127,25 @@
         (set! buf (substring buf (+ i 1) (string-length buf)))
         line))))
 
+; tcp-accept sets SO_RCVTIMEO to 10s, and tcp-recv returns void for both
+; that deadline and a peer that has gone. Treating the deadline as EOF
+; closed a quiet page, the bridge opened a new session, and hello ran
+; reset-run!. tcp-recv-timeout names the deadline 'timeout. Wait through
+; it. Only a closed peer ends the read.
+(define (recv-wait c)
+  (let loop ()
+    (let ((got (tcp-recv-timeout c 8192 10000)))
+      (cond
+        ((eq? got 'timeout) (loop))
+        ((and (string? got) (> (string-length got) 0)) got)
+        (else #f)))))
+
 (define (read-msg c)
   (let ((have (take-line)))
     (if have
       have
-      (let ((got (tcp-recv c 8192)))
-        (if (or (not (string? got)) (= (string-length got) 0))
+      (let ((got (recv-wait c)))
+        (if (not got)
           #f
           (begin
             (set! buf (string-append buf got))
