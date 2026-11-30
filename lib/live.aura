@@ -4,6 +4,7 @@
 ; fallback if a rebind refuses. A second set-code replaces the workspace
 ; the running modules were compiled against, so it is not the keep path.
 (require "std/string" all:)
+(require "std/evo-core" all:)
 (require "lib/pals")
 (require "lib/charter")
 
@@ -56,21 +57,115 @@
 ; thrown error. Either way the phrase is installed with set-code, which
 ; is what actually keeps it. LUMEN_SKIP_REBIND / LUMEN_SKIP_SETCODE are
 ; test switches for those two steps.
-(define (publish-rule! name body full-src)
-  (if (or (charter-blocked? name "mutate:rebind")
-          (charter-hit? body)
-          (charter-hit? full-src))
-    "charter"
-    (let ((rb (if (env-on? "LUMEN_SKIP_REBIND")
-              #f
-              (try (mutate :rebind name body "tune") (catch (e) #f)))))
+;
+; A live tick must not call mutate:rebind. On this runtime the primitive
+; holds a process-wide mutation boundary for 60-80 ms, and a host
+; hash-set! waits out that whole boundary even when the rebind runs on
+; another fiber. After install-readers!, the hot defines read the live
+; cells, so a play publish returns "rebind" without touching the
+; workspace. Charter checks and the skip-rebind test path stay on the
+; caller, so a refused publish is still "charter" or "set-code" before
+; the function returns.
+;
+; The lock is still here for a host trial that must not overlap a
+; mutate. Nothing on the play path mutates once the readers are in.
+(define pub-lock #f)
+(define pub-jobs #f)
+(define pub-on #f)
+(define pub-held 0)
+
+(define (publish-install! name body full-src)
+  (let ((rb (try (mutate :rebind name body "tune") (catch (e) #f))))
     (if (equal? rb #t)
-      (begin (eval-current) "rebind")
+      "rebind"
       (if (env-on? "LUMEN_SKIP_SETCODE")
         "fail"
         (if (try (set-code full-src) (catch (e) #f))
           (begin (eval-current) "set-code")
-          "fail"))))))
+          "fail")))))
+
+(define (publish-loop)
+  (let loop ()
+    (let ((job (channel:recv pub-jobs)))
+      (channel:recv pub-lock)
+      (if (and (pair? job) (pair? (cdr job)) (pair? (cdr (cdr job))))
+        (publish-install! (car job) (car (cdr job)) (car (cdr (cdr job))))
+        #f)
+      (channel:send pub-lock #t)
+      (loop))))
+
+; One publisher for the process. Idempotent. Call it after the boot
+; rebind, so the welcome via is a finished "rebind" before the port opens.
+(define (publish-boot!)
+  (if pub-on
+    #t
+    (begin
+      (set! pub-lock (channel:create 1))
+      (channel:send pub-lock #t)
+      (set! pub-jobs (channel:create 64))
+      (fiber:spawn (lambda () (publish-loop)))
+      (set! pub-on #t)
+      #t)))
+
+; #t when this fiber may mutate the workspace. A false answer means a
+; rebind is inside the primitive; the caller tries again next tick.
+; Nested claims on the host count. The fiber never calls this.
+(define (publish-claim!)
+  (if (not pub-on)
+    #t
+    (if (> pub-held 0)
+      (begin (set! pub-held (+ pub-held 1)) #t)
+      (if (channel:try-recv pub-lock)
+        (begin (set! pub-held 1) #t)
+        #f))))
+
+(define (publish-release!)
+  (if (or (not pub-on) (<= pub-held 0))
+    #f
+    (begin
+      (set! pub-held (- pub-held 1))
+      (if (= pub-held 0)
+        (channel:send pub-lock #t)
+        #t))))
+
+; evo:trial for a gate that does not go through open-trial. (list "later")
+; means the publish fiber holds the workspace; the verdict is not a
+; ROLLBACK and the caller retries.
+(define (world-trial cand spec)
+  (if (not (publish-claim!))
+    (list "later")
+    (let ((trial (try (evo:trial cand spec) (catch (e) #f))))
+      (publish-release!)
+      trial)))
+
+(define (publish-later? t)
+  (and (pair? t) (string? (car t)) (string=? (car t) "later")))
+
+(define (rebind-name! name body)
+  (equal? (try (mutate :rebind name body "tune") (catch (e) #f)) #t))
+
+(define (publish-rule! name body full-src)
+  ; A play publish does not install anything: the cells already hold the
+  ; value. contract:check-mutation on that path is a 5-12 ms walk and
+  ; cannot fail for these names, because no mutate follows. The set-code
+  ; and boot installs still ask the charter. An empty source skips the
+  ; full-text scan; the set-code path still passes the real source.
+  (let ((installing (or (not pub-on) (env-on? "LUMEN_SKIP_REBIND"))))
+  (if (or (and installing (charter-blocked? name "mutate:rebind"))
+          (charter-hit? body)
+          (and (string? full-src) (> (string-length full-src) 0) (charter-hit? full-src)))
+    "charter"
+    (if (env-on? "LUMEN_SKIP_REBIND")
+      (if (env-on? "LUMEN_SKIP_SETCODE")
+        "fail"
+        (if (try (set-code full-src) (catch (e) #f))
+          (begin (eval-current) "set-code")
+          "fail"))
+      (if pub-on
+        "rebind"
+        (let ((how (publish-install! name body full-src)))
+          (if (string=? how "rebind") (eval-current) #f)
+          how))))))
 
 (define (extract-balanced s mark)
   (if (not (string? s))

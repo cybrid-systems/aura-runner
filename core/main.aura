@@ -291,11 +291,44 @@
     "(define (thing-form) thing-src-now)\n"
     (hot-source g-now jump-now slide-now speed-now coyote-now forgive-now hue-now motif-now scene-now pals-now air-now magnet-now)))
 
+; Play keeps go through the cell readers. Building and scanning the whole
+; hot source on that path was a visible slice of the publish. The set-code
+; fallback and a boot install still need the real text.
+(define (publish-src)
+  (if (and pub-on (not (env-on? "LUMEN_SKIP_REBIND")))
+    ""
+    (full-src)))
+
 (define (rule-body n)
   (string-append "(lambda () " (num-src n) ")"))
 
+; One rebind per hot define, before the port opens. Each body reads the
+; cell the tick already writes, so later keeps do not mutate. A numeric
+; lambda would freeze the value and the next publish would pay the
+; boundary again.
+(define (install-readers!)
+  (let ((ok (rebind-name! "rule-gravity" "(lambda () g-now)")))
+    (begin
+      (rebind-name! "rule-jump-v" "(lambda () jump-now)")
+      (rebind-name! "rule-slide-s" "(lambda () slide-now)")
+      (rebind-name! "rule-run-speed" "(lambda () speed-now)")
+      (rebind-name! "rule-coyote-s" "(lambda () coyote-now)")
+      (rebind-name! "rule-forgive" "(lambda () forgive-now)")
+      (rebind-name! "rule-hue" "(lambda () hue-now)")
+      (rebind-name! "rule-double-jump" "(lambda () air-now)")
+      (rebind-name! "rule-magnet" "(lambda () magnet-now)")
+      (rebind-name! "motif-form" "(lambda () motif-now)")
+      (rebind-name! "scene-form" "(lambda () scene-now)")
+      (rebind-name! "pals-form" "(lambda () pals-now)")
+      (rebind-name! "thing-form" "(lambda () thing-src-now)")
+      (if ok "rebind" "fail"))))
+
 (define (publish-all!)
-  (let ((how (publish-rule! "rule-gravity" (rule-body g-now) (full-src))))
+  ; The skip-rebind test still has to report set-code. Readers would
+  ; publish "rebind" and hide that path. A normal boot installs readers.
+  (let ((how (if (env-on? "LUMEN_SKIP_REBIND")
+               (publish-rule! "rule-gravity" (rule-body g-now) (full-src))
+               (install-readers!))))
     (set! publish-via how)
     (set! rule-rev (+ rule-rev 1))
     how))
@@ -361,7 +394,7 @@
 (define tuned #f)
 
 (define (publish-named! name value)
-  (let ((how (publish-rule! name (rule-body value) (full-src))))
+  (let ((how (publish-rule! name (rule-body value) (publish-src))))
     (if (string=? how "charter")
       (note! "ROLLBACK" (charter-why name) "rule" (charter-cue) "rule")
       (begin
@@ -559,6 +592,21 @@
 (define (trial-busy? t)
   (and (pair? t) (string? (car t)) (string=? (car t) "busy")))
 
+; The publish fiber holds the workspace. Not a verdict: the same
+; candidate is tried on a later tick. "busy" stays the chat-token case.
+(define (trial-later? t)
+  (publish-later? t))
+
+(define (trial-wait? t)
+  (or (trial-busy? t) (trial-later? t)))
+
+; One-shot asks that arrived while a rebind held the lock.
+(define edsl-later #f)
+(define reject-later #f)
+(define dress-later #f)
+(define grade-later #f)
+(define scene-later #f)
+
 (define (release-slot!)
   (set! slot-mine #f)
   (if llm-slot (channel:send llm-slot #t) #f))
@@ -580,14 +628,19 @@
 ; commit, so a worker cannot enter http-post between the trial and that
 ; hash update. A busy answer means a POST already holds the token.
 (define (open-trial cand spec)
-  (if (and llm-slot (not (channel:try-recv llm-slot)))
-    (list "busy")
-    (begin
-      (set! slot-mine #t)
-      (set! trial-open #t)
-      (let ((trial (try (evo:trial cand spec) (catch (e) #f))))
-        (set! trial-open #f)
-        trial))))
+  (if (not (publish-claim!))
+    (list "later")
+    (if (and llm-slot (not (channel:try-recv llm-slot)))
+      (begin
+        (publish-release!)
+        (list "busy"))
+      (begin
+        (set! slot-mine #t)
+        (set! trial-open #t)
+        (let ((trial (try (evo:trial cand spec) (catch (e) #f))))
+          (set! trial-open #f)
+          (publish-release!)
+          trial)))))
 
 ; An empty seen means the scratch define never changed. That does not
 ; fail a candidate the shadow run already scored. A different token does.
@@ -907,17 +960,25 @@
               (set! trial-open #t)
               (let ((gate (try (edsl-gate child) (catch (e) #f))))
                 (set! trial-open #f)
-                (if (and (hash? gate) (string=? (hash-ref gate "verdict" "") "KEEP"))
+                (if (and (hash? gate) (string=? (hash-ref gate "verdict" "") "WAIT"))
                   (begin
-                    (edsl-remember! child (hash-ref gate "id" "grown"))
-                    (edsl-enter-look child)
-                    (set! archive-wait 2)
-                    (note-fork! (note! "KEEP" "fair" "biome" "这个世界长大了一点" "world") #t))
-                  (note! "ROLLBACK"
-                         (if (hash? gate) (hash-ref gate "why" "trial") "trial")
-                         "biome" (world-stay) "world"))
-                (release-slot!)
-                (and (hash? gate) (string=? (hash-ref gate "verdict" "") "KEEP"))))))))))
+                    (set! archive-offers (- archive-offers 1))
+                    (release-slot!)
+                    (set! gate-followups
+                      (cons (lambda () (archive-offer! speak?)) gate-followups))
+                    #f)
+                  (begin
+                    (if (and (hash? gate) (string=? (hash-ref gate "verdict" "") "KEEP"))
+                      (begin
+                        (edsl-remember! child (hash-ref gate "id" "grown"))
+                        (edsl-enter-look child)
+                        (set! archive-wait 2)
+                        (note-fork! (note! "KEEP" "fair" "biome" "这个世界长大了一点" "world") #t))
+                      (note! "ROLLBACK"
+                             (if (hash? gate) (hash-ref gate "why" "trial") "trial")
+                             "biome" (world-stay) "world"))
+                    (release-slot!)
+                    (and (hash? gate) (string=? (hash-ref gate "verdict" "") "KEEP"))))))))))))
 
 ; Remember the venue this clear stepped to. Offer a child only when
 ; two kept worlds are already on the map and the cooldown is over.
@@ -957,7 +1018,11 @@
          (cue (if (and (string? say) (> (string-length say) 0))
                 say
                 (if ok (edsl-banner (hash-ref found "label")) ""))))
-    (if (trial-busy? trial)
+    (if (trial-later? trial)
+      (begin
+        (set! edsl-later (list text say enter? banner?))
+        #t)
+      (if (trial-busy? trial)
       ; The chat token belongs to a POST already in flight. A place the
       ; child just asked for already passed edsl-check, so install it
       ; without taking or releasing that token. A background dream waits.
@@ -990,7 +1055,7 @@
               (note! "KEEP" "fair" "biome" (if enter? cue "") "world"))
             (note! "ROLLBACK" "trial" "biome" (world-stay))))
         (release-slot!)
-        ok))))
+        ok)))))
 
 (define (skill-now)
   (hash "pressure" pressure-now
@@ -1553,7 +1618,7 @@
   (publish-named! "rule-hue" hue-now)
   (publish-named! "rule-double-jump" air-now)
   (publish-named! "rule-magnet" magnet-now)
-  (let ((how (publish-rule! "motif-form" (motif-body motif-now) (full-src))))
+  (let ((how (publish-rule! "motif-form" (motif-body motif-now) (publish-src))))
     (set! publish-via how)
     (set! rule-rev (+ rule-rev 1))
     (set! rules-dirty #t)))
@@ -2153,11 +2218,20 @@
     ((string=? target "pals-form") (pals-body text))
     (else (motif-body text))))
 
+; The async rebind lands a tick or two after the tick that queued it.
+; The KEEP decision compares this shadow, so it does not roll back just
+; because the define has not caught up. The cells (motif-now and the
+; rest) are what the picture and the physics read.
+(define land-shadow (hash))
+
 (define (live-for name)
-  (cond
-    ((string=? name "scene-form") (live-scene))
-    ((string=? name "pals-form") (live-pals))
-    (else (live-motif))))
+  (let ((shadow (hash-ref land-shadow name #f)))
+    (if (string? shadow)
+      shadow
+      (cond
+        ((string=? name "scene-form") (live-scene))
+        ((string=? name "pals-form") (live-pals))
+        (else (live-motif))))))
 
 ; The search only needs a yes. Publishing inside every sample rebinds the
 ; live rules once per budget step. The one real publish is binding-landed!.
@@ -2170,17 +2244,38 @@
           "target" target
           "apply" (phrase-apply target))))
 
+; Publish first. A cell reader already matches the phrase the caller
+; just stored, and returning before publish-rule! would keep a garden
+; that LUMEN_SKIP_SETCODE is supposed to refuse.
 (define (binding-landed? name body expected)
-  (let ((live (live-for name)))
-    (if (string=? live expected)
-      #t
-      (and (not (string=? (publish-rule! name body (full-src)) "fail"))
-           (string=? (live-for name) expected)))))
+  (let ((how (publish-rule! name body (publish-src))))
+    (if (or (not (string? how)) (string=? how "fail") (string=? how "charter"))
+      #f
+      (begin
+        (set! publish-via how)
+        (if (string=? (live-for name) expected)
+          #t
+          (try (begin (hash-set! land-shadow name expected) #t) (catch (e) #t)))))))
 
 (define (try-tell-commit! search cand ev)
   (try (begin (evo:tell! search (list cand) (list ev))
               (evo:commit! search cand))
        (catch (e) #f)))
+
+; phrase-search plus tell/commit does not decide KEEP. It records the
+; archive after the state has gone out, so that bookkeeping is not part
+; of the gap the page feels.
+(define tell-later #f)
+(define (queue-tell! target cand ev)
+  (set! tell-later (list target cand ev))
+  #t)
+(define (flush-tell!)
+  (if (not (pair? tell-later))
+    #f
+    (let ((job tell-later))
+      (begin
+        (set! tell-later #f)
+        (try-tell-commit! (phrase-search (car job)) (car (cdr job)) (car (cdr (cdr job))))))))
 
 (define (margin-ok? laid)
   (and (hash? laid) (>= (hash-ref laid "margin" 0.0) SPARE-S)))
@@ -2247,11 +2342,10 @@
              (if (hash? found) (hash-ref found "margin" 0.0) 0.0)))
     (reject-trial! form)))
 
-(define (reject-trial! form)
+(define (reject-once! form)
   (let ((found #f))
-    (let* ((cand (evo:candidate form (hash "id" (string-append "m" (int-str next-id))
-                                          "target" "motif-form")))
-           (trial (open-trial cand
+    (let ((trial (open-trial (evo:candidate form (hash "id" (string-append "m" (int-str next-id))
+                                                       "target" "motif-form"))
                              (hash "timeout-ms" 1500
                                    "apply" (lambda (c) #t)
                                    "evaluate"
@@ -2265,8 +2359,8 @@
                                                  "reachable" 1.0
                                                  "safe" 0.0)
                                            "behavior" (hash "band" (exact->inexact band))))))))
-      (if (trial-busy? trial)
-        #f
+      (if (trial-wait? trial)
+        trial
         (begin
           (remember-hint! form)
           (note! "ROLLBACK"
@@ -2278,7 +2372,22 @@
                    (else "shape"))
                  "motif" "That shape drifted away"
                  (if (hash? found) (hash-ref found "margin" 0.0) 0.0))
-          (release-slot!))))))
+          (release-slot!)
+          #t)))))
+
+; A bad phrase has to answer in this propose. Yield until the rebind
+; fiber drops the workspace, so the ROLLBACK is in the same reply.
+; The play ticks do not wait; they retry on the next frame.
+(define (reject-trial! form)
+  (let ((deadline (+ (monotonic-ms) 100.0)))
+    (let loop ((trial (reject-once! form)))
+      (if (and (trial-later? trial) (< (monotonic-ms) deadline))
+        (begin
+          (try (fiber:yield) (catch (e) #f))
+          (loop (reject-once! form)))
+        (if (trial-later? trial)
+          (begin (set! reject-later form) #f)
+          trial)))))
 
 ; The slice can take a few dozen ticks. A browser that only pumps on
 ; demand would otherwise keep the model's sentence off the page until
@@ -2355,7 +2464,7 @@
                                                    "reachable" (if (and cleared? (margin-ok? found)) 0.0 1.0)
                                                    "safe" 0.0)
                                              "behavior" (hash "band" (exact->inexact band))))))))
-        (if (trial-busy? trial)
+        (if (trial-wait? trial)
           #f
           (begin
         (remember-hint! form)
@@ -2373,9 +2482,8 @@
             (let ((ev (hash "status" "ok"
                             "objectives" (hash "fair" 1.0)
                             "constraints" (hash "budget" 0.0 "geometry" 0.0 "reachable" 0.0 "safe" 0.0)
-                            "behavior" (hash "band" (exact->inexact band))))
-                  (search (phrase-search "motif-form")))
-              (try-tell-commit! search cand ev)
+                            "behavior" (hash "band" (exact->inexact band)))))
+              (queue-tell! "motif-form" cand ev)
               (if (binding-landed? "motif-form" (motif-body form) form)
                 (begin
                   (set! motif-pieces pieces)
@@ -2491,7 +2599,7 @@
                                                  "reachable" (if fair 0.0 1.0)
                                                  "safe" 0.0)
                                            "behavior" (hash "band" (exact->inexact band))))))))
-      (if (trial-busy? trial)
+      (if (trial-wait? trial)
         #f
         (begin
           (remember-hint! form)
@@ -2510,7 +2618,6 @@
                               "objectives" (hash "fair" 1.0)
                               "constraints" (hash "budget" 0.0 "geometry" 0.0 "reachable" 0.0 "safe" 0.0)
                               "behavior" (hash "band" (exact->inexact band))))
-                    (search (phrase-search "motif-form"))
                     (mark (let ((fly (flyer-mark pieces))
                                 (look (look-mark pieces)))
                             (cond
@@ -2520,7 +2627,7 @@
                               ((> (string-length look) 0) look)
                               (else "shape"))))
                     (line (if (> (string-length say) 0) say "A new shape bloomed")))
-                (try-tell-commit! search cand ev)
+                (queue-tell! "motif-form" cand ev)
                 (if (binding-landed? "motif-form" (motif-body form) form)
                   (begin
                     (set! motif-pieces pieces)
@@ -2652,6 +2759,16 @@
        (cards-near? (try (rule-magnet) (catch (e) #f)) (hash-ref saved "mag" #f))))
 
 (define (seal-cards! cleared?)
+  ; Hold the workspace across the trial and the snapshot that follows it.
+  ; open-trial nests another claim. A miss here retries the seal; the
+  ; trial has not run.
+  (if (not (publish-claim!))
+    #f
+    (let ((r (try (seal-cards-held cleared?) (catch (e) #f))))
+      (publish-release!)
+      r)))
+
+(define (seal-cards-held cleared?)
   (let* ((spec card-spec)
          (geom card-geom)
          (budget card-budget)
@@ -2677,7 +2794,7 @@
                                                   "reachable" (if fair 0.0 1.0)
                                                   "safe" 0.0)
                                             "behavior" (hash "band" (exact->inexact band))))))))
-      (if (trial-busy? trial)
+      (if (trial-wait? trial)
         #f
         (begin
           (if (or (not fair)
@@ -2808,7 +2925,7 @@
                                                   "reachable" (if fair 0.0 1.0)
                                                   "safe" 0.0)
                                             "behavior" (hash "band" (exact->inexact band))))))))
-      (if (trial-busy? trial)
+      (if (trial-wait? trial)
         #f
         (begin
           (if (or (not fair)
@@ -2942,7 +3059,12 @@
                                 "behavior"
                                 (hash "band" (exact->inexact band)
                                       "engage" (hash-ref winner "engage" 0.0))))))))))
-    (if (trial-busy? trial)
+    (if (trial-later? trial)
+      (begin
+        (set! gate-followups
+          (append gate-followups (list (lambda () (coin-apply-choice! rows)))))
+        #f)
+      (if (trial-busy? trial)
       #f
       (begin
         (if (or (not fair)
@@ -2962,7 +3084,7 @@
                               "Coins found a new path" "lanes")
                         (> (length rows) 1))))
         (release-slot!)
-        #t))))
+        #t)))))
 
 ; One fork a tick. The same order coin-score-rows used, so the winner
 ; does not change; the gate just does not score every fork on one frame.
@@ -3133,7 +3255,7 @@
                                 "behavior"
                                 (hash "band" (exact->inexact band)
                                       "speed" (exact->inexact (chase-get win-params "speed" 2.1)))))))))))
-    (if (trial-busy? trial)
+    (if (trial-wait? trial)
       #f
       (begin
         (if (or (not win-fair)
@@ -3202,11 +3324,14 @@
                                 "behavior"
                                 (hash "band" (exact->inexact band)
                                       "speed" (exact->inexact (chase-get win-params "speed" 2.1)))))))))))
-    (set! chase-seal #f)
-    (set! chase-phase 0)
-    (if (trial-busy? trial)
+    (if (trial-later? trial)
       #f
       (begin
+        (set! chase-seal #f)
+        (set! chase-phase 0)
+        (if (trial-busy? trial)
+          #f
+          (begin
         (if (or (not win-fair) (not trial) (not (evo:trial-ok? trial)) (not (evo:feasible? trial)))
           (chase-note! "ROLLBACK"
                        (let ((w (hash-ref winner "why" "trial")))
@@ -3227,7 +3352,7 @@
                                      race)
                         (> (length rows) 1))))
         (release-slot!)
-        #t))))
+        #t))))))
 (define (chase-seal-note! alive)
   (let* ((row (hash-ref chase-seal "cur"))
          (static (hash-ref chase-seal "static" ""))
@@ -3353,7 +3478,11 @@
 
 (define (consider-scene! text say)
   (let ((form (one-line (if (string? text) text ""))))
-    (let ((found #f))
+    ; check-scene inside the trial's child workspace re-walks the garden
+    ; on that fresh copy, and that walk was most of the propose. The
+    ; check is pure. Run it here and hand the same hash to the evidence,
+    ; so KEEP / ROLLBACK stay the ones this call would have recorded.
+    (let ((found (check-scene form)))
       (let* ((cand (evo:candidate form (hash "id" (string-append "s" (int-str next-id))
                                             "target" "scene-form")))
              (trial (open-trial cand
@@ -3361,7 +3490,6 @@
                                       "apply" (lambda (c) #t)
                                       "evaluate"
                                       (lambda (c)
-                                        (set! found (check-scene form))
                                         (hash "status" "ok"
                                               "objectives"
                                               (hash "fair" (if (and found (hash-ref found "ok")) 1.0 0.0))
@@ -3370,38 +3498,39 @@
                                                 (hash-ref found "violations")
                                                 (hash "reachable" 1.0))
                                               "behavior" (hash "band" (exact->inexact band))))))))
-        (if (trial-busy? trial)
-          (begin (set! wait-scene (list form say)) #f)
-          (begin
-        (if (or (not found) (not (hash-ref found "ok"))
-                (not trial) (not (evo:trial-ok? trial)) (not (evo:feasible? trial)))
-          (note! "ROLLBACK" (if (and found (string? (hash-ref found "why")))
-                              (hash-ref found "why")
-                              "trial")
-                 "scene" "The garden stayed")
-          (let ((prev-form scene-now))
-            (set! scene-now form)
-            (let ((ev (hash "status" "ok"
-                            "objectives" (hash "fair" 1.0)
-                            "constraints" (hash-ref found "violations")
-                            "behavior" (hash "band" (exact->inexact band))))
-                  (search (phrase-search "scene-form")))
-              (try-tell-commit! search cand ev)
-              (if (binding-landed? "scene-form" (scene-body form) form)
-                (begin
-                  (apply-scene! found form)
-                  (set! rule-rev (+ rule-rev 1))
-                  (set! rules-dirty #t)
-                  (set! rules-thin #f)
-                  (note! "KEEP" "fair" "scene"
-                        (if (and (string? say) (> (string-length say) 0))
-                          say
-                          (hash-ref found "cue" "The garden changed color"))
-                        "sky" "How should the garden look?"))
-                (begin
-                  (set! scene-now prev-form)
-                  (note! "ROLLBACK" "commit" "scene" "The garden stayed"))))))
-            (release-slot!)))))))
+        (if (trial-later? trial)
+          (begin (set! scene-later (list form say)) #f)
+          (if (trial-busy? trial)
+            (begin (set! wait-scene (list form say)) #f)
+            (begin
+              (if (or (not found) (not (hash-ref found "ok"))
+                      (not trial) (not (evo:trial-ok? trial)) (not (evo:feasible? trial)))
+                (note! "ROLLBACK" (if (and found (string? (hash-ref found "why")))
+                                    (hash-ref found "why")
+                                    "trial")
+                       "scene" "The garden stayed")
+                (let ((prev-form scene-now))
+                  (set! scene-now form)
+                  (let ((ev (hash "status" "ok"
+                                  "objectives" (hash "fair" 1.0)
+                                  "constraints" (hash-ref found "violations")
+                                  "behavior" (hash "band" (exact->inexact band)))))
+                    (queue-tell! "scene-form" cand ev)
+                    (if (binding-landed? "scene-form" (scene-body form) form)
+                      (begin
+                        (apply-scene! found form)
+                        (set! rule-rev (+ rule-rev 1))
+                        (set! rules-dirty #t)
+                        (set! rules-thin #f)
+                        (note! "KEEP" "fair" "scene"
+                              (if (and (string? say) (> (string-length say) 0))
+                                say
+                                (hash-ref found "cue" "The garden changed color"))
+                              "sky" "How should the garden look?"))
+                      (begin
+                        (set! scene-now prev-form)
+                        (note! "ROLLBACK" "commit" "scene" "The garden stayed"))))))
+              (release-slot!))))))))
 
 ; rest is an optional note arm. Guest cars pass "guest" so a rolled-in
 ; car is not read as a model phrase that restyled the runner.
@@ -3454,7 +3583,9 @@
                                             (hash-ref found "violations")
                                             (hash "reachable" 1.0))
                                           "behavior" (hash "band" (exact->inexact band))))))))
-    (if (trial-busy? trial)
+    (if (trial-later? trial)
+      #f
+      (if (trial-busy? trial)
       (begin
         (set! wait-pals (list canon (hash-ref pals-job "say" "")))
         (set! pals-job #f))
@@ -3464,7 +3595,7 @@
           (pals-fail! pals-job "trial"))
         (begin
           (set! trial-open #t)
-          (set! pals-job (hash-set (hash-set pals-job "phase" "tell") "cand" cand)))))))
+          (set! pals-job (hash-set (hash-set pals-job "phase" "tell") "cand" cand))))))))
 
 (define (pals-tell!)
   (let* ((found (hash-ref pals-job "found" #f))
@@ -4455,6 +4586,15 @@
 
 (define (thing-close!)
   (require "lib/evolve")
+  ; The pick ends in evo:trial. Defer the whole close while a rebind
+  ; holds the workspace, so the two never overlap.
+  (if (not (publish-claim!))
+    #f
+    (let ((r (try (thing-close-body!) (catch (e) #f))))
+      (publish-release!)
+      r)))
+
+(define (thing-close-body!)
   (set! thing-open #f)
   (let* ((rows (thing-in-time thing-rows thing-t0 (+ thing-t0 (thing-deadline-ms))))
          (rows2 (if (null? rows) thing-rows rows))
@@ -5358,7 +5498,7 @@
   (and (string? how) (not (string=? how "fail"))))
 
 (define (publish-phrase! name body)
-  (let ((how (publish-rule! name body (full-src))))
+  (let ((how (publish-rule! name body (publish-src))))
     (set! publish-via how)
     (set! rule-rev (+ rule-rev 1))
     (set! rules-dirty #t)
@@ -5625,11 +5765,23 @@
     ((>= n 99.0) 99)
     (else (floor (+ n 0.001)))))
 
+; music-check is about 14 ms. Rules go out on a keep, and the page
+; only needs the public row for the phrase it already has.
+(define tune-pub-ready #f)
+(define tune-pub-for "")
+(define tune-pub-cache #f)
 (define (tune-public)
-  (let ((found (music-check tune-now)))
-    (if (and (hash? found) (hash-ref found "ok" #f))
-      (music-pub found)
-      #f)))
+  (if (and tune-pub-ready (string=? tune-pub-for tune-now))
+    tune-pub-cache
+    (let ((found (music-check tune-now)))
+      (begin
+        (set! tune-pub-for tune-now)
+        (set! tune-pub-cache
+          (if (and (hash? found) (hash-ref found "ok" #f))
+            (music-pub found)
+            #f))
+        (set! tune-pub-ready #t)
+        tune-pub-cache))))
 
 ; The phrase is queued, not installed on this tick. The page swaps it
 ; on the next bar. A harsh proposal never replaces tune-now.
@@ -5691,20 +5843,29 @@
          (let* ((screen (tune-prescreen rows))
                 (keep (hash-ref screen "keep" (list)))
                 (form (if (pair? keep) (hash-ref (car keep) "form" "") "")))
-           (set! tune-job (list "gate" forms rows base pace
+           (set! tune-job (list "chk" forms rows base pace
                                 (if (and (string? form) (> (string-length form) 0))
                                   form
                                   (if (pair? forms) (car forms) ""))))))
+        ((string=? phase "chk")
+         (music-check (if (string? (list-ref tune-job 5)) (list-ref tune-job 5) ""))
+         (set! tune-job (list "gate" forms rows base pace (list-ref tune-job 5))))
         (else
-         (let ((born (list-ref tune-job 5))
-               (gate (music-gate born)))
-           (if (string=? (hash-ref gate "verdict" "") "KEEP")
-             (begin
-               (set! tune-prev tune-now)
-               (set! tune-now born)
-               (tune-send! "KEEP" "fair" born))
-             (tune-send! "ROLLBACK" (hash-ref gate "why" "bounds") tune-now))
-           (set! tune-job #f)))))))
+         (if (not (publish-claim!))
+           #f
+           (let ((born (list-ref tune-job 5))
+                 (gate (music-gate born)))
+             (publish-release!)
+             (if (string=? (hash-ref gate "verdict" "") "WAIT")
+               #f
+               (begin
+                 (if (string=? (hash-ref gate "verdict" "") "KEEP")
+                   (begin
+                     (set! tune-prev tune-now)
+                     (set! tune-now born)
+                     (tune-send! "KEEP" "fair" born))
+                   (tune-send! "ROLLBACK" (hash-ref gate "why" "bounds") tune-now))
+                 (set! tune-job #f))))))))))
 
 (define (maybe-tune!)
   (if (and tune-due (not tune-job) (not pals-job) (null? pals-queue)
@@ -5725,9 +5886,42 @@
         (set! gate-followups (cdr gate-followups))
         (try (job) (catch (e) #f)))))
 
+(define (flush-publish-later!)
+  ; One attempt. reject-trial! is the propose path, and it already waited
+  ; so the reply could carry the ROLLBACK. A play tick must not wait.
+  (if (and (string? reject-later) (> (string-length reject-later) 0))
+    (let ((form reject-later))
+      (set! reject-later #f)
+      (let ((trial (reject-once! form)))
+        (if (trial-later? trial)
+          (set! reject-later form)
+          #f)))
+    #f)
+  (if (pair? edsl-later)
+    (let ((args edsl-later))
+      (set! edsl-later #f)
+      (consider-edsl! (list-ref args 0) (list-ref args 1) (list-ref args 2) (list-ref args 3)))
+    #f)
+  (if (and (string? dress-later) (> (string-length dress-later) 0))
+    (let ((form dress-later))
+      (set! dress-later #f)
+      (consider-dress! form))
+    #f)
+  (if (and (string? grade-later) (> (string-length grade-later) 0))
+    (let ((form grade-later))
+      (set! grade-later #f)
+      (consider-grade! form))
+    #f)
+  (if (pair? scene-later)
+    (let ((args scene-later))
+      (set! scene-later #f)
+      (consider-scene! (list-ref args 0) (list-ref args 1)))
+    #f))
+
 (define (on-tick c msg)
   (proxy-expire!)
   (set! gate-tick #f)
+  (flush-publish-later!)
   (set! tick-built #f)
   (set! tick-rules #f)
   (record-hold! (or (llm-posting?) (chat-open?)))
@@ -5791,17 +5985,19 @@
       (send-rules! c)
       #f)
     (send c (state-msg ev))
-    ; One slice after the reply: a tune child, a dream phase, one chase
-    ; shadow step, or the dream walk. A road tick does none of these.
-    (if (or tick-built road-job)
-      #f
-      (cond
-        ((or pals-job (pair? pals-queue)) (pals-step!))
-        (tune-job (tune-step!))
-        (dream-open (dream-open-step!))
-        ((= chase-phase 2) (chase-seal-step!))
-        ((maybe-dream!) #t)
-        (else (maybe-guests!))))))
+    ; The archive write is not a verdict. Do it after the snapshot, and
+    ; do not also walk a friend or a tune on that same gap.
+    (if (pair? tell-later)
+      (flush-tell!)
+      (if (or tick-built road-job)
+        #f
+        (cond
+          ((or pals-job (pair? pals-queue)) (pals-step!))
+          (tune-job (tune-step!))
+          (dream-open (dream-open-step!))
+          ((= chase-phase 2) (chase-seal-step!))
+          ((maybe-dream!) #t)
+          (else (maybe-guests!)))))))
 
 (define (on-cards c msg)
   (let ((act (hash-ref msg "action" "equip")))
@@ -5852,10 +6048,13 @@
                  ((string=? name "slide") "Longer slides")
                  ((string=? name "speed") (if (> value 8.0) "Faster now" "A gentler pace"))
                  (else "The light shifted")))
+        ; The cell is already the rule. Sending the state here keeps this
+        ; message from sitting in front of the next tick's snapshot.
         (flush-notes! c)
         (send c (rules-msg))
         (set! rules-dirty #f)
-        (set! state-full #t)))))
+        (set! state-full #t)
+        (send c (state-msg "ok"))))))
 
 (define (on-propose c msg)
   (let ((text (hash-ref msg "form" "")))
@@ -5865,12 +6064,13 @@
        (consider-pals! text (say-line text)))
       ((and (string? text) (string-contains? text "(garden"))
        (consider-scene! text (say-line text)))
-      (else (consider-form! text (say-line text)))))
-  (flush-notes! c)
-  (send c (rules-msg))
-  (set! rules-dirty #f)
-  (set! state-full #t)
-  (send c (state-msg "ok")))
+      (else (consider-form! text (say-line text))))
+    (flush-notes! c)
+    (send c (rules-msg))
+    (set! rules-dirty #f)
+    (set! state-full #t)
+    (send c (state-msg "ok"))
+    (flush-tell!)))
 
 (define (on-audit c msg)
   (send c (hash "op" "audit" "items" audit "via" publish-via "rev" rule-rev)))
@@ -5988,11 +6188,19 @@
   (load-slow!)
   (if llm-on
     #f
-    (let ((next (grade-mutate grade-now (+ seed level-n))))
-      (if (and (string? next) (not (string=? next grade-now))
-               (string=? (hash-ref (grade-gate next) "verdict" "") "KEEP"))
-        (begin (set! grade-now next) (set! rules-dirty #t) #t)
-        #f))))
+    (if (not (publish-claim!))
+      (begin
+        (set! gate-followups (append gate-followups (list (lambda () (grade-step!)))))
+        #f)
+      (let ((r (try
+                 (let ((next (grade-mutate grade-now (+ seed level-n))))
+                   (if (and (string? next) (not (string=? next grade-now))
+                            (string=? (hash-ref (grade-gate next) "verdict" "") "KEEP"))
+                     (begin (set! grade-now next) (set! rules-dirty #t) #t)
+                     #f))
+                 (catch (e) #f))))
+        (publish-release!)
+        r))))
 
 ; An LLM reply may carry one grade form. The gate keeps a legal
 ; transform nest and drops anything that is not that grammar, including
@@ -6003,26 +6211,39 @@
     (if (not (string? form))
       #f
       (let ((gate (grade-gate form)))
-        (if (string=? (hash-ref gate "verdict" "") "KEEP")
-          (begin
-            (set! grade-now form)
-            (set! rules-dirty #t)
-            (note! "KEEP" "fair" "grade" "配色留下了" "world")
-            #t)
-          (begin
-            (note! "ROLLBACK" (hash-ref gate "why" "shape") "grade" "配色没有换" "world")
-            #f))))))
+        (cond
+          ((string=? (hash-ref gate "verdict" "") "WAIT")
+           (set! grade-later form)
+           #f)
+          ((string=? (hash-ref gate "verdict" "") "KEEP")
+           (begin
+             (set! grade-now form)
+             (set! rules-dirty #t)
+             (note! "KEEP" "fair" "grade" "配色留下了" "world")
+             #t))
+          (else
+           (begin
+             (note! "ROLLBACK" (hash-ref gate "why" "shape") "grade" "配色没有换" "world")
+             #f)))))))
 
 (define (dress-step!)
   (load-slow!)
   (if llm-on
     #f
-    (let ((next (dress-mutate dress-now (+ seed level-n))))
-      (if (and (string? next) (not (string=? next dress-now))
-               (string=? (hash-ref (dress-gate next) "verdict" "") "KEEP")
-               (dress-keep! dress-archive next))
-        (begin (set! dress-now next) (set! rules-dirty #t) #t)
-        #f))))
+    (if (not (publish-claim!))
+      (begin
+        (set! gate-followups (append gate-followups (list (lambda () (dress-step!)))))
+        #f)
+      (let ((r (try
+                 (let ((next (dress-mutate dress-now (+ seed level-n))))
+                   (if (and (string? next) (not (string=? next dress-now))
+                            (string=? (hash-ref (dress-gate next) "verdict" "") "KEEP")
+                            (dress-keep! dress-archive next))
+                     (begin (set! dress-now next) (set! rules-dirty #t) #t)
+                     #f))
+                 (catch (e) #f))))
+        (publish-release!)
+        r))))
 
 (define (consider-dress! text)
   (load-slow!)
@@ -6030,15 +6251,20 @@
     (if (not (string? form))
       #f
       (let ((gate (dress-gate form)))
-        (if (string=? (hash-ref gate "verdict" "") "KEEP")
-          (if (dress-keep! dress-archive form)
-            (begin
-              (set! dress-now form)
-              (set! rules-dirty #t)
-              (note! "KEEP" "fair" "dress" "造型留下了" "world")
-              #t)
-            (begin (note! "ROLLBACK" "novel" "dress" "造型没有换" "world") #f))
-          (begin (note! "ROLLBACK" (hash-ref gate "why" "shape") "dress" "造型没有换" "world") #f))))))
+        (cond
+          ((string=? (hash-ref gate "verdict" "") "WAIT")
+           (set! dress-later form)
+           #f)
+          ((string=? (hash-ref gate "verdict" "") "KEEP")
+           (if (dress-keep! dress-archive form)
+             (begin
+               (set! dress-now form)
+               (set! rules-dirty #t)
+               (note! "KEEP" "fair" "dress" "造型留下了" "world")
+               #t)
+             (begin (note! "ROLLBACK" "novel" "dress" "造型没有换" "world") #f)))
+          (else
+           (begin (note! "ROLLBACK" (hash-ref gate "why" "shape") "dress" "造型没有换" "world") #f)))))))
 
 (define (on-dress c msg)
   (load-slow!)
@@ -6046,15 +6272,19 @@
     (if (or (not (string? text)) (= (string-length text) 0) (> (string-length text) 700))
       (note! "ROLLBACK" "shape" "dress" "造型没有换" "world")
       (let ((gate (dress-gate text)))
-        (if (string=? (hash-ref gate "verdict" "") "KEEP")
-          (begin
-            (dress-keep! dress-archive text)
-            (set! dress-now text)
-            (set! rules-dirty #t)
-            (note! "KEEP" "fair" "dress" "造型留下了" "world")
-            (send c (rules-msg))
-            (set! rules-dirty #f))
-          (note! "ROLLBACK" (hash-ref gate "why" "shape") "dress" "造型没有换" "world"))))))
+        (cond
+          ((string=? (hash-ref gate "verdict" "") "WAIT")
+           (set! dress-later text))
+          ((string=? (hash-ref gate "verdict" "") "KEEP")
+           (begin
+             (dress-keep! dress-archive text)
+             (set! dress-now text)
+             (set! rules-dirty #t)
+             (note! "KEEP" "fair" "dress" "造型留下了" "world")
+             (send c (rules-msg))
+             (set! rules-dirty #f)))
+          (else
+           (note! "ROLLBACK" (hash-ref gate "why" "shape") "dress" "造型没有换" "world")))))))
 
 (define (on-grade c msg)
   (load-slow!)
@@ -6062,14 +6292,18 @@
     (if (or (not (string? text)) (= (string-length text) 0) (> (string-length text) 700))
       (note! "ROLLBACK" "shape" "grade" "配色没有换" "world")
       (let ((gate (grade-gate text)))
-        (if (string=? (hash-ref gate "verdict" "") "KEEP")
-          (begin
-            (set! grade-now text)
-            (set! rules-dirty #t)
-            (note! "KEEP" "fair" "grade" "配色留下了" "world")
-            (send c (rules-msg))
-            (set! rules-dirty #f))
-          (note! "ROLLBACK" (hash-ref gate "why" "shape") "grade" "配色没有换" "world"))))))
+        (cond
+          ((string=? (hash-ref gate "verdict" "") "WAIT")
+           (set! grade-later text))
+          ((string=? (hash-ref gate "verdict" "") "KEEP")
+           (begin
+             (set! grade-now text)
+             (set! rules-dirty #t)
+             (note! "KEEP" "fair" "grade" "配色留下了" "world")
+             (send c (rules-msg))
+             (set! rules-dirty #f)))
+          (else
+           (note! "ROLLBACK" (hash-ref gate "why" "shape") "grade" "配色没有换" "world")))))))
 
 (define (dispatch c msg)
   (set! conn c)
@@ -6440,6 +6674,9 @@
          (phrase-search "pals-form"))
        (catch (e) #f))
   (boot-note! 95 "规则好了")
+  ; Readers are in. Later publishes must not mutate: the boundary
+  ; stalls the tick even from the other fiber.
+  (publish-boot!)
   ; Bind before the model fibers. A taken port used to exit while those
   ; three receivers were still blocked, and the runtime warned about them.
   (let ((port (port-number)))

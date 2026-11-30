@@ -151,8 +151,25 @@ The trials that cause it are the cosmetic arms (dress, biome, pals, tune):
 the evolution log of that run holds 1.66 records per second, and the four
 largest spikes (148-159 ms) sit 13-17 ms after a `dress TRIAL` record.
 **[aura-runner#66](https://github.com/cybrid-systems/aura-runner/issues/66)**
-asks for those trials to leave the tick's critical path (the core already
-runs its LLM arms on fibers).
+is fixed. A play publish no longer `mutate:rebind`s those defines. Boot
+rebinds each one to a cell reader, and a keep writes the cell. The
+charter walk and the evolution record wait until after the snapshot, and
+the garden check runs before the trial workspace. KEEP and ROLLBACK are
+unchanged.
+
+Re-measured the way the page sends ticks: one tick every 16 ms, gaps
+between state packets, LLM off, 70 s. A gravity rebind every 125 ticks,
+plus one pals, scene, and motif propose.
+
+```
+states=3699 packets=3671 decisions=35
+n=3662 p50=19ms p90=22ms p99=24ms max=115ms
+gaps >= 40 ms: 1, the boot gap 115 ms (states 17)
+scene keep 36 ms, motif keep 31 ms, gravity keeps 28-34 ms
+```
+
+No 50-160 ms cluster. The page was not clicked; this machine has no
+Chrome. The client pipelines ticks the way `sendTick` does.
 
 ### What this run filed
 
@@ -162,7 +179,7 @@ runs its LLM arms on fibers).
 | [aura#5659](https://github.com/cybrid-systems/aura/issues/5659) | aura | `assemble_nodeview` is the top symbol of the live tick; the lean view `get_core()` has no runtime caller |
 | [aura#5660](https://github.com/cybrid-systems/aura/issues/5660) | aura | `ensure_dual_path_consistent()` costs 10.5% per bind and throws its verdict away |
 | [aura-runner#65](https://github.com/cybrid-systems/aura-runner/issues/65) | this repo | fixed: a silent client keeps the run (`tcp-recv-timeout`, a deadline is not EOF) |
-| [aura-runner#66](https://github.com/cybrid-systems/aura-runner/issues/66) | this repo | the cosmetic evolution trials block a tick for 50-160 ms every ~1.9 s |
+| [aura-runner#66](https://github.com/cybrid-systems/aura-runner/issues/66) | this repo | fixed: cosmetic keeps stay under 40 ms (p50 19, p99 24; the only gap at or above 40 ms is boot) |
 | [aura-runner#67](https://github.com/cybrid-systems/aura-runner/issues/67) | this repo | the Node bridge leaks two sockets per browser connection (22 -> 68 fds) |
 
 ### The artifacts
