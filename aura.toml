@@ -7,7 +7,7 @@ out = "out"
 # AURA_VERSION=v0.2.7 pins one tag. CI's aura test job uses the nightly image.
 [dependencies]
 aura = "nightly"
-aura_commit = "38f814aa07c84e05dd0e966ccc6913794613a9ec"
-aura_sha256_linux_x86_64 = "818e37131aa9dab1184ecd1ceff78469a4ffdaebdd908eeb0920487c1a8c8cdf"
-aura_sha256_linux_arm64 = "ab71977f5a4a89d5c4d26be83f1a9498a5dd9a020e9b509a0920af6259f06c13"
+aura_commit = "5598ec2f78e4284ddea0a6886cfab93ba5492327"
+aura_sha256_linux_x86_64 = "e9fc6a863d9e155025b66e112f0b5ea0fdea446fd89c1be0a2ab60c2d6b15ec8"
+aura_sha256_linux_arm64 = "652ea20a4b5cf187e5d1a22e166e5d5e5bc9176ba5fcd004e80e04fb2cd420e9"
 aura_ci_digest = "sha256:66392ce2a5f24668fb923d1c900c545435f6b453f3df585dc4668402c07042d5"
