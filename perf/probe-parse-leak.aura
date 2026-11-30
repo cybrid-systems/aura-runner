@@ -1,0 +1,93 @@
+; Is the RSS growth of a mint-and-drop loop the (hash) primitive's or
+; json-parse's?
+;
+; (hash ...) goes through Evaluator::mint_hash_table (#4613): the slot
+; comes off the reuse free list and hash_owned_ marks the table as this
+; evaluator's, so the file-mode reclaim can free it. json-parse's
+; parse_object used to publish its table straight into the global registry
+; instead - that was the leak in aura#5658, fixed in aura main 713acf758.
+; This probe runs the same drop-it loop the four ways, so the fix can be
+; checked and kept checked.
+;
+; Result (aura main 713acf758): all four are flat. On the nightly that
+; still had the leak, PROBE_MODE=json grew 614 B per call.
+;
+;   PROBE_ITERS=30000 PROBE_STEP=10000 PROBE_MODE=hash|hash12|json|nop \
+;   aura perf/probe-parse-leak.aura
+
+(define (num h k) (let ((v (hash-ref h k 0))) (if (number? v) v 0)))
+
+(define (statm-kb path)
+  (let ((t (try (read-file path) (catch (e) ""))))
+    (let ((xs (string-split t " ")))
+      (if (pair? (cdr xs))
+        (let ((n (string->number (car (cdr xs)))))
+          (if (number? n) (* 4 n) 0))
+        0))))
+
+(define (snap)
+  (let ((gh (stats:get "gc-heap-stats")))
+    (hash "pairs" (num gh "pairs")
+          "pairs-free" (num gh "pairs-free")
+          "strings-live" (num gh "strings-live")
+          "file-reclaim-runs" (num gh "file-reclaim-runs")
+          "rss-kb" (statm-kb "/proc/self/statm"))))
+
+(define (env-n name fallback)
+  (let ((raw (try (getenv name) (catch (e) ""))))
+    (let ((n (string->number raw))) (if (number? n) n fallback))))
+
+(define ITERS (env-n "PROBE_ITERS" 30000))
+(define STEP (env-n "PROBE_STEP" 10000))
+(define MODE (let ((raw (try (getenv "PROBE_MODE") (catch (e) "hash"))))
+              (if (> (string-length raw) 0) raw "hash")))
+
+(define tick-json "{\"op\":\"tick\",\"jump\":0,\"slide\":0,\"lane\":1,\"skill\":0,\"combo\":2,\"near\":1,\"overtakes\":0,\"level\":21,\"hearts\":3,\"dt\":16,\"x\":2600.8}")
+
+(display "=== probe-hash mode=") (display MODE)
+(display " iters=") (display ITERS) (display " step=") (display STEP) (newline)
+
+(define base (snap))
+(display "start rss-kb=") (display (num base "rss-kb"))
+(display " reclaim-runs=") (display (num base "file-reclaim-runs")) (newline)
+
+(let loop ((i 0) (since 0))
+  (if (>= i ITERS)
+    (begin
+      (let ((after (snap)))
+        (display "end rss-kb=") (display (num after "rss-kb"))
+        (display " pairs=") (display (num after "pairs"))
+        (display " free=") (display (num after "pairs-free"))
+        (display " strings-live=") (display (num after "strings-live"))
+        (display " reclaim-runs=") (display (num after "file-reclaim-runs"))
+        (newline)
+        (display "growth rss-kb=") (display (- (num after "rss-kb") (num base "rss-kb")))
+        (display " b/iter=")
+        (display (/ (- (num after "rss-kb") (num base "rss-kb")) (max 1 ITERS)))
+        (display " reclaim-delta=")
+        (display (- (num after "file-reclaim-runs") (num base "file-reclaim-runs")))
+        (newline)))
+    (begin
+      (if (string=? MODE "hash")
+        (let ((h (hash "a" 1))) (if (hash? h) (hash-ref h "a" 0) 0))
+        (if (string=? MODE "hash12")
+          (let ((h (hash "a" 1 "b" 2 "c" 3 "d" 4 "e" 5 "f" 6 "g" 7 "h" 8 "i" 9 "j" 10 "k" 11 "l" 12)))
+            (if (hash? h) (hash-ref h "a" 0) 0))
+          (if (string=? MODE "json")
+            (let ((m (json-parse tick-json))) (if (hash? m) (hash-ref m "level" 0) 0))
+            (if (string=? MODE "stats")
+              (let ((s (stats:get "gc-heap-stats"))) (if (hash? s) (hash-ref s "pairs" 0) 0))
+              0))))
+      (let ((i (+ i 1))
+            (since (+ since 1)))
+        (if (>= since STEP)
+          (let ((now (snap)))
+            (display "i=") (display i)
+            (display " rss-kb=") (display (num now "rss-kb"))
+            (display " pairs=") (display (num now "pairs"))
+            (display " free=") (display (num now "pairs-free"))
+            (display " strings-live=") (display (num now "strings-live"))
+            (display " reclaim-runs=") (display (num now "file-reclaim-runs"))
+            (newline)
+            (loop i 0))
+          (loop i since))))))
