@@ -1,0 +1,78 @@
+; Does a rebind get more expensive the more often it happens in one
+; process?
+;
+; The core publishes a rule with (mutate :rebind name body "tune") and
+; then (eval-current). The 14-hour soak measured the publish getting
+; six-fold more expensive over the session while the published source
+; stayed the same size. If a rebind's own cost grew with the number of
+; rebinds in the process, the runtime would keep state per rebind (the
+; env's cell table, the compiled versions) and never give it back.
+;
+; Result (aura main 713acf758): no. A rebind costs a flat 0.5 ms over
+; 400 rebinds, and stays flat when the live world is grown to 100 000
+; cells on purpose (PROBE_CELLS). The growth seen in the soak is not in
+; this primitive (aura-runner#68, aura#5662).
+;
+;   PROBE_ITERS=400 PROBE_STEP=25 aura perf/probe-rebind-cost.aura
+;   PROBE_ITERS=20 PROBE_STEP=2 PROBE_CELLS=5000 aura perf/probe-rebind-cost.aura
+(require "std/evo-core" all:)
+(require "lib/gen")
+
+(set-code (read-file "core/hot.aura"))
+(eval-current)
+
+(define (statm-kb path)
+  (let ((t (try (read-file path) (catch (e) ""))))
+    (let ((xs (string-split t " ")))
+      (if (pair? (cdr xs))
+        (let ((n (string->number (car (cdr xs)))))
+          (if (number? n) (* 4 n) 0))
+        0))))
+
+(define (env-n name fallback)
+  (let ((raw (try (getenv name) (catch (e) ""))))
+    (let ((n (string->number raw))) (if (number? n) n fallback))))
+
+(define ITERS (env-n "PROBE_ITERS" 500))
+(define STEP (env-n "PROBE_STEP" 25))
+(define CELLS (env-n "PROBE_CELLS" 0))
+
+; The live world, grown on purpose so the rebind's cost can be measured
+; against the world size.
+(define world (list))
+
+(display "=== probe-rebind-cost iters=") (display ITERS)
+(display " step=") (display STEP) (newline)
+(display "start rss-kb=") (display (statm-kb "/proc/self/statm")) (newline)
+
+(let loop ((i 0) (since 0) (total 0.0))
+  (if (>= i ITERS)
+    (begin
+      (display "end rss-kb=") (display (statm-kb "/proc/self/statm"))
+      (display " mean_ms=") (display (/ total (max 1 ITERS)))
+      (newline))
+    (begin
+      (if (> CELLS 0)
+        (let grow ((k 0) (acc world))
+          (if (>= k CELLS)
+            (set! world acc)
+            (grow (+ k 1) (cons (hash "i" i "k" k "pad" (string-append "pad" (number->string i))) acc))))
+        0)
+      (let ((t0 (monotonic-ms)))
+        (let ((rb (mutate :rebind "rule-gravity"
+                           (string-append "(lambda () " (number->string (+ 32.0 (* 0.001 i))) ")")
+                           "tune")))
+          (let ((t1 (monotonic-ms)))
+            (eval-current)
+            (let ((t2 (monotonic-ms)))
+              (let ((d (- t1 t0)))
+                (if (>= since STEP)
+                  (begin
+                    (display "i=") (display i)
+                    (display " rebind_ms=") (display d)
+                    (display " eval_ms=") (display (- t2 t1))
+                    (display " ok=") (display (if (equal? rb #t) 1 0))
+                    (display " rss-kb=") (display (statm-kb "/proc/self/statm"))
+                    (newline))
+                  0)
+                (loop (+ i 1) (+ since 1) (+ total d))))))))))

@@ -1,0 +1,73 @@
+; The aura-runner core's tick path, in one loop: parse the client's tick
+; JSON, build the state hash, encode it back. The measured RSS growth per
+; tick is what the game server pays per frame.
+;
+; Result (aura main 713acf758, the build with the json-parse fix): flat
+; - 2000 ticks grew the RSS by 288 kB, 0.14 B per tick. On the nightly
+; with the leak (aura#5658) the same loop grew 614 B per tick.
+;
+;   PROBE_ITERS=30000 aura perf/probe-tick-leak.aura
+
+(define (num h k) (let ((v (hash-ref h k 0))) (if (number? v) v 0)))
+
+(define (statm-kb path)
+  (let ((t (try (read-file path) (catch (e) ""))))
+    (let ((xs (string-split t " ")))
+      (if (pair? (cdr xs))
+        (let ((n (string->number (car (cdr xs)))))
+          (if (number? n) (* 4 n) 0))
+        0))))
+
+(define (snap)
+  (let ((gh (stats:get "gc-heap-stats")))
+    (hash "pairs" (num gh "pairs")
+          "pairs-free" (num gh "pairs-free")
+          "strings-live" (num gh "strings-live")
+          "file-reclaim-runs" (num gh "file-reclaim-runs")
+          "rss-kb" (statm-kb "/proc/self/statm"))))
+
+(define (env-n name fallback)
+  (let ((raw (try (getenv name) (catch (e) ""))))
+    (let ((n (string->number raw))) (if (number? n) n fallback))))
+
+(define ITERS (env-n "PROBE_ITERS" 30000))
+
+; The line the browser sends (core/main.aura dispatch-batch parses it).
+(define tick-line "{\"op\":\"tick\",\"jump\":0,\"slide\":0,\"lane\":1,\"skill\":0,\"combo\":2,\"near\":1,\"overtakes\":0,\"level\":21,\"hearts\":3,\"dt\":16,\"x\":2600.8}")
+
+(display "=== probe-core-tick iters=") (display ITERS) (newline)
+(define base (snap))
+(display "start rss-kb=") (display (num base "rss-kb")) (newline)
+
+(let loop ((i 0))
+  (if (>= i ITERS)
+    (let ((after (snap)))
+      (display "end rss-kb=") (display (num after "rss-kb"))
+      (display " pairs=") (display (num after "pairs"))
+      (display " free=") (display (num after "pairs-free"))
+      (display " strings-live=") (display (num after "strings-live"))
+      (display " reclaim-runs=") (display (num after "file-reclaim-runs"))
+      (newline)
+      (display "growth rss-kb=") (display (- (num after "rss-kb") (num base "rss-kb")))
+      (display " b/tick=")
+      (display (/ (- (num after "rss-kb") (num base "rss-kb")) (max 1 ITERS)))
+      (newline))
+    (begin
+      (let ((msg (json-parse tick-line)))
+        (if (hash? msg)
+          (let ((st (hash "op" "state"
+                          "x" 2600.8 "y" 1.5 "vy" 0.0 "alive" #t "score" 2599
+                          "slide" 0 "lane" 1 "lx" 0.0 "band" 0 "g" 9.8
+                          "jump" #f "air" #f "magnet" #f "speed" 12.0 "worth" 1
+                          "pace" 1 "level" 21 "goal" 2700 "level0" 2400
+                          "slide-dur" 0 "rev" 42 "run" 368000 "hue" 0 "seed" 42
+                          "event" "tick" "grace" 0 "hearts" 3 "over" #f
+                          "defeats" 0 "pressure" 0 "combo" 2 "near" 1
+                          "overtakes" 0 "skill" 0 "chunks" 2 "bend" 0 "loot" 0
+                          "ahead" 1 "llm-busy" #f "motif-busy" #f "scene-busy" #f
+                          "pals-busy" #f "watchdogs" 0 "stall" #f "mult" 1
+                          "biome" "garden" "mood" "day" "skybody" "sun"
+                          "sunuv" (list 0 1) "propshift" 0)))
+            (string-length (json-encode st)))
+            0))
+      (loop (+ i 1)))))

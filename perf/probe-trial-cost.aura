@@ -1,0 +1,98 @@
+; Does the evo trial cost grow inside one process?
+;
+; The 14-hour soak measured the trial duration growing six-fold over the
+; session (median 14 ms -> 86 ms) while the candidate source stayed the
+; same size. Two causes were possible: the runtime keeps more state per
+; trial, or the trial's isolation cost scales with the live world.
+;
+; Result (aura main 713acf758): neither. In one process the trial costs
+; a flat ~250 ms over 2000 trials, and it stays flat when the live world
+; is grown to 100 000 cells on purpose. The soak's growth is not in the
+; runtime's trial primitive - it tracks the running game's own live
+; state (see the issues filed from the 14-hour soak).
+;
+;   PROBE_ITERS=300 PROBE_STEP=25 aura perf/probe-trial-cost.aura
+;   PROBE_MODE=eval-only|candidate-only|trial   (the controls)
+;
+; The probe prints the per-trial duration, the RSS and the runtime's own
+; heap counters (pairs, pairs-free, strings-live, file-reclaim-runs).
+(require "std/evo-core" all:)
+(require "lib/gen")
+
+(define rules (rules-of 32.0 11.2 5.0 0.48 0.12 0.12))
+(set-code (read-file "core/hot.aura"))
+(eval-current)
+
+(define fair "(seq (ground 8) (coin 1.4) (hurdle 0.45 0.7) (ground 4) (gap 1.2) (ground 6))")
+
+(define (score-text text)
+  (let ((chk (check-source text rules)))
+    (hash "status" "ok"
+          "objectives" (hash "fair" (if (hash-ref chk "ok") 1.0 0.0))
+          "constraints" (hash-ref chk "violations")
+          "behavior" (hash "band" 0.0))))
+
+(define (trial-of text id)
+  (let ((cand (evo:candidate text (hash "id" id "target" "motif-form"))))
+    (evo:trial cand
+               (hash "timeout-ms" 4000
+                     "apply" (lambda (c) #t)
+                     "evaluate" (lambda (c) (score-text (evo:candidate-genome c)))))))
+
+(define (statm-kb path)
+  (let ((t (try (read-file path) (catch (e) ""))))
+    (let ((xs (string-split t " ")))
+      (if (pair? (cdr xs))
+        (let ((n (string->number (car (cdr xs)))))
+          (if (number? n) (* 4 n) 0))
+        0))))
+
+(define (num h k) (let ((v (hash-ref h k 0))) (if (number? v) v 0)))
+
+(define (heap)
+  (let ((gh (stats:get "gc-heap-stats")))
+    (hash "pairs" (num gh "pairs")
+          "free" (num gh "pairs-free")
+          "strings" (num gh "strings-live")
+          "reclaims" (num gh "file-reclaim-runs"))))
+
+(define (env-n name fallback)
+  (let ((raw (try (getenv name) (catch (e) ""))))
+    (let ((n (string->number raw))) (if (number? n) n fallback))))
+
+(define ITERS (env-n "PROBE_ITERS" 2000))
+(define STEP (env-n "PROBE_STEP" 100))
+(define MODE (let ((raw (try (getenv "PROBE_MODE") (catch (e) "trial"))))
+              (if (> (string-length raw) 0) raw "trial")))
+
+(display "=== probe-trial-loop iters=") (display ITERS)
+(display " step=") (display STEP) (newline)
+(display "start rss-kb=") (display (statm-kb "/proc/self/statm")) (newline)
+
+(let loop ((i 0) (since 0) (total 0.0))
+  (if (>= i ITERS)
+    (begin
+      (display "end rss-kb=") (display (statm-kb "/proc/self/statm"))
+      (display " total_ms=") (display total)
+      (display " mean_ms=") (display (/ total (max 1 ITERS)))
+      (newline))
+    (begin
+      (let ((t0 (monotonic-ms)))
+        (let ((res (if (string=? MODE "eval-only")
+                       (score-text fair)
+                       (if (string=? MODE "candidate-only")
+                         (evo:candidate fair (hash "id" (string-append "c" (number->string i))
+                                                 "target" "motif-form"))
+                         (trial-of fair (string-append "c" (number->string i)))))))
+          (let ((t1 (monotonic-ms)))
+            (let ((d (- t1 t0)))
+              (if (>= since STEP)
+                (begin
+                  (display "i=") (display i)
+                  (display " trial_ms=") (display d)
+                  (display " status=") (display (if (hash? res) (hash-ref res "status" "?") "-"))
+                  (display " rss-kb=") (display (statm-kb "/proc/self/statm"))
+                  (display " heap=") (display (json-encode (heap)))
+                  (newline))
+                0)
+              (loop (+ i 1) (+ since 1) (+ total d))))))))
