@@ -2,6 +2,7 @@
 ; put back. The live binding changes only after that, and only for the
 ; winner. (mutate :snapshot) is the worldline snapshot on this nightly.
 (require "std/string" all:)
+(require "lib/live")
 
 (define (fork-snap tag)
   (let ((id (try (mutate :snapshot (if (string? tag) tag "fork")) (catch (e) -1))))
@@ -33,14 +34,19 @@
                        (score-fn (if (string? seen) seen ""))))))
 
 (define (fork-wrap thunk)
-  (let ((snap (fork-snap "fork")))
-    (let ((result (try (thunk) (catch (e) #f))))
-      ; Restore puts the workspace back. The scratch offer is cleared
-      ; again so a missed snapshot cannot leave the token installed.
-      ; Do not eval-current here: that would reset every other hot define.
-      (if snap (fork-restore snap) #f)
-      (try (mutate :rebind "fork-offer" "(lambda () \"\")" "fork") (catch (e) #f))
-      result)))
+  ; Snapshot, the trial, and the scratch rebind share the publish lock.
+  ; A false claim is (list "later"): the trial did not run.
+  (if (not (publish-claim!))
+    (list "later")
+    (let ((snap (fork-snap "fork")))
+      (let ((result (try (thunk) (catch (e) #f))))
+        ; Restore puts the workspace back. The scratch offer is cleared
+        ; again so a missed snapshot cannot leave the token installed.
+        ; Do not eval-current here: that would reset every other hot define.
+        (if snap (fork-restore snap) #f)
+        (try (mutate :rebind "fork-offer" "(lambda () \"\")" "fork") (catch (e) #f))
+        (publish-release!)
+        result))))
 
 ; Higher score wins. A tie keeps the earlier row, which is the one the
 ; level already walked. The live value is not written here.

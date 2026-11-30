@@ -20,6 +20,7 @@
 (require "std/string" all:)
 (require "std/evo-core" all:)
 (require "lib/sexp")
+(require "lib/live")
 
 (define music-keys (list "C" "D" "E" "F" "G" "A" "Bb"))
 (define music-modes (list "major" "minor" "dorian" "mixolydian" "pentatonic"))
@@ -198,7 +199,7 @@
        (music-in? atk 0.01 0.06)
        (music-in? rel 0.12 0.40)))
 
-(define (music-check text)
+(define (music-check-run text)
   (if (not (and (string? text) (> (string-length text) 0) (<= (string-length text) 700)))
     (music-refuse "shape")
     (let ((form (sexp-parse text)))
@@ -272,6 +273,17 @@
                              "swing" sw "layers" ly "gain" gn
                              "violations" (hash "harsh" 0.0 "fatigue" 0.0 "consonant" 0.0))))))))))))))
 
+(define music-check-last "")
+(define music-check-hit #f)
+(define (music-check text)
+  (if (and (string? text) (string=? text music-check-last) (hash? music-check-hit))
+    music-check-hit
+    (let ((found (music-check-run text)))
+      (begin
+        (set! music-check-last (if (string? text) text ""))
+        (set! music-check-hit (if (hash? found) found #f))
+        found))))
+
 (define (music-viol why)
   (cond
     ((or (string=? why "key") (string=? why "mode") (string=? why "chords"))
@@ -292,24 +304,26 @@
                  (music-viol why)))
          (cand (evo:candidate (if (string? text) text "")
                               (hash "id" "tune" "target" "tune-form")))
-         (trial (evo:trial cand
-                           (hash "timeout-ms" 4000
-                                 "apply" (lambda (c)
-                                           (set! tune-live (if (string? text) text ""))
-                                           (and (string? tune-live) (> (string-length tune-live) 0)))
-                                 "evaluate"
-                                 (lambda (c)
-                                   (let ((live (and ok (string=? tune-live (if (string? text) text "")))))
-                                     (hash "status" "ok"
-                                           "objectives" (hash "fair" (if live 1.0 0.0))
-                                           "constraints" viol
-                                           "behavior" (hash "band" 0.0))))))))
-    (let ((keep (and ok trial (evo:trial-ok? trial) (evo:feasible? trial))))
-      (hash "verdict" (if keep "KEEP" "ROLLBACK")
-            "why" (if keep "fair" why)
-            "id" (if ok (hash-ref found "id" "") "")
-            "form" (if (string? text) text "")
-            "trial" (if (and trial (evo:trial-ok? trial) (evo:feasible? trial)) "ok" "infeasible")))))
+         (trial (world-trial cand
+                            (hash "timeout-ms" 4000
+                                  "apply" (lambda (c)
+                                            (set! tune-live (if (string? text) text ""))
+                                            (and (string? tune-live) (> (string-length tune-live) 0)))
+                                  "evaluate"
+                                  (lambda (c)
+                                    (let ((live (and ok (string=? tune-live (if (string? text) text "")))))
+                                      (hash "status" "ok"
+                                            "objectives" (hash "fair" (if live 1.0 0.0))
+                                            "constraints" viol
+                                            "behavior" (hash "band" 0.0))))))))
+    (if (publish-later? trial)
+      (hash "verdict" "WAIT" "why" "later" "id" "" "form" (if (string? text) text "") "trial" "later")
+      (let ((keep (and ok trial (evo:trial-ok? trial) (evo:feasible? trial))))
+        (hash "verdict" (if keep "KEEP" "ROLLBACK")
+              "why" (if keep "fair" why)
+              "id" (if ok (hash-ref found "id" "") "")
+              "form" (if (string? text) text "")
+              "trial" (if (and trial (evo:trial-ok? trial) (evo:feasible? trial)) "ok" "infeasible"))))))
 
 (define (music-pub found)
   (if (or (not (hash? found)) (not (hash-ref found "ok" #f)))
@@ -480,7 +494,7 @@
             "book" (hash "current" (hash-ref book "current")
                          "previous" (hash-ref book "previous")
                          "pending" form))
-      (hash "verdict" "ROLLBACK" "book" book))))
+      (hash "verdict" (hash-ref gate "verdict" "ROLLBACK") "book" book))))
 
 (define (music-bar book)
   (let ((p (hash-ref book "pending" "")))

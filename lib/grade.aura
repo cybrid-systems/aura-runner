@@ -11,6 +11,7 @@
 (require "std/string" all:)
 (require "std/evo-core" all:)
 (require "lib/sexp")
+(require "lib/live")
 
 (define grade-venues (list "city" "garden" "space" "coast"))
 (define grade-default
@@ -253,23 +254,25 @@
          (ok (grade-ok? found))
          (cand (evo:candidate (if (string? text) text "")
                               (hash "id" "grade" "target" "grade-form")))
-         (trial (evo:trial cand
-                           (hash "timeout-ms" 4000
-                                 "apply" (lambda (c)
-                                           (set! grade-form-live (if (string? text) text ""))
-                                           #t)
-                                 "evaluate"
-                                 (lambda (c)
-                                   (hash "status" "ok"
-                                         "objectives" (hash "fair" (if ok 1.0 0.0))
-                                         "constraints" (hash "sat" (if ok 0.0 1.0)
-                                                              "contrast" (if ok 0.0 1.0)
-                                                              "blue" (if ok 0.0 1.0))
-                                         "behavior" (hash "band" 0.0)))))))
-    (let ((keep (and ok trial (evo:trial-ok? trial) (evo:feasible? trial))))
-      (hash "verdict" (if keep "KEEP" "ROLLBACK")
-            "why" (if keep "fair" (if found "contract" "shape"))
-            "form" (if (string? text) text "")))))
+         (trial (world-trial cand
+                            (hash "timeout-ms" 4000
+                                  "apply" (lambda (c)
+                                            (set! grade-form-live (if (string? text) text ""))
+                                            #t)
+                                  "evaluate"
+                                  (lambda (c)
+                                    (hash "status" "ok"
+                                          "objectives" (hash "fair" (if ok 1.0 0.0))
+                                          "constraints" (hash "sat" (if ok 0.0 1.0)
+                                                               "contrast" (if ok 0.0 1.0)
+                                                               "blue" (if ok 0.0 1.0))
+                                          "behavior" (hash "band" 0.0)))))))
+    (if (publish-later? trial)
+      (hash "verdict" "WAIT" "why" "later" "form" (if (string? text) text ""))
+      (let ((keep (and ok trial (evo:trial-ok? trial) (evo:feasible? trial))))
+        (hash "verdict" (if keep "KEEP" "ROLLBACK")
+              "why" (if keep "fair" (if found "contract" "shape"))
+              "form" (if (string? text) text ""))))))
 
 ; Nearby step. The knobs stay inside a few degrees and a short saturate
 ; range so a kept form is still the same street.

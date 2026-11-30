@@ -22,12 +22,13 @@
                     "" 0)
        (catch (e) #f)))
 
+; The write mutates. Doing it inside the publish that already built the
+; decision adds a multi-millisecond stall to the snapshot the page is
+; waiting on. The row waits one tick. The decision itself still goes
+; out with the publish.
 (define (record-note! arm kind why margin)
-  (if record-hold
-    (begin
-      (set! record-queue (cons (list arm kind why margin) record-queue))
-      #f)
-    (record-write! arm kind why margin)))
+  (set! record-queue (cons (list arm kind why margin) record-queue))
+  #f)
 
 (define (record-flush!)
   (if (or record-hold (null? record-queue))

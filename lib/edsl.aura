@@ -23,6 +23,7 @@
 (require "std/evo-core" all:)
 (require "lib/sexp")
 (require "lib/gen")
+(require "lib/live")
 
 (define edsl-bodies (list "sun" "moon" "stars" "aurora" "none"))
 (define edsl-surfaces (list "grass" "stone" "dust" "sand" "ice" "cloud" "lava" "reef" "plank"))
@@ -543,26 +544,29 @@
                            (hash "budget" 0.0 "geometry" 0.0 "reachable" 1.0 "safe" 1.0))))
          (cand (evo:candidate (if (string? text) text "")
                               (hash "id" "biome" "target" "biome-form")))
-         (trial (evo:trial cand
-                           (hash "timeout-ms" 4000
-                                 "apply" (lambda (c)
-                                           (set! edsl-live (if (string? text) text ""))
-                                           (and (string? edsl-live) (> (string-length edsl-live) 0)))
-                                 "evaluate"
-                                 (lambda (c)
-                                   (let ((live (and ok (string=? edsl-live (if (string? text) text "")))))
-                                     (hash "status" "ok"
-                                           "objectives" (hash "fair" (if live 1.0 0.0))
-                                           "constraints" viol
-                                           "behavior" (hash "band" 0.0))))))))
-    (let ((keep (and ok trial (evo:trial-ok? trial) (evo:feasible? trial))))
-      (hash "verdict" (if keep "KEEP" "ROLLBACK")
-            "why" (if keep "fair" (hash-ref found "why" "trial"))
-            "id" (if ok (hash-ref found "id" "") "")
-            "label" (if ok (hash-ref found "label" "") "")
-            "form" (if (string? text) text "")
-            "spec" (if ok found #f)
-            "trial" (if (and trial (evo:trial-ok? trial) (evo:feasible? trial)) "ok" "infeasible")))))
+         (trial (world-trial cand
+                            (hash "timeout-ms" 4000
+                                  "apply" (lambda (c)
+                                            (set! edsl-live (if (string? text) text ""))
+                                            (and (string? edsl-live) (> (string-length edsl-live) 0)))
+                                  "evaluate"
+                                  (lambda (c)
+                                    (let ((live (and ok (string=? edsl-live (if (string? text) text "")))))
+                                      (hash "status" "ok"
+                                            "objectives" (hash "fair" (if live 1.0 0.0))
+                                            "constraints" viol
+                                            "behavior" (hash "band" 0.0))))))))
+    (if (publish-later? trial)
+      (hash "verdict" "WAIT" "why" "later" "id" "" "label" "" "form" (if (string? text) text "")
+            "spec" #f "trial" "later")
+      (let ((keep (and ok trial (evo:trial-ok? trial) (evo:feasible? trial))))
+        (hash "verdict" (if keep "KEEP" "ROLLBACK")
+              "why" (if keep "fair" (hash-ref found "why" "trial"))
+              "id" (if ok (hash-ref found "id" "") "")
+              "label" (if ok (hash-ref found "label" "") "")
+              "form" (if (string? text) text "")
+              "spec" (if ok found #f)
+              "trial" (if (and trial (evo:trial-ok? trial) (evo:feasible? trial)) "ok" "infeasible"))))))
 
 (define (edsl-pub found)
   (if (or (not (hash? found)) (not (hash-ref found "ok" #f)))

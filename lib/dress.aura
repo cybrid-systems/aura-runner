@@ -16,6 +16,7 @@
 (require "std/evo-core" all:)
 (require "std/qd" all:)
 (require "lib/sexp")
+(require "lib/live")
 
 (define dress-venues (list "city" "garden" "space" "coast"))
 (define dress-roles (list "wall" "vary" "roof" "trim" "flower" "flower2" "leaf" "water" "sun" "hedge"))
@@ -324,24 +325,26 @@
          (ok (and (hash? found) (hash-ref found "ok" #f)))
          (cand (evo:candidate (if (string? text) text "")
                               (hash "id" "dress" "target" "dress-form")))
-         (trial (evo:trial cand
-                           (hash "timeout-ms" 4000
-                                 "apply" (lambda (c)
-                                           (set! dress-form-live (if (string? text) text ""))
-                                           #t)
-                                 "evaluate"
-                                 (lambda (c)
-                                   (hash "status" "ok"
-                                         "objectives" (hash "fair" (if ok 1.0 0.0))
-                                         "constraints" (hash "budget" (if ok 0.0 1.0)
-                                                              "clearance" (if ok 0.0 1.0)
-                                                              "sight" (if ok 0.0 1.0))
-                                         "behavior" (hash "band" 0.0)))))))
-    (let ((keep (and ok trial (evo:trial-ok? trial) (evo:feasible? trial))))
-      (hash "verdict" (if keep "KEEP" "ROLLBACK")
-            "why" (if keep "fair" (hash-ref found "why" "shape"))
-            "count" (hash-ref found "count" 0)
-            "form" (if (string? text) text "")))))
+         (trial (world-trial cand
+                            (hash "timeout-ms" 4000
+                                  "apply" (lambda (c)
+                                            (set! dress-form-live (if (string? text) text ""))
+                                            #t)
+                                  "evaluate"
+                                  (lambda (c)
+                                    (hash "status" "ok"
+                                          "objectives" (hash "fair" (if ok 1.0 0.0))
+                                          "constraints" (hash "budget" (if ok 0.0 1.0)
+                                                               "clearance" (if ok 0.0 1.0)
+                                                               "sight" (if ok 0.0 1.0))
+                                          "behavior" (hash "band" 0.0)))))))
+    (if (publish-later? trial)
+      (hash "verdict" "WAIT" "why" "later" "count" 0 "form" (if (string? text) text ""))
+      (let ((keep (and ok trial (evo:trial-ok? trial) (evo:feasible? trial))))
+        (hash "verdict" (if keep "KEEP" "ROLLBACK")
+              "why" (if keep "fair" (hash-ref found "why" "shape"))
+              "count" (hash-ref found "count" 0)
+              "form" (if (string? text) text ""))))))
 
 (define (dress-blank)
   (qd:map-elites
