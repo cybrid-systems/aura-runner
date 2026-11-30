@@ -180,7 +180,7 @@ Chrome. The client pipelines ticks the way `sendTick` does.
 | [aura#5660](https://github.com/cybrid-systems/aura/issues/5660) | aura | `ensure_dual_path_consistent()` costs 10.5% per bind and throws its verdict away |
 | [aura-runner#65](https://github.com/cybrid-systems/aura-runner/issues/65) | this repo | fixed: a silent client keeps the run (`tcp-recv-timeout`, a deadline is not EOF) |
 | [aura-runner#66](https://github.com/cybrid-systems/aura-runner/issues/66) | this repo | fixed: cosmetic keeps stay under 40 ms (p50 19, p99 24; the only gap at or above 40 ms is boot) |
-| [aura-runner#67](https://github.com/cybrid-systems/aura-runner/issues/67) | this repo | the Node bridge leaks two sockets per browser connection (22 -> 68 fds) |
+| [aura-runner#67](https://github.com/cybrid-systems/aura-runner/issues/67) | this repo | fixed: 100 page sessions leave the bridge fd count flat (19 before, 19 after; no CLOSE-WAIT or FIN-WAIT-2). The 8 h soak was not re-run |
 
 ### The artifacts
 

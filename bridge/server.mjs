@@ -201,7 +201,10 @@ function attachSocket(ws) {
   let tickFlight = false;
   let pendingTick = null;
   function writeLine(text) {
-    aura.write(text.endsWith("\n") ? text : text + "\n");
+    if (aura.destroyed) return;
+    try {
+      aura.write(text.endsWith("\n") ? text : text + "\n");
+    } catch { /* closed */ }
   }
   const llmReady = !!(process.env.LLM_API_KEY
     && (process.env.LLM_BASE_URL || process.env.LUMEN_DEEPSEEK_URL));
@@ -241,21 +244,29 @@ function attachSocket(ws) {
         llmAsk(msg, writeLine);
         continue;
       }
-      ws.write(encodeFrame(line));
+      try { ws.write(encodeFrame(line)); } catch { /* closed */ }
       const op = msg ? (msg.op || "") : "";
       if (op === "state" || op === "err") releaseTick();
     }
   });
-  // The core accepts one client. Drop that socket as soon as the browser
+  // The core accepts one client. Drop both sockets as soon as either side
   // goes away, including a half-close, so the next page can connect.
+  // end() on the core half sits in FIN-WAIT-2 when that FIN never comes
+  // back, and a peer FIN on the page half sits in CLOSE-WAIT unless this
+  // side closes it. Each reconnect kept both fds (#67).
   let dropped = false;
-  function dropAura() {
+  function dropBoth() {
     if (dropped) return;
     dropped = true;
-    try { aura.end(); } catch { /* closed */ }
+    try { aura.destroy(); } catch { /* closed */ }
+    try { ws.end(); } catch { /* closed */ }
+    const later = setTimeout(() => {
+      try { ws.destroy(); } catch { /* closed */ }
+    }, 50);
+    if (typeof later.unref === "function") later.unref();
   }
-  aura.on("error", () => { try { ws.destroy(); } catch { /* closed */ } });
-  aura.on("close", () => { try { ws.end(); } catch { /* closed */ } });
+  aura.on("error", dropBoth);
+  aura.on("close", dropBoth);
 
   let pending = Buffer.alloc(0);
   ws.on("data", (chunk) => {
@@ -282,7 +293,7 @@ function attachSocket(ws) {
       const payload = Buffer.from(pending.subarray(off + maskLen, off + maskLen + len));
       if (masked) for (let i = 0; i < payload.length; i++) payload[i] ^= mask[i & 3];
       pending = pending.subarray(off + maskLen + len);
-      if (op === 8) { dropAura(); try { ws.end(); } catch { /* closed */ } return; }
+      if (op === 8) { dropBoth(); return; }
       if (op === 9) { ws.write(Buffer.from([0x8a, payload.length, ...payload])); continue; }
       if (op === 1) {
         const text = payload.toString("utf8").replace(/\n$/, "");
@@ -290,9 +301,12 @@ function attachSocket(ws) {
       }
     }
   });
-  ws.on("end", dropAura);
-  ws.on("close", dropAura);
-  ws.on("error", dropAura);
+  ws.on("end", dropBoth);
+  ws.on("close", () => {
+    dropBoth();
+    try { ws.destroy(); } catch { /* closed */ }
+  });
+  ws.on("error", dropBoth);
 }
 
 const server = http.createServer((req, res) => {
