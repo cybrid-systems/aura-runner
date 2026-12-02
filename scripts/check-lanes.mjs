@@ -3,7 +3,7 @@
 // Left press the runner's screen x, under a camera that stays on the centre
 // lane, must decrease.
 import { DT, bodyLane, makePlayer, pressJump, pressLane, rulesOf, step } from "../web/sim.mjs";
-import { DEFAULT_BEND, barBlocksHero, drawsKeeper, gapSpans, gateBarDepth, glideS, integrateRoad, mixPalette, poseOnRoad, propWave, rebaseAnchor, roadPoint, screenX, trimRoadKeys } from "../web/render.mjs";
+import { DEFAULT_BEND, WEAVE_SPAN, barBlocksHero, drawsKeeper, extendWeave, gapSpans, gateBarDepth, glideS, integrateRoad, mixPalette, poseOnRoad, propWave, rebaseAnchor, roadPoint, screenX, trimRoadKeys, weaveBend } from "../web/render.mjs";
 
 const rules = rulesOf(32, 11.2, 5, 0.48, 0.12, 0.12);
 const centre = makePlayer(10);
@@ -77,6 +77,42 @@ if (!(onward.psi > kept.psi + 0.3)) {
 }
 const far = integrateRoad([{ s: 0, bend: 0.38 }], 226);
 if (!(far.psi > 1.5)) throw new Error(`heading returned to the start ${far.psi.toFixed(3)}`);
+// World +X is screen-left (the straight-road check above). The opening
+// span of the weave uses a positive amplitude, so the centreline moves
+// that way. The next span flips the sign and the heading turns back.
+// A constant positive key still climbs; that check is the one above.
+if (!(weaveBend(0, 0.38) > 0.3 && weaveBend(WEAVE_SPAN, 0.38) < -0.3)) {
+  throw new Error(`weave sign did not flip ${weaveBend(0, 0.38)} ${weaveBend(WEAVE_SPAN, 0.38)}`);
+}
+if (Math.abs(weaveBend(WEAVE_SPAN, 0.38) + weaveBend(0, 0.38)) > 1e-9) {
+  throw new Error("weave changed the amplitude when it flipped the sign");
+}
+if (weaveBend(40, 0) !== 0) throw new Error("a straight road picked up a bend");
+const openKeys = extendWeave([{ s: 0, bend: 0.38 }], 10, 0.38);
+const leftPose = integrateRoad(openKeys, 40);
+if (!(leftPose.x > 1 && leftPose.psi > 0.2)) {
+  throw new Error(`opening weave did not turn screen-left ${leftPose.x.toFixed(3)} ${leftPose.psi.toFixed(3)}`);
+}
+const woven = extendWeave(openKeys, WEAVE_SPAN + 10, 0.38);
+const crest = integrateRoad(woven, WEAVE_SPAN);
+const turned = integrateRoad(woven, WEAVE_SPAN * 2);
+if (!(crest.psi > 0.4 && turned.psi < crest.psi - 0.3)) {
+  throw new Error(`weave did not turn back ${turned.psi.toFixed(3)} from ${crest.psi.toFixed(3)}`);
+}
+const ran = integrateRoad(openKeys, 20);
+const later = extendWeave(openKeys, 90, 0.38);
+const still = integrateRoad(later, 20);
+if (Math.hypot(ran.x - still.x, ran.z - still.z) > 1e-6) {
+  throw new Error("laying the next span rebuilt the road already run");
+}
+const tightened = extendWeave(woven, WEAVE_SPAN + 16, 0.55);
+if (Math.abs(tightened[0].bend - 0.38) > 1e-9) {
+  throw new Error(`a passed bend was rewritten ${tightened[0].bend}`);
+}
+const here = tightened.find((k) => Math.abs(k.s - (WEAVE_SPAN + 16)) < 0.01);
+if (!here || !(here.bend < -0.5)) {
+  throw new Error(`the new tightness did not keep this span's sign ${here && here.bend}`);
+}
 const behind = integrateRoad([{ s: 0, bend: 0.38 }], -12);
 if (!(behind.psi < -0.08 && behind.z < 0)) {
   throw new Error(`road behind the anchor left the curve ${behind.psi.toFixed(3)} ${behind.z.toFixed(3)}`);

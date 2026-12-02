@@ -620,16 +620,43 @@
           (if (and (<= i 0) (<= x0 limit)) 1 i)
           (loop (+ i 1)))))))
 
-(define (coin-y name i n base)
+; Arc 0.34 is the blank. The lift is 0 there, so a line stays where
+; it was. A higher arc lifts a free coin into a jump. A lower arc
+; drops it toward a slide. Jump and low stay put: they belong to a
+; hurdle or a gap, and moving them fails the keep.
+(define (coin-arc params)
+  (let ((a (coin-get params "arc" 0.34)))
+    (if (number? a) (coin-clamp a 0.0 1.0) 0.34)))
+
+(define (coin-plain-arc? arc)
+  (< (coin-abs (- (if (number? arc) arc 0.34) 0.34)) 0.0001))
+
+(define (coin-height-lift arc)
+  (if (or (not (number? arc)) (coin-plain-arc? arc))
+    0.0
+    (* (- arc 0.34) 1.6)))
+
+(define (coin-with-lift y lift)
+  (if (= lift 0.0)
+    y
+    (let ((h (+ y lift)))
+      (if (< h 0.42) 0.42 (if (> h 1.38) 1.38 h)))))
+
+(define (coin-y name i n base arc)
   (let* ((den (if (<= n 1) 1.0 (exact->inexact (- n 1))))
-         (u (/ (exact->inexact i) den)))
-    (cond
-      ((string=? name "jump")
-       (let ((peak (min 1.32 (max 1.05 (if (and (number? base) (> base 0.4)) base 0.7)))))
-         (+ 0.56 (* u (- peak 0.56)))))
-      ((string=? name "low") 0.48)
-      ((string=? name "single") 0.62)
-      (else (+ 0.52 (* 0.72 (* u (- 1.0 u))))))))
+         (u (/ (exact->inexact i) den))
+         (lift (if (or (string=? name "jump") (string=? name "low"))
+                 0.0
+                 (coin-height-lift (if (number? arc) arc 0.34)))))
+    (coin-with-lift
+      (cond
+        ((string=? name "jump")
+         (let ((peak (min 1.32 (max 1.05 (if (and (number? base) (> base 0.4)) base 0.7)))))
+           (+ 0.56 (* u (- peak 0.56)))))
+        ((string=? name "low") 0.48)
+        ((string=? name "single") 0.62)
+        (else (+ 0.52 (* 0.72 (* u (- 1.0 u))))))
+      lift)))
 
 ; Rotate through every lane. A bounce would sit on the centre twice as
 ; often as either side, which is how the old right-hand fallback felt.
@@ -659,12 +686,30 @@
     ((string=? name "single") start)
     (else start)))
 
+; Blank weights top out at 0.34. A nudged lane is louder than that,
+; and then the count stops cancelling it, up to the share cap.
+; At the blank the stick is 1, so the score is the old one.
+(define (coin-stick weights)
+  (let ((m (max (car weights) (max (car (cdr weights)) (car (cdr (cdr weights)))))))
+    (if (<= m 0.34)
+      1.0
+      (max 0.4 (- 1.0 (* (- m 0.34) 8.0))))))
+
 ; weight * (placed + 1) - count. The lane furthest under its share wins.
 ; A tie goes to the centre, then the left, so a centre crate does not
 ; leave the rest of the line stuck on a side.
-(define (coin-score weights counts total lane)
-  (- (* (list-ref-weights weights lane) (+ total 1.0))
-     (exact->inexact (list-ref-counts counts lane))))
+; Below the blank arc the centre gets a bonus, so a gentle run sits
+; in the middle. At 0.34 the bonus is off and the stick is 1.
+(define (coin-score weights counts total lane arc)
+  (let* ((w (list-ref-weights weights lane))
+         (c (exact->inexact (list-ref-counts counts lane)))
+         (base (- (* w (+ total 1.0)) c)))
+    (cond
+      ((and (number? arc) (not (coin-plain-arc? arc)) (< arc 0.34)
+            (< (coin-abs (- lane 1.0)) 0.1))
+       (+ base (* (- 0.34 arc) 2.0)))
+      ((= (coin-stick weights) 1.0) base)
+      (else (- (* w (+ total 1.0)) (* c (coin-stick weights)))))))
 
 (define (list-ref-weights w lane)
   (cond
@@ -696,14 +741,14 @@
     ((< lane 1.5) (car (cdr open)))
     (else (car (cdr (cdr open))))))
 
-(define (coin-best-deficit weights counts open prefer)
+(define (coin-best-deficit weights counts open prefer arc)
   (let ((total (+ (car counts) (car (cdr counts)) (car (cdr (cdr counts))))))
     (let loop ((lane 0) (best -1.0) (best-s -1000.0))
       (if (> lane 2)
         best
         (if (not (coin-lane-on? open (exact->inexact lane)))
           (loop (+ lane 1) best best-s)
-          (let ((s (coin-score weights counts total (exact->inexact lane))))
+          (let ((s (coin-score weights counts total (exact->inexact lane) arc)))
             (if (or (< best -0.1)
                     (> s (+ best-s 0.0001))
                     (and (< (coin-abs (- s best-s)) 0.0001)
@@ -712,56 +757,85 @@
               (loop (+ lane 1) (exact->inexact lane) s)
               (loop (+ lane 1) best best-s))))))))
 
+; At the blank arc a one-coin deficit still beats the shape. A higher
+; arc keeps a zig or a switch, so the chain can leave the even fill.
+(define (coin-shape-slack arc)
+  (if (coin-plain-arc? arc)
+    0.08
+    (max 0.0 (min 2.2 (+ 0.08 (* (- arc 0.34) 5.0))))))
+
 ; Keep a zig or a switch while the lanes are even. Once a lane is a
 ; coin behind, the chain fills that lane instead of following the shape.
-(define (coin-want-shape weights counts open planned)
-  (let ((best (coin-best-deficit weights counts open planned)))
+(define (coin-want-shape weights counts open planned arc)
+  (let ((best (coin-best-deficit weights counts open planned arc)))
     (if (or (< planned -0.1) (not (coin-lane-on? open planned)) (< best -0.1))
       best
       (let ((total (+ (car counts) (car (cdr counts)) (car (cdr (cdr counts))))))
-        (if (>= (coin-score weights counts total planned)
-                (- (coin-score weights counts total best) 0.08))
+        (if (>= (coin-score weights counts total planned arc)
+                (- (coin-score weights counts total best arc) (coin-shape-slack arc)))
           planned
           best)))))
 
 ; On the live course the same choice is held to the coins that were
 ; actually laid in this three-level window.
-(define (coin-want weights counts open planned)
-  (if (not coin-course-on)
-    (coin-want-shape weights counts open planned)
-    (let* ((open (coin-fair-open counts open))
-           (best (coin-best-deficit weights counts open planned)))
-      (if (or (< planned -0.1) (not (coin-lane-on? open planned)) (< best -0.1))
-        best
-        (if (and (not (coin-share-over? counts planned))
-                 (not (coin-share-under? counts best)))
-          (coin-want-shape weights counts open planned)
-          best)))))
+; Keen (arc above 0.34) lets one lane hold more of the window, and
+; stops forcing a starved lane. Gentle keeps the old floor and closes
+; a side lane sooner, so the line sits toward the centre.
+(define (coin-over-pct arc lane)
+  (cond
+    ((coin-plain-arc? arc) 45.0)
+    ((> arc 0.34)
+     (+ 45.0 (* (min 1.0 (/ (- arc 0.34) 0.38)) 27.0)))
+    ((< (coin-abs (- lane 1.0)) 0.1) 45.0)
+    (else
+     (let ((t (min 1.0 (/ (- 0.34 arc) 0.26))))
+       (- 45.0 (* t 12.0))))))
+
+(define (coin-under-pct arc)
+  (if (or (coin-plain-arc? arc) (<= arc 0.34))
+    20.0
+    (* 20.0 (- 1.0 (min 1.0 (/ (- arc 0.34) 0.38))))))
+
+(define (coin-want weights counts open planned arc)
+  (let ((a (if (number? arc) arc 0.34)))
+    (if (not coin-course-on)
+      (coin-want-shape weights counts open planned a)
+      (let* ((open (coin-fair-open counts open a))
+             (best (coin-best-deficit weights counts open planned a)))
+        (if (or (< planned -0.1) (not (coin-lane-on? open planned)) (< best -0.1))
+          best
+          (if (and (not (coin-share-over? counts planned (coin-over-pct a planned)))
+                   (not (coin-share-under? counts best (coin-under-pct a))))
+            (coin-want-shape weights counts open planned a)
+            best))))))
 
 ; A lane already past 45% of the coins actually laid is closed when
 ; another lane is open. Under 20%, once the window is large enough to
 ; mean it, that lane is taken. One extra coin is what tips a short
 ; window over the cap, so the test is strict greater-than.
-(define (coin-share-over? counts lane)
+(define (coin-share-over? counts lane pct)
   (let ((total (+ (car counts) (car (cdr counts)) (car (cdr (cdr counts)))))
-        (c (list-ref-counts counts lane)))
-    (> (* (+ c 1.0) 100.0) (* (+ total 1.0) 45.0))))
+        (c (list-ref-counts counts lane))
+        (cap (if (number? pct) pct 45.0)))
+    (> (* (+ c 1.0) 100.0) (* (+ total 1.0) cap))))
 
-(define (coin-share-under? counts lane)
+(define (coin-share-under? counts lane pct)
   (let ((total (+ (car counts) (car (cdr counts)) (car (cdr (cdr counts)))))
-        (c (list-ref-counts counts lane)))
+        (c (list-ref-counts counts lane))
+        (floor (if (number? pct) pct 20.0)))
     (and (>= total 5)
-         (< (* c 100.0) (* total 20.0)))))
+         (< (* c 100.0) (* total floor)))))
 
-(define (coin-fair-open counts open)
-  (let ((under (list (and (car open) (coin-share-under? counts 0.0))
-                     (and (car (cdr open)) (coin-share-under? counts 1.0))
-                     (and (car (cdr (cdr open))) (coin-share-under? counts 2.0)))))
+(define (coin-fair-open counts open arc)
+  (let ((a (if (number? arc) arc 0.34))
+        (under (list (and (car open) (coin-share-under? counts 0.0 (coin-under-pct arc)))
+                     (and (car (cdr open)) (coin-share-under? counts 1.0 (coin-under-pct arc)))
+                     (and (car (cdr (cdr open))) (coin-share-under? counts 2.0 (coin-under-pct arc))))))
     (if (or (car under) (car (cdr under)) (car (cdr (cdr under))))
       under
-      (let ((room (list (and (car open) (not (coin-share-over? counts 0.0)))
-                        (and (car (cdr open)) (not (coin-share-over? counts 1.0)))
-                        (and (car (cdr (cdr open))) (not (coin-share-over? counts 2.0))))))
+      (let ((room (list (and (car open) (not (coin-share-over? counts 0.0 (coin-over-pct a 0.0))))
+                        (and (car (cdr open)) (not (coin-share-over? counts 1.0 (coin-over-pct a 1.0))))
+                        (and (car (cdr (cdr open))) (not (coin-share-over? counts 2.0 (coin-over-pct a 2.0)))))))
         (if (or (car room) (car (cdr room)) (car (cdr (cdr room))))
           room
           open)))))
@@ -886,7 +960,7 @@
                    (coin-open-triple))))))
 
 (define (coin-emit hazards pace table params rng name x0 n step base counts0)
-  (let* ((y0 (coin-y name 0 n base))
+  (let* ((y0 (coin-y name 0 n base (coin-arc params)))
          (weights (coin-lane-weights params))
          (spread (coin-spread? name))
          (start-pick (coin-choose-lane params rng hazards pace table x0 y0 name))
@@ -906,13 +980,13 @@
             (if (or (>= i n) (and (string=? name "single") (>= i 1)))
               (list (reverse acc) rg counts)
               (let* ((x (+ x0 (* step (exact->inexact i))))
-                     (y (coin-y name i n base))
+                     (y (coin-y name i n base (coin-arc params)))
                      (planned (if spread
                                 -1.0
                                 (coin-plan-lane name hold end i n)))
                      (open (coin-open-lanes hazards pace table x y name))
                      (seen (coin-window-counts x))
-                     (want (coin-want weights (if seen seen counts) open planned)))
+                     (want (coin-want weights (if seen seen counts) open planned (coin-arc params))))
                 (if (>= want -0.1)
                   (begin
                     (coin-note! x want)

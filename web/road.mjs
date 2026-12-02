@@ -47,12 +47,19 @@ export function gradeForPace(x, pieces) {
   return g * 0.5 + a * 0.25 + b * 0.25;
 }
 
-// Uphill eases the pace. Downhill adds a little. A flat step must not
-// multiply, or the golden trace moves.
+// Constant-power pace on a slope. Linear drag plus the weight along
+// the hill is s^2 + k*sin(θ)*s - 1 = 0, so the downhill ratio is the
+// reciprocal of the uphill one: the hill gives the speed back.
+// sin(θ) = grade / sqrt(1 + grade^2), because grade is rise/run.
+// Grade 0 returns the speed unchanged, or the flat golden moves.
+// Twin of pace-on-grade in lib/phys.aura.
+const PACE_GRADE = 4.2;
 export function paceOnGrade(speed, grade) {
   if (grade === 0) return speed;
-  let scale = 1 - grade * 1.2;
-  if (scale < 0.76) scale = 0.76;
-  else if (scale > 1.18) scale = 1.18;
+  const sin = grade / Math.sqrt(1 + grade * grade);
+  const b = PACE_GRADE * sin;
+  let scale = (-b + Math.sqrt(b * b + 4)) * 0.5;
+  if (scale < 0.55) scale = 0.55;
+  else if (scale > 1.65) scale = 1.65;
   return speed * scale;
 }

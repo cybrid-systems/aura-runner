@@ -482,13 +482,22 @@
       0.0
       (+ (* g 0.5) (* a 0.25) (* b 0.25)))))
 
-; Uphill eases the pace. Downhill adds a little. Grade 0 must return
-; the speed unchanged, or a flat step stops matching the golden trace.
+; Constant-power pace on a slope. Linear drag plus the weight along
+; the hill is s^2 + k*sin(θ)*s - 1 = 0, so the downhill ratio is the
+; reciprocal of the uphill one: the hill gives the speed back.
+; sin(θ) = grade / sqrt(1 + grade^2), because grade is rise/run.
+; Grade 0 must return the speed unchanged, or the flat golden moves.
+; Twin of paceOnGrade in web/road.mjs.
+(define PACE-GRADE 4.2)
+
 (define (pace-on-grade speed grade)
   (if (= grade 0.0)
     speed
-    (let ((scale (- 1.0 (* grade 1.2))))
-      (* speed (max 0.76 (min 1.18 scale))))))
+    (let* ((g (exact->inexact grade))
+           (sin-g (/ g (sqrt (+ 1.0 (* g g)))))
+           (b (* PACE-GRADE sin-g))
+           (scale (* 0.5 (+ (- b) (sqrt (+ (* b b) 4.0))))))
+      (* speed (max 0.55 (min 1.65 scale))))))
 
 (define (rects-overlap? ax1 ay1 ax2 ay2 bx1 by1 bx2 by2)
   (and (< ax1 bx2) (> ax2 bx1) (< ay1 by2) (> ay2 by1)))

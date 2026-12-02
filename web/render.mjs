@@ -767,6 +767,60 @@ export function clampBend(bend) {
   return Math.max(-0.7, Math.min(0.7, n));
 }
 
+// One gentle turn, then the other. A level is at least 96 m, so both
+// directions show up before the gate. Positive ψ is screen-left.
+export const WEAVE_SPAN = 64;
+// The mesh draws to about pz + 42. Keys have to exist that far ahead,
+// or the road in view pops when the next span is added.
+export const WEAVE_AHEAD = 64;
+
+// The server stores a positive amplitude (world snap is 0..0.65).
+// Odd spans flip it, so a long run is an S, not a left circle.
+// Positive return is screen-left: ψ grows and world +X grows.
+export function weaveBend(s, bend) {
+  const amp = Math.abs(clampBend(bend));
+  if (amp < 1e-8) return 0;
+  const at = Number.isFinite(Number(s)) ? Math.max(0, Number(s)) : 0;
+  const span = Math.floor(at / WEAVE_SPAN);
+  return (span % 2 === 0 ? 1 : -1) * amp;
+}
+
+// Keys already run stay. From here on, the amplitude is signed by the
+// span, and the next span boundaries are laid out to the draw horizon.
+export function extendWeave(keys, s, bend) {
+  const amp = Math.abs(clampBend(bend));
+  const at = Number.isFinite(Number(s)) ? Math.max(0, Number(s)) : 0;
+  const cover = at + WEAVE_AHEAD;
+  const list = keys && keys.length
+    ? keys.map((k) => ({ s: k.s, bend: k.bend }))
+    : [{ s: 0, bend: weaveBend(0, amp) }];
+  if (list.length === 1 && at < 8 && list[0].s < 8) {
+    list[0].bend = weaveBend(list[0].s, amp);
+  } else {
+    let active = list[0];
+    for (let i = 0; i < list.length; i++) {
+      if (list[i].s <= at + 1e-9) active = list[i];
+    }
+    if (Math.abs(Math.abs(active.bend) - amp) >= 0.002 && at > active.s + 0.5) {
+      list.push({ s: at, bend: weaveBend(at, amp) });
+      list.sort((a, b) => a.s - b.s);
+    }
+  }
+  for (let i = 0; i < list.length; i++) {
+    if (list[i].s + 0.5 < at) continue;
+    const signed = weaveBend(list[i].s, amp);
+    if (Math.abs(list[i].bend - signed) >= 0.002) list[i].bend = signed;
+  }
+  let guard = 0;
+  while (guard++ < 12) {
+    const last = list[list.length - 1];
+    const nextS = (Math.floor(last.s / WEAVE_SPAN) + 1) * WEAVE_SPAN;
+    if (nextS > cover + 1e-6 || nextS <= last.s + 0.5) break;
+    list.push({ s: nextS, bend: weaveBend(nextS, amp) });
+  }
+  return list;
+}
+
 // Road tangent (sin ψ, cos ψ) and road-right (-cos ψ, sin ψ).
 export function roadAxes(psi) {
   const p = Number.isFinite(psi) ? psi : 0;
@@ -2005,25 +2059,15 @@ export function createRenderer(canvas, hooks) {
   // World pose at anchor.s. A jump in arc length moves this anchor instead
   // of rewinding the curve back to the opening heading.
   let anchor = { s: 0, x: 0, z: 0, psi: 0 };
-  // Bend changes append a key at the runner. The path already run is kept.
+  // The server bend is a positive amplitude. The weave signs it left,
+  // then right, and lays the next span out to the draw horizon.
+  // The path already run is kept.
   let roadKeys = [{ s: 0, bend: DEFAULT_BEND }];
   function sample(s, lateral) {
     return projectLateral(poseOnRoad(anchor, roadKeys, s), lateral);
   }
   function noteBend(s, bend) {
-    const amp = clampBend(bend);
-    const last = roadKeys[roadKeys.length - 1];
-    if (Math.abs(last.bend - amp) < 0.002) return;
-    const at = Math.max(0, s);
-    if (roadKeys.length === 1 && at < 8) {
-      last.bend = amp;
-      return;
-    }
-    if (at <= last.s + 0.5) {
-      last.bend = amp;
-      return;
-    }
-    roadKeys.push({ s: at, bend: amp });
+    roadKeys = extendWeave(roadKeys, s, bend);
   }
   let camY = CAM_EYE_Y;
   // Eye height follows the road under the camera. Look height follows the
@@ -2648,8 +2692,10 @@ export function createRenderer(canvas, hooks) {
       camLatVel = 0;
     } else {
       shownS = glide.s;
-      noteBend(shownS, bend);
     }
+    // Sign the amplitude here. A rescue key is the raw server bend;
+    // the weave puts the span's direction on it before the mesh draws.
+    noteBend(shownS, bend);
     // Drop the keys behind the camera window so a long run does not pay for
     // the whole road history on every sample. 16 m covers the farthest-back
     // sample (pz - 8) with margin; the fold keeps the world pose exact.
