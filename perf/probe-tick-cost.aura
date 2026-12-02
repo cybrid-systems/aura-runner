@@ -1,0 +1,123 @@
+; The aura-runner core's tick path with the cost of the file-mode reclaim.
+;
+; The loop is the one perf/probe-tick-leak.aura runs: parse the client's
+; tick JSON, build the state hash, encode it back. This probe adds the
+; wall cost per tick and the reclaim counters, so two nightlies can be
+; compared on the same machine:
+;
+;   PROBE_ITERS=20000 aura perf/probe-tick-cost.aura
+;
+; It prints one line per window: the window's p50/p99 in ms, the reclaim
+; runs so far, the live pairs, and the RSS. A runtime that reclaims more
+; often, or reclaims more expensively, shows up here.
+
+(define (num h k) (let ((v (hash-ref h k 0))) (if (number? v) v 0)))
+
+(define (statm-kb path)
+  (let ((t (try (read-file path) (catch (e) ""))))
+    (let ((xs (string-split t " ")))
+      (if (pair? (cdr xs))
+        (let ((n (string->number (car (cdr xs)))))
+          (if (number? n) (* 4 n) 0))
+        0))))
+
+(define (snap)
+  (let ((gh (stats:get "gc-heap-stats"))
+        (pt (try (engine:metrics "query:gc-pause-stats") (catch (e) #f))))
+    (hash "pairs" (num gh "pairs")
+          "pairs-free" (num gh "pairs-free")
+          "strings-live" (num gh "strings-live")
+          "file-reclaim-runs" (num gh "file-reclaim-runs")
+          "gc-pause-count" (if pt (num pt "gc-pause-count") 0)
+          "gc-pause-total-us" (if pt (num pt "gc-pause-total-us") 0)
+          "gc-pause-p50-us" (if pt (num pt "gc-pause-p50-us") 0)
+          "gc-pause-p99-us" (if pt (num pt "gc-pause-p99-us") 0)
+          "gc-pause-max-us" (if pt (num pt "gc-pause-max-us") 0)
+          "gc-pause-mark-us" (if pt (num pt "gc-pause-mark-us") 0)
+          "gc-pause-sweep-us" (if pt (num pt "gc-pause-sweep-us") 0)
+          "rss-kb" (statm-kb "/proc/self/statm"))))
+
+(define (env-n name fallback)
+  (let ((raw (try (getenv name) (catch (e) ""))))
+    (let ((n (string->number raw))) (if (number? n) n fallback))))
+
+(define ITERS (env-n "PROBE_ITERS" 20000))
+(define WINDOW (env-n "PROBE_WINDOW" 2000))
+
+; The line the browser sends (core/main.aura dispatch-batch parses it).
+(define tick-line "{\"op\":\"tick\",\"jump\":0,\"slide\":0,\"lane\":1,\"skill\":0,\"combo\":2,\"near\":1,\"overtakes\":0,\"level\":21,\"hearts\":3,\"dt\":16,\"x\":2600.8}")
+
+(define (one-tick)
+  (let ((msg (json-parse tick-line)))
+    (if (hash? msg)
+      (let ((st (hash "op" "state"
+                      "x" 2600.8 "y" 1.5 "vy" 0.0 "alive" #t "score" 2599
+                      "slide" 0 "lane" 1 "lx" 0.0 "band" 0 "g" 9.8
+                      "jump" #f "air" #f "magnet" #f "speed" 12.0 "worth" 1
+                      "pace" 1 "level" 21 "goal" 2700 "level0" 2400
+                      "slide-dur" 0 "rev" 42 "run" 368000 "hue" 0 "seed" 42
+                      "event" "tick" "grace" 0 "hearts" 3 "over" #f
+                      "defeats" 0 "pressure" 0 "combo" 2 "near" 1
+                      "overtakes" 0 "skill" 0 "chunks" 2 "bend" 0 "loot" 0
+                      "ahead" 1 "llm-busy" #f "motif-busy" #f "scene-busy" #f
+                      "pals-busy" #f "watchdogs" 0 "stall" #f "mult" 1
+                      "biome" "garden" "mood" "day" "skybody" "sun"
+                      "sunuv" (list 0 1) "propshift" 0)))
+        (string-length (json-encode st)))
+      0)))
+
+; the runtime has no microsecond clock; the tick is measured in ms
+(define (now-ms) (current-time-ms))
+
+(define (pct xs p)
+  (if (null? xs)
+      0
+      (let ((n (length xs))
+            (sorted (sort xs))
+            (i (modulo (floor (* p (- n 1))) 1000000)))
+        (if (>= i n)
+          (list-ref sorted (- n 1))
+          (list-ref sorted i)))))
+
+(display "=== probe-tick-cost iters=") (display ITERS)
+(display " window=") (display WINDOW) (newline)
+(define base (snap))
+(display "start rss-kb=") (display (num base "rss-kb"))
+(display " reclaim-runs=") (display (num base "file-reclaim-runs")) (newline)
+
+(let loop ((i 0) (win 0) (times (list)) (runs0 (num base "file-reclaim-runs"))
+           (pauses0 (num base "gc-pause-count")))
+  (if (>= i ITERS)
+    (let ((after (snap)))
+      (display "end rss-kb=") (display (num after "rss-kb"))
+      (display " pairs=") (display (num after "pairs"))
+      (display " strings-live=") (display (num after "strings-live"))
+      (display " reclaim-runs=") (display (num after "file-reclaim-runs"))
+      (newline)
+      (display "growth rss-kb=") (display (- (num after "rss-kb") (num base "rss-kb")))
+      (display " b/tick=")
+      (display (/ (- (num after "rss-kb") (num base "rss-kb")) (max 1 ITERS)))
+      (newline))
+    (begin
+      (let ((t0 (now-ms)))
+        (one-tick)
+        (let ((dt (- (now-ms) t0)))
+          (set! times (cons dt times)))
+      (if (>= (+ win 1) WINDOW)
+        (begin
+          (display "window ") (display (+ win 1))
+          (display " p50-ms=") (display (/ (pct times 0.5) 1000.0))
+          (display " p99-ms=") (display (/ (pct times 0.99) 1000.0))
+          (display " reclaim-runs=") (display (- (num (snap) "file-reclaim-runs") runs0))
+          (display " gc-pauses=") (display (- (num (snap) "gc-pause-count") pauses0))
+          (display " gc-pause-p50-us=") (display (num (snap) "gc-pause-p50-us"))
+          (display " gc-pause-p99-us=") (display (num (snap) "gc-pause-p99-us"))
+          (display " gc-pause-max-us=") (display (num (snap) "gc-pause-max-us"))
+          (display " rss-kb=") (display (num (snap) "rss-kb"))
+          (newline)
+          (set! pauses0 (num (snap) "gc-pause-count"))
+          (set! runs0 (num (snap) "file-reclaim-runs"))
+          (set! times (list))
+          (set! win 0))
+        (set! win (+ win 1)))
+      (loop (+ i 1) win times runs0 pauses0))))
