@@ -1,0 +1,68 @@
+; Why does the file-mode reclaim fire twice as often on the newer
+; nightly? The reclaim window counts allocation units, and a minted hash
+; table charges its bytes (a 560-byte table = 35 units of 16 bytes) while
+; a pair charges one unit. So a tick that parses JSON should cross the
+; window faster than a tick that only allocates pairs.
+;
+; This probe runs both loops and prints the reclaim rate of each:
+;
+;   PROBE_ITERS=20000 aura perf/probe-reclaim-rate.aura
+;
+; The control (pairs only) should show the same rate on every nightly;
+; the hash-table loop should show the difference the byte charge makes.
+
+(define (num h k) (let ((v (hash-ref h k 0))) (if (number? v) v 0)))
+
+(define (reclaim-runs)
+  (num (stats:get "gc-heap-stats") "file-reclaim-runs"))
+
+(define (env-n name fallback)
+  (let ((raw (try (getenv name) (catch (e) ""))))
+    (let ((n (string->number raw))) (if (number? n) n fallback))))
+
+(define ITERS (env-n "PROBE_ITERS" 20000))
+
+(define tick-line "{\"op\":\"tick\",\"jump\":0,\"slide\":0,\"lane\":1,\"skill\":0,\"combo\":2,\"near\":1,\"overtakes\":0,\"level\":21,\"hearts\":3,\"dt\":16,\"x\":2600.8}")
+
+; the control: pairs only, no hash table
+(define (pairs-only)
+  (begin
+    (list 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16)
+    0))
+
+; the same shape as the core's tick: one parsed JSON object and one
+; 60-key state hash
+(define (with-tables)
+  (let ((msg (json-parse tick-line)))
+    (if (hash? msg)
+      (let ((st (hash "op" "state"
+                      "x" 2600.8 "y" 1.5 "vy" 0.0 "alive" #t "score" 2599
+                      "slide" 0 "lane" 1 "lx" 0.0 "band" 0 "g" 9.8
+                      "jump" #f "air" #f "magnet" #f "speed" 12.0 "worth" 1
+                      "pace" 1 "level" 21 "goal" 2700 "level0" 2400
+                      "slide-dur" 0 "rev" 42 "run" 368000 "hue" 0 "seed" 42
+                      "event" "tick" "grace" 0 "hearts" 3 "over" #f
+                      "defeats" 0 "pressure" 0 "combo" 2 "near" 1
+                      "overtakes" 0 "skill" 0 "chunks" 2 "bend" 0 "loot" 0
+                      "ahead" 1 "llm-busy" #f "motif-busy" #f "scene-busy" #f
+                      "pals-busy" #f "watchdogs" 0 "stall" #f "mult" 1
+                      "biome" "garden" "mood" "day" "skybody" "sun"
+                      "sunuv" (list 0 1) "propshift" 0)))
+        (string-length (json-encode st)))
+      0)))
+
+(define (measure name body)
+  (let ((r0 (reclaim-runs)))
+    (let loop ((i 0))
+      (if (>= i ITERS)
+        (begin
+          (display name) (display " iters=") (display ITERS)
+          (display " reclaim-runs=") (display (- (reclaim-runs) r0))
+          (display " per-1000=")
+          (display (/ (* 1000 (- (reclaim-runs) r0)) ITERS))
+          (newline))
+        (begin (body) (loop (+ i 1)))))))
+
+(display "=== probe-reclaim-rate iters=") (display ITERS) (newline)
+(measure "pairs-only" pairs-only)
+(measure "with-tables" with-tables)
