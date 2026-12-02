@@ -1,0 +1,100 @@
+; Place, mood, and weather combine without a model. The same seed and
+; level repeat. Neighbouring levels move. Every result still passes the
+; biome gate's shape check. A longer archive crosses sky and weather.
+(require "std/string" all:)
+(require "lib/mix")
+(require "lib/archive")
+
+(define (expect name ok)
+  (display name)
+  (display " ")
+  (display (if ok 1 0))
+  (newline)
+  (if ok #t (error (string-append "mix: " name))))
+
+(define (uniq xs)
+  (let loop ((ys xs) (acc (list)))
+    (if (or (not (pair? ys)) (null? ys))
+      acc
+      (loop (cdr ys) (if (member (car ys) acc) acc (cons (car ys) acc))))))
+
+(define (column seed from to key)
+  (let loop ((lv from) (acc (list)))
+    (if (> lv to)
+      acc
+      (loop (+ lv 1) (cons (hash-ref (mix-step seed lv) key) acc)))))
+
+(define (body-ok? mood body)
+  (if (string=? mood "night")
+    (or (string=? body "moon") (string=? body "stars") (string=? body "aurora"))
+    (string=? body "sun")))
+
+(define (step-ok? seed lv)
+  (let ((step (mix-step seed lv)))
+    (and (hash? step)
+         (string? (hash-ref step "form" #f))
+         (let ((got (edsl-check (hash-ref step "form"))))
+           (and (hash-ref got "ok" #f)
+                (string=? (hash-ref got "recipe" "") "mix")
+                (string=? (hash-ref got "id" "") (hash-ref step "plate"))
+                (string=? (hash-ref got "particles" "") (hash-ref step "weather"))
+                (body-ok? (hash-ref step "mood") (hash-ref got "body" ""))
+                (not (string=? (hash-ref step "form") (edsl-preset (hash-ref step "plate")))))))))
+
+(define (all-ok? seed from to)
+  (let loop ((lv from))
+    (if (> lv to)
+      #t
+      (if (step-ok? seed lv) (loop (+ lv 1)) #f))))
+
+(define (moves? seed from to)
+  (let loop ((lv from) (ok #t))
+    (if (or (>= lv to) (not ok))
+      ok
+      (let ((a (mix-step seed lv))
+            (b (mix-step seed (+ lv 1))))
+        (loop (+ lv 1)
+              (and ok
+                   (or (not (string=? (hash-ref a "plate") (hash-ref b "plate")))
+                       (not (string=? (hash-ref a "mood") (hash-ref b "mood")))
+                       (not (string=? (hash-ref a "weather") (hash-ref b "weather"))))))))))
+
+(define one (mix-step 42 4))
+(define again (mix-step 42 4))
+(define other (mix-step 43 4))
+
+(expect "same" (and (hash? one) (string=? (hash-ref one "form") (hash-ref again "form"))))
+(expect "seed-differs"
+        (or (not (string=? (hash-ref one "plate") (hash-ref other "plate")))
+            (not (string=? (hash-ref one "mood") (hash-ref other "mood")))
+            (not (string=? (hash-ref one "weather") (hash-ref other "weather")))))
+(expect "legal" (all-ok? 42 1 18))
+(expect "legal-other" (all-ok? 7 1 8))
+(expect "moves" (moves? 42 1 18))
+(expect "plates" (>= (length (uniq (column 42 1 18 "plate"))) 6))
+(expect "moods" (= (length (uniq (column 42 1 18 "mood"))) 4))
+(expect "weathers" (>= (length (uniq (column 42 1 18 "weather"))) 4))
+(expect "line-zh" (string=? (mix-line "paris" "night" "rain" "zh") "巴黎 · 夜晚 · 雨"))
+(expect "line-clear" (string=? (mix-line "tokyo" "day" "none" "zh") "东京 · 白天"))
+(expect "line-en" (string=? (mix-line "lava-canyon" "sunset" "embers" "en") "Lava Canyon · Sunset · embers"))
+
+(define grown (archive-blank))
+(expect "keep-paris" (archive-keep! grown (edsl-preset "paris") 0))
+(expect "keep-lava" (archive-keep! grown (edsl-preset "lava-canyon") 1))
+(expect "keep-candy" (archive-keep! grown (edsl-preset "candy-clouds") 2))
+(define child (archive-child grown))
+(expect "child"
+        (and (string? child)
+             (string-contains? child "grown")
+             (hash-ref (edsl-check child) "ok" #f)
+             (not (string=? child (edsl-preset "paris")))
+             (not (string=? child (edsl-preset "lava-canyon")))
+             (not (string=? child (edsl-preset "candy-clouds")))))
+(define got (edsl-check child))
+(expect "child-weather"
+        (or (string=? (hash-ref got "particles" "") "rain")
+            (string=? (hash-ref got "particles" "") "snow")
+            (string=? (hash-ref got "particles" "") "embers")
+            (string=? (hash-ref got "particles" "") "sparkles")
+            (string=? (hash-ref got "particles" "") "fireflies")
+            (string=? (hash-ref got "particles" "") "stardust")))

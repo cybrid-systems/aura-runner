@@ -1,0 +1,243 @@
+; A place, a mood, and a weather, composed locally from the presets.
+; The step is a pure function of (seed, level). The same pair always
+; returns the same world. No model, no fiber, no clock. The caller
+; keeps it only after edsl-gate, and does not pin it.
+(require "std/string" all:)
+(require "lib/edsl")
+(require "lib/biome")
+
+(define mix-plates
+  (list "garden" "city" "space" "coast"
+        "beijing" "shanghai" "hangzhou" "chengdu" "xian" "chongqing" "hongkong"
+        "newyork" "sanfrancisco" "losangeles"
+        "paris" "london" "rome" "venice" "tokyo"
+        "lava-canyon" "aurora-ice" "candy-clouds" "coral-reef" "cyber-rain"
+        "sand-dunes"
+        "visit-china" "visit-high" "visit-lake" "visit-canal"
+        "visit-stone" "visit-us" "visit-asia" "visit-palm"))
+
+(define mix-moods (list "day" "sunset" "night" "neon"))
+(define mix-weathers
+  (list "rain" "snow" "embers" "sparkles" "fireflies" "stardust" "none"))
+
+(define (mix-int n)
+  (let ((x (exact->inexact (if (number? n) n 0.0))))
+    (floor (if (< x 0.0) (- 0.0 x) x))))
+
+(define (mix-hash a b)
+  (modulo (+ (* (mix-int a) 1103515) (* (mix-int b) 12345) 2531011) 2147483646))
+
+(define (mix-len xs)
+  (let loop ((ys xs) (n 0))
+    (if (or (not (pair? ys)) (null? ys))
+      n
+      (loop (cdr ys) (+ n 1)))))
+
+(define (mix-nth xs i)
+  (if (or (not (pair? xs)) (null? xs))
+    #f
+    (list-ref xs (modulo (mix-int i) (mix-len xs)))))
+
+(define (mix-index xs name)
+  (let loop ((ys xs) (i 0))
+    (if (or (not (pair? ys)) (null? ys))
+      0
+      (if (and (string? (car ys)) (string=? (car ys) name))
+        i
+        (loop (cdr ys) (+ i 1))))))
+
+(define (mix-ref xs i fallback)
+  (if (and (pair? xs) (>= (length xs) (+ i 1)) (number? (list-ref xs i)))
+    (exact->inexact (list-ref xs i))
+    fallback))
+
+(define (mix-ch x)
+  (max 0.06 (min 0.98 (exact->inexact x))))
+
+(define (mix-luma r g b)
+  (+ (* 0.25 r) (* 0.50 g) (* 0.25 b)))
+
+; A night lerp can land under the gate's sky floor. Lift the three
+; channels together so the hue stays and the check still passes.
+(define (mix-lift r g b)
+  (let ((rr (mix-ch r)) (gg (mix-ch g)) (bb (mix-ch b)))
+    (let ((l (mix-luma rr gg bb)))
+      (if (>= l 0.12)
+        (list rr gg bb)
+        (let ((d (- 0.12 l)))
+          (list (mix-ch (+ rr d)) (mix-ch (+ gg d)) (mix-ch (+ bb d))))))))
+
+(define (mix-lerp a b t)
+  (+ (* (exact->inexact a) (- 1.0 t)) (* (exact->inexact b) t)))
+
+(define (mix-strength mood)
+  (cond
+    ((string=? mood "night") 0.88)
+    ((string=? mood "neon") 0.84)
+    ((string=? mood "sunset") 0.78)
+    (else 0.42)))
+
+; Zenith, then horizon. The place's own colour stays in the mix, and
+; the mood is strong enough to read.
+(define (mix-sky-target mood)
+  (cond
+    ((string=? mood "sunset") (list 0.95 0.46 0.30 0.98 0.58 0.34))
+    ((string=? mood "night") (list 0.12 0.14 0.28 0.20 0.18 0.40))
+    ((string=? mood "neon") (list 0.16 0.10 0.36 0.92 0.26 0.62))
+    (else (list 0.56 0.76 0.95 0.98 0.88 0.72))))
+
+(define (mix-fog-target mood)
+  (cond
+    ((string=? mood "sunset") (list 0.96 0.62 0.40))
+    ((string=? mood "night") (list 0.16 0.18 0.30))
+    ((string=? mood "neon") (list 0.44 0.16 0.48))
+    (else (list 0.82 0.88 0.94))))
+
+(define (mix-mood-num mood)
+  (cond
+    ((string=? mood "night") 0.28)
+    ((string=? mood "sunset") 0.76)
+    ((string=? mood "neon") 0.84)
+    (else 0.58)))
+
+(define (mix-light mood plate)
+  (let ((p (if (number? plate) (exact->inexact plate) 0.8)))
+    (cond
+      ((string=? mood "night") (max 0.55 (min 0.68 p)))
+      ((string=? mood "neon") (max 0.86 (min 1.0 p)))
+      ((string=? mood "sunset") (max 0.74 (min 1.0 p)))
+      (else (max 0.80 (min 1.0 p))))))
+
+; Stars and aurora stay night looks. Day, sunset, and neon keep a sun
+; so a bright mood is not a star field.
+(define (mix-body mood plate-body id)
+  (if (string=? mood "night")
+    (cond
+      ((or (string=? id "space") (string=? plate-body "stars")) "stars")
+      ((or (string=? id "aurora-ice") (string=? plate-body "aurora")) "aurora")
+      (else "moon"))
+    "sun"))
+
+(define (mix-amt kind plate)
+  (if (or (not (string? kind)) (string=? kind "none"))
+    0.0
+    (let ((p (if (number? plate) (exact->inexact plate) 0.16))
+          (want (cond
+                  ((string=? kind "rain") 0.30)
+                  ((string=? kind "snow") 0.28)
+                  ((string=? kind "embers") 0.32)
+                  ((string=? kind "stardust") 0.26)
+                  ((string=? kind "fireflies") 0.22)
+                  (else 0.20))))
+      (min 0.40 (max p want)))))
+
+(define (mix-raw seed level)
+  (let ((lv (if (and (number? level) (>= level 1)) (floor level) 1)))
+    (hash "plate" (mix-nth mix-plates (mix-hash seed lv))
+          "mood" (mix-nth mix-moods (mix-hash lv seed))
+          "weather" (mix-nth mix-weathers (mix-hash (+ (mix-int seed) 9) (+ lv 4))))))
+
+; Adjacent levels do not repeat the same three picks.
+(define (mix-pick seed level)
+  (let ((lv (if (and (number? level) (>= level 1)) (floor level) 1))
+        (base (mix-raw seed level)))
+    (if (<= lv 1)
+      base
+      (let ((prev (mix-raw seed (- lv 1))))
+        (if (and (string=? (hash-ref base "plate" "") (hash-ref prev "plate" ""))
+                 (string=? (hash-ref base "mood" "") (hash-ref prev "mood" ""))
+                 (string=? (hash-ref base "weather" "") (hash-ref prev "weather" "")))
+          (hash "plate" (hash-ref base "plate")
+                "mood" (hash-ref base "mood")
+                "weather" (mix-nth mix-weathers
+                                  (+ 1 (mix-index mix-weathers (hash-ref base "weather" "rain")))))
+          base)))))
+
+(define (mix-paint found mood weather amt)
+  (let* ((t (mix-strength mood))
+         (sky (hash-ref found "sky"))
+         (fog (hash-ref found "fog"))
+         (want (mix-sky-target mood))
+         (zen (mix-lift (mix-lerp (mix-ref sky 0 0.5) (mix-ref want 0 0.5) t)
+                        (mix-lerp (mix-ref sky 1 0.5) (mix-ref want 1 0.5) t)
+                        (mix-lerp (mix-ref sky 2 0.5) (mix-ref want 2 0.5) t)))
+         (hor (mix-lift (mix-lerp (mix-ref sky 3 0.5) (mix-ref want 3 0.5) t)
+                        (mix-lerp (mix-ref sky 4 0.5) (mix-ref want 4 0.5) t)
+                        (mix-lerp (mix-ref sky 5 0.5) (mix-ref want 5 0.5) t)))
+         (fg (mix-fog-target mood))
+         (id (hash-ref found "id" "garden")))
+    (edsl-emit id
+               (append zen hor)
+               (list (mix-ch (mix-lerp (mix-ref fog 0 0.5) (car fg) t))
+                     (mix-ch (mix-lerp (mix-ref fog 1 0.5) (car (cdr fg)) t))
+                     (mix-ch (mix-lerp (mix-ref fog 2 0.5) (car (cdr (cdr fg))) t))
+                     (mix-ref fog 3 0.16))
+               (mix-body mood (hash-ref found "body" "sun") id)
+               (hash-ref found "road")
+               (hash-ref found "curb")
+               (hash-ref found "ground")
+               (hash-ref found "surface" "grass")
+               (mix-light mood (hash-ref found "light" 0.8))
+               (mix-mood-num mood)
+               weather
+               amt
+               (hash-ref found "props")
+               "mix")))
+
+(define (mix-checked form)
+  (let ((got (if (string? form) (edsl-check form) #f)))
+    (if (and (hash? got) (hash-ref got "ok" #f)) form #f)))
+
+; Prefer the crossed weather. A budget miss keeps the place's own
+; amount, then its own weather, and the mood still moves the sky.
+(define (mix-form-of found mood weather)
+  (let ((full (mix-checked (mix-paint found mood weather
+                                      (mix-amt weather (hash-ref found "pamt" 0.16))))))
+    (if (string? full)
+      full
+      (let ((soft (mix-checked (mix-paint found mood weather (hash-ref found "pamt" 0.16)))))
+        (if (string? soft)
+          soft
+          (mix-checked (mix-paint found mood (hash-ref found "particles" "sparkles")
+                                  (hash-ref found "pamt" 0.16))))))))
+
+(define (mix-step seed level)
+  (let* ((pick (mix-pick seed level))
+         (plate (hash-ref pick "plate" "garden"))
+         (mood (hash-ref pick "mood" "day"))
+         (weather (hash-ref pick "weather" "none"))
+         (preset (edsl-preset plate))
+         (found (if (string? preset) (edsl-check preset) #f)))
+    (if (not (and (hash? found) (hash-ref found "ok" #f)))
+      #f
+      (let ((form (mix-form-of found mood weather)))
+        (if (not (string? form))
+          #f
+          (let ((got (edsl-check form)))
+            (hash "plate" plate
+                  "mood" mood
+                  "weather" (hash-ref got "particles" weather)
+                  "body" (hash-ref got "body" "sun")
+                  "form" form)))))))
+
+(define (mix-weather-word weather lang)
+  (if (string=? lang "zh")
+    (cond
+      ((string=? weather "rain") "雨")
+      ((string=? weather "snow") "雪")
+      ((string=? weather "embers") "余烬")
+      ((string=? weather "sparkles") "闪光")
+      ((string=? weather "fireflies") "萤火")
+      ((string=? weather "stardust") "星尘")
+      (else ""))
+    (if (or (not (string? weather)) (string=? weather "none"))
+      ""
+      weather)))
+
+(define (mix-line plate mood weather lang)
+  (let ((place (if (string=? lang "zh") (edsl-zh plate) (edsl-title plate)))
+        (tone (mood-title mood lang))
+        (wx (mix-weather-word weather lang)))
+    (if (> (string-length wx) 0)
+      (string-append place " · " tone " · " wx)
+      (string-append place " · " tone))))
