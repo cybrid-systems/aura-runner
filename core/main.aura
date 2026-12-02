@@ -130,9 +130,11 @@
 (define tune-due #f)
 ; The level gate's cosmetic follow-up (a friend's restyle) is queued
 ; here and drained one per tick. The gate itself keeps the pace, the
-; venue for this level, the garden scene, the banner, coins, and the
-; chase queue. A clear does not recombine a new world. Each entry is a
-; thunk; maybe-gate-followup! runs at most one per tick.
+; venue name for this level, the garden scene, the banner, coins, and
+; the chase queue. An unpinned clear then paints one combination of a
+; place, a mood, and a weather, or recombines two kept worlds. A dream
+; is not started on a clock. Each entry is a thunk; maybe-gate-followup!
+; runs at most one per tick.
 (define gate-followups (list))
 ; True only on the tick that crossed a level gate. finish-level! sets it
 ; inside pump!; the cosmetic trial drainers (tune, gate follow-up, and a
@@ -967,7 +969,7 @@
                     (release-slot!)
                     (set! gate-followups
                       (cons (lambda () (archive-offer! speak?)) gate-followups))
-                    #f)
+                    "later")
                   (begin
                     (if (and (hash? gate) (string=? (hash-ref gate "verdict" "") "KEEP"))
                       (begin
@@ -981,20 +983,94 @@
                     (release-slot!)
                     (and (hash? gate) (string=? (hash-ref gate "verdict" "") "KEEP"))))))))))))
 
-; Remember the venue this clear stepped to. Offer a child only when
-; two kept worlds are already on the map and the cooldown is over.
+(define mix-on #f)
+
+(define (mix-load!)
+  (if mix-on
+    #t
+    (begin
+      (require "lib/mix")
+      (set! mix-on #t)
+      #t)))
+
+; Install one local combination. Does not pin, so the next clear still
+; moves. A spoken city never reaches here.
+(define (mix-install!)
+  (load-slow!)
+  (mix-load!)
+  (if (or biome-pin (pair? wish-hold))
+    #f
+    (let ((step (try (mix-step seed level-n) (catch (e) #f))))
+      (if (not (and (hash? step) (string? (hash-ref step "form" #f))))
+        #f
+        (let ((form (hash-ref step "form")))
+          (if (and llm-slot (not (channel:try-recv llm-slot)))
+            #f
+            (begin
+              (set! slot-mine #t)
+              (set! trial-open #t)
+              (let ((gate (try (edsl-gate form) (catch (e) #f))))
+                (set! trial-open #f)
+                (if (and (hash? gate) (string=? (hash-ref gate "verdict" "") "WAIT"))
+                  (begin
+                    (release-slot!)
+                    (set! gate-followups
+                      (cons (lambda () (mix-install!)) gate-followups))
+                    #f)
+                  (begin
+                    (if (and (hash? gate) (string=? (hash-ref gate "verdict" "") "KEEP"))
+                      (begin
+                        (edsl-remember! form (hash-ref gate "id" ""))
+                        (edsl-enter-look form)
+                        (set! mood-now (hash-ref step "mood" mood-now))
+                        (set! sky-body-now (hash-ref step "body" sky-body-now))
+                        (raise-banner! "venue"
+                                       (mix-line (hash-ref step "plate" biome-now)
+                                                 (hash-ref step "mood" mood-now)
+                                                 (hash-ref step "weather" "none")
+                                                 wish-locale)
+                                       0)
+                        (note! "KEEP" "fair" "biome"
+                               (mix-line (hash-ref step "plate" biome-now)
+                                         (hash-ref step "mood" mood-now)
+                                         (hash-ref step "weather" "none")
+                                         wish-locale)
+                               "world"))
+                      #f)
+                    (release-slot!)
+                    (and (hash? gate) (string=? (hash-ref gate "verdict" "") "KEEP"))))))))))))
+
+; Remember the venue this clear stepped to. While a recombined child is
+; still on its cooldown, paint a new combination instead of another
+; child. When the cooldown is over, every third level recombines two
+; kept worlds; any other unpinned clear paints place × mood × weather.
+; A spoken city is not queued onto this path.
 (define (archive-visit!)
   (load-slow!)
   (archive-load!)
-  (let ((form (venue-form biome-now)))
-    (if (string? form)
-      (archive-keep! world-archive form band)
-      #f))
-  (if (> archive-wait 0)
-    (set! archive-wait (- archive-wait 1))
-    (if biome-pin
-      #f
-      (archive-offer! #f))))
+  (if (or biome-pin (pair? wish-hold))
+    #f
+    (begin
+      (let ((form (venue-form biome-now)))
+        (if (string? form)
+          (archive-keep! world-archive form band)
+          #f))
+      (if (> archive-wait 0)
+        (begin
+          (set! archive-wait (- archive-wait 1))
+          (mix-install!))
+        (if (and (= (modulo (biome-level level-n) 3) 0)
+                 (< archive-offers 4)
+                 (archive-ready? world-archive))
+          (let ((offered (archive-offer! #f)))
+            ; A failed child waits one tick, so this tick keeps a single trial.
+            ; "later" already queued the same offer again.
+            (if (or (equal? offered #t) (string? offered))
+              offered
+              (begin
+                (set! gate-followups (cons (lambda () (mix-install!)) gate-followups))
+                #f)))
+          (mix-install!))))))
 
 ; evo:trial on the tick, holding the chat token the way a garden phrase does.
 (define (consider-edsl! text say enter? banner?)
@@ -1159,10 +1235,10 @@
     (set! level-near 0)
     (set! level-overtakes 0)
     (set! goal-lock #f)
-    ; A spoken world stays through the gate. An unpinned clear steps to
-    ; the venue for this level (garden, city, space, coast). The scene
-    ; below follows how the run went. A recombined world is offered on a
-    ; later tick, from two kept places, and a dream is not started on a clock.
+    ; A spoken world stays through the gate. An unpinned clear steps the
+    ; venue name for this level. A later tick paints a combination of a
+    ; place, a mood, and a weather, or recombines two kept worlds. The
+    ; scene below follows how the run went. A dream is not started on a clock.
     (if (or biome-pin (pair? wish-hold))
       (begin
         (set! edsl-ready #f)
@@ -1220,7 +1296,8 @@
     ;; The coin spread step is a fairness trial when it moves. Queue it
     ;; with the roster restyle so neither lands on the crossing frame; the
     ;; drainer runs one per tick after the gate. Same KEEP/ROLLBACK verdict,
-    ;; a tick or two later. An unpinned clear also queues one archive visit.
+    ;; a tick or two later. An unpinned clear also queues one world step:
+    ;; a place, a mood, and a weather, or a recombined child.
     ;; queue-chase! only arms the sliced autopilot (no trial here), so it
     ;; stays inline.
     (let ((gate-pace speed-now)

@@ -52,9 +52,49 @@
                              (edsl-2 (hash-ref row "density" 0.2)) " "
                              (edsl-2 (hash-ref row "scale" 1.0)) ")"))))))
 
+(define archive-weathers
+  (list "rain" "snow" "embers" "sparkles" "fireflies" "stardust"))
+
+(define (archive-salt a b)
+  (modulo (+ (* (string-length (hash-ref a "id" "aa")) 31)
+             (string-length (hash-ref b "id" "bb")))
+          6))
+
+; The place keeps its road, ground, fog, and props, so a contrast the
+; gate already accepted stays intact. The other parent lends the sky.
+; Weather is its own axis: the kind changes, the amount stays with the
+; props, so the budget does not move.
+(define (archive-rich a b)
+  (let* ((flip (= (modulo (string-length (hash-ref a "id" "a")) 2) 1))
+         (sky (if flip b a))
+         (place (if flip a b))
+         (kind (list-ref archive-weathers (archive-salt a b)))
+         (pamt (hash-ref place "pamt" 0.16)))
+    (string-append
+      "(biome grown (label Grown)"
+      " (sky" (archive-nums (hash-ref sky "sky")) ")"
+      " (fog" (archive-nums (hash-ref place "fog")) ")"
+      " (body " (hash-ref sky "body" "sun") ")"
+      " (road" (archive-nums (hash-ref place "road")) ")"
+      " (curb" (archive-nums (hash-ref place "curb")) ")"
+      " (ground" (archive-nums (hash-ref place "ground")) ")"
+      " (surface " (hash-ref place "surface" "grass") ")"
+      " (light " (edsl-2 (hash-ref sky "light" 0.8)) ")"
+      " (mood " (edsl-2 (hash-ref sky "mood" 0.5)) ")"
+      " (particles " kind " " (edsl-2 pamt) ")"
+      " (props" (archive-props (hash-ref place "props")) ")"
+      " (recipe mix))")))
+
+(define (archive-fresh? child a b)
+  (and (string? child)
+       (not (string=? child a))
+       (not (string=? child b))
+       (hash-ref (edsl-check child) "ok" #f)))
+
 ; Sky and particles come from the first parent. The road, ground, and
 ; props come from the second, so the contrast the gate already accepted
 ; stays intact. The id is new, so the sentence is not either parent.
+; archive-rich is tried first. This is the fallback.
 (define (archive-emit a b)
   (let ((nudged (min 0.55 (max 0.05 (+ (hash-ref a "pamt" 0.18) 0.02)))))
     (string-append
@@ -72,20 +112,36 @@
       " (props" (archive-props (hash-ref b "props")) ")"
       " (recipe mix))")))
 
+; Two elites use the first two, which is what a young archive holds.
+; A longer map picks another pair so a later child is not that same cross.
+(define (archive-pair elites)
+  (let ((n (length elites)))
+    (if (< n 2)
+      #f
+      (if (= n 2)
+        (list (car elites) (car (cdr elites)))
+        (let* ((h (string-length (hash-ref (car elites) "id" "x")))
+               (i (modulo h n))
+               (j (modulo (+ i 1 (modulo h 3)) n))
+               (j2 (if (= i j) (modulo (+ i 1) n) j)))
+          (list (list-ref elites i) (list-ref elites j2)))))))
+
 (define (archive-child m)
   (let ((elites (if (hash? m) (qd:elites m) (list))))
-    (if (< (length elites) 2)
-      #f
-      (let ((a (hash-ref archive-text (hash-ref (car elites) "id" "") #f))
-            (b (hash-ref archive-text (hash-ref (car (cdr elites)) "id" "") #f)))
-        (if (or (not (string? a)) (not (string? b)) (string=? a b))
-          #f
-          (let ((fa (edsl-check a)) (fb (edsl-check b)))
-            (if (or (not (hash-ref fa "ok" #f)) (not (hash-ref fb "ok" #f)))
-              #f
-              (let ((child (archive-emit fa fb)))
-                (if (and (not (string=? child a))
-                         (not (string=? child b))
-                         (hash-ref (edsl-check child) "ok" #f))
-                  child
-                  #f)))))))))
+    (let ((pair (archive-pair elites)))
+      (if (not (pair? pair))
+        #f
+        (let ((a (hash-ref archive-text (hash-ref (car pair) "id" "") #f))
+              (b (hash-ref archive-text (hash-ref (car (cdr pair)) "id" "") #f)))
+          (if (or (not (string? a)) (not (string? b)) (string=? a b))
+            #f
+            (let ((fa (edsl-check a)) (fb (edsl-check b)))
+              (if (or (not (hash-ref fa "ok" #f)) (not (hash-ref fb "ok" #f)))
+                #f
+                (let ((rich (archive-rich fa fb))
+                      (plain (archive-emit fa fb)))
+                  (if (archive-fresh? rich a b)
+                    rich
+                    (if (archive-fresh? plain a b)
+                      plain
+                      #f)))))))))))
