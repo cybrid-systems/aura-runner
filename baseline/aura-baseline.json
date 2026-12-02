@@ -2,24 +2,24 @@
   "aura": {
     "assets": {
       "linux-arm64": {
-        "name": "aura-06ee6ce24-r46639514852-a2-linux-arm64.tar.gz",
-        "sha256": "9e5b588f163793fd377997174acf8ca049bc0b027cfb26c2227a8b39b3204b27"
+        "name": "aura-97ed78a44-r46823645379-a1-linux-arm64.tar.gz",
+        "sha256": "044c2d2438db47d36a3a6506b99cf266a21b0b15d9a6ab1640572b100bcf6dd6"
       },
       "linux-x86_64": {
-        "name": "aura-06ee6ce24-r46639514852-a2-linux-x86_64.tar.gz",
-        "sha256": "aeef5e53c65bf051920a7c280c74d0cea5ec8f28842fbeb8bfc1a6de242b877f"
+        "name": "aura-97ed78a44-r46823645379-a1-linux-x86_64.tar.gz",
+        "sha256": "dab5911c06934027769712769203db2c4cc49913b8078647ef604852b479042a"
       }
     },
-    "commit_sha": "06ee6ce243acf65153726a70634a0b834041c838",
+    "commit_sha": "97ed78a445ecad84425b83b3f3555c99197321d6",
     "nightly_tag": "nightly",
-    "nightly_updated_at": "2026-12-01T12:46:04Z"
+    "nightly_updated_at": "2026-12-02T06:34:39Z"
   },
   "aura_ci": {
     "digest": "sha256:66392ce2a5f24668fb923d1c900c545435f6b453f3df585dc4668402c07042d5",
     "image": "ghcr.io/cybrid-systems/aura-ci",
     "tag_seen": "latest"
   },
-  "generated_at": "2026-12-01T12:46:04Z",
+  "generated_at": "2026-12-02T06:34:39Z",
   "members": [
     "cybrid-systems/aura-agents",
     "cybrid-systems/aura-perf",
@@ -27,7 +27,7 @@
     "cybrid-systems/aura-memory",
     "cybrid-systems/aura-memory-runtime"
   ],
-  "notes": "Aura main green nightly at 06ee6ce24; each asset is the immutable per-build archive named by the nightly manifest, not the rolling alias. Bump this file only through a reviewed PR; never touch tags or releases.",
+  "notes": "Aura main green nightly at 97ed78a44; each asset is the immutable per-build archive named by the nightly manifest, not the rolling alias. Bump this file only through a reviewed PR; never touch tags or releases.",
   "schema": 1,
   "stages": [
     "cybrid-systems/aura-runner",
