@@ -4056,11 +4056,11 @@
                     (if (consider-edsl! form (say-line text) install install)
                       (begin (if install (set! edsl-held #f) #f) (preview-drop!))
                       (refine-miss theme hint fallback held enter "shape"))
-                    (refine-miss theme hint fallback held enter "shape"))))))))
+                    (refine-miss theme hint fallback held enter "shape")))))))
           (refine-miss theme hint fallback held enter "llm"))
         (send c (rules-msg))
         (set! rules-dirty #f)
-        (set! state-full #t))))
+        (set! state-full #t)))))
 
 (define (ask-pals!)
   (if (or pals-working (not pals-req))
