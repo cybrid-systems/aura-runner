@@ -1,0 +1,57 @@
+; How much of the core's tick allocation volume is the physics?
+;
+; The runtime's file-mode reclaim fires when the allocation window is
+; full, and the window is filled by the bytes the tick allocates. The
+; physics (the player list, rebuilt on every field write) and the state
+; hash (one 60-key table per tick) are the two candidates. This probe
+; runs the physics kernel alone and reports the reclaim runs it causes,
+; so the two can be compared with perf/probe-tick-cost.aura.
+;
+;   PROBE_COURSES=1 aura perf/probe-phys-alloc.aura
+;
+; The seed is the same one perf/run-physics.aura installs: the runner's
+; own lib/phys.aura plus perf/workload.aura.
+
+(require "lib/perf/util" all:)
+
+(define (num h k) (let ((v (hash-ref h k 0))) (if (number? v) v 0)))
+
+(define (reclaim-runs)
+  (num (stats:get "gc-heap-stats") "file-reclaim-runs"))
+
+(define (env-n name fallback)
+  (let ((raw (try (getenv name) (catch (e) ""))))
+    (let ((n (string->number raw))) (if (number? n) n fallback))))
+
+; The three float literals are written as their exact quotients: the
+; runtime unparses a float whose shortest spelling is scientific as
+; "1e-04.0", which is not a number, and the mutation path re-parses it.
+(define (seed-source)
+  (let ((phys (perf:read-text "lib/phys.aura")))
+    (string-append
+     (string-replace
+      (string-replace
+       (string-replace phys "0.0000001" "(/ 1.0 (* 1000.0 10000.0))")
+       "0.0008" "(/ 8.0 10000.0)")
+      "0.0001" "(/ 1.0 10000.0)")
+     "\n"
+     (perf:read-text "perf/workload.aura"))))
+
+(set-code (seed-source))
+(eval-current)
+
+(define COURSES (env-n "PROBE_COURSES" 1))
+
+(display "=== probe-phys-alloc courses=") (display COURSES) (newline)
+(define r0 (reclaim-runs))
+(define t0 (current-time-ms))
+(define digest (bench-kernel (perf-courses COURSES)))
+(define ms (- (current-time-ms) t0))
+(define r1 (reclaim-runs))
+
+(display "frames=600 pieces=60 courses=") (display COURSES)
+(display " ms=") (display ms)
+(display " reclaim-runs=") (display (- r1 r0))
+(display " per-frame=") (display (/ (- r1 r0) (* 600 COURSES)))
+(newline)
+(display "digest=") (display (if (string? digest) (string-length digest) 0)) (newline)

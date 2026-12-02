@@ -1,3 +1,110 @@
+## The profile on the nightly `238a665f0` (2026-12-03): the file-mode reclaim is the whole story
+
+**This section replaces the `a792cf81c` profile below; the numbers there are
+kept for the record.** The newest published nightly is `238a665f0` (aura
+main HEAD, 2026-12-02); the repo's pin was still `97ed78a44`, so the pin
+and the runtime under test differ by 44 commits.
+
+The run was a soak of the same process a player talks to (`core/main.aura`,
+the Aura core), driven at the browser's cadence (one tick every 16 ms) by
+`perf/mine-run.aura`, with the runtime's own GC pause trace on
+(`AURA_GC_TRACE=1`, #5713) and a native profile every 30 minutes.
+
+### The three November findings are fixed
+
+| November finding | now |
+|---|---|
+| [#5658](https://github.com/cybrid-systems/aura/issues/5658) `json-parse` leaks a hash table per object | **flat**: the tick probe grows 0 B/tick, and the `[heap]` region is flat |
+| [#5659](https://github.com/cybrid-systems/aura/issues/5659) `assemble_nodeview` is the top symbol | **gone from the top** of the live tick |
+| [#5660](https://github.com/cybrid-systems/aura/issues/5660) `ensure_dual_path_consistent` costs 10.5% per bind | **0.77%** |
+
+### The reclaim is now the whole cost
+
+Native profile of the live tick (60 s, task-clock, dwarf call graph):
+
+| symbol | self |
+|---|---|
+| `file_reclaim_mark_value` | **25.33%** |
+| `reclaim_tw_unreachable` | 11.46% + 7.83% + 2.34% = **21.63%** |
+| `Env::lookup_cell_index` | 3.93% |
+| `try_eval_flat_hot` | 1.78% |
+| `ensure_dual_path_consistent` | 0.77% |
+
+The runtime's own pause trace says the same thing in wall time - **1.8
+reclaim pauses per tick, p50 3.62 ms, p99 4.33 ms, max 9.1 ms, and 351 s of
+pause in a ~15 minute run: 39% of the wall time**. The mark is 97% of each
+pause; the sweep is 52 us.
+
+The frequency is the runtime's own accounting: the reclaim window is
+`live/16 + 128` allocation units, and a minted hash table charges its bytes
+(a 560-byte table is 35 units of 16 bytes) while a pair charges one. So a
+tick that parses JSON and rebuilds a 60-key state hash crosses the window
+faster than one that only allocates pairs. Measured with
+`perf/probe-reclaim-rate.aura`, 20 000 iterations of the same two loops:
+
+| loop | `a792cf81c` (Nov 29) | `238a665f0` (Dec 2) |
+|---|---|---|
+| pairs only (control) | 2000 reclaims | **2000 reclaims** |
+| one parsed JSON object + one 60-key state hash | 13 334 reclaims | **20 001 reclaims** |
+
+The control is identical, so the pair accounting did not change; the
+hash-table path is what got more expensive, and on the newer nightly that
+loop reclaims on *every* iteration.
+
+### The resident growth moved into the runtime's arenas
+
+```
+/proc/<core>/smaps, two samples 60 s apart
+  [anon]  (the runtime's arena)  152 376 kB -> 162 616 kB   +10.0 MB/min
+  [heap]                          380 928 kB -> 385 024 kB   +4.0 MB/min
+```
+
+The core's resident size grows **+18.8 MB/min** (473 MB -> 743 MB in 14
+minutes, no plateau). The November profile measured **+4.4 MB/min** and
+said the growth was "entirely on the glibc malloc heap, the module arenas,
+the string heap and the pair arena stay flat". It is the opposite now: the
+heap is flat and the anonymous arena grows. That is a different mechanism,
+not the same one that grew faster.
+
+The file descriptors and the thread count are flat (6 and 2 over the run),
+so [#67](https://github.com/cybrid-systems/aura-runner/issues/67) stays
+fixed.
+
+### The physics kernel did not move
+
+`aura-perf autotune perf/spec.aura` on the new nightly: `intend-met=1`,
+KEEP=2, ROLLBACK=4, **speedup-x=1.09 (2237ms -> 2040ms)** - the same
+numbers as the November run, so the physics path is unchanged. The mined
+class moved (`repeated-index-walk` / `collide` instead of `flat-hot` /
+`step`), and the hotspots are `bench-kernel` 55%, `collide` 32%,
+`over-gap?` 4%, `pxs` 2%, `pset` 2%.
+
+`perf/probe-phys-alloc.aura` says the physics is not the GC's fuel: 2400
+frames of the physics kernel cause **6** reclaims, while one tick of the
+core (parse the tick JSON, build the state hash, encode it back) causes
+**one**. The player list that is rebuilt on every write
+([#63](https://github.com/cybrid-systems/aura-runner/issues/63)) is a real
+churn, but it is not what fills the reclaim window.
+
+### What this run filed
+
+| issue | where | what |
+|---|---|---|
+| [aura#5732](https://github.com/cybrid-systems/aura/issues/5732) | aura | the file-mode reclaim is 47% of a live server's CPU: it marks the whole live set on every tick (3.15 ms p50 pause, 4.2 pauses per tick) |
+| [aura#5733](https://github.com/cybrid-systems/aura/issues/5733) | aura | a live server's resident size grows +18.8 MB/min, now in the runtime's anonymous arenas, and 39% of the wall time is the reclaim's mark |
+| [aura-perf#62](https://github.com/cybrid-systems/aura-perf/issues/62) | aura-perf | **fixed**: the autotune looked for `perf` with a relative path, so the trial worker reported perf as missing and the mining fell back to the region timers |
+
+### The artifacts
+
+The soak's raw output is in `perf/out/soak/nightly-238a665f/` (git-ignored):
+the per-minute resource CSV, the client's per-window latency log, the
+runtime's GC pause trace and the native profiles.
+
+```sh
+bash perf/scripts/soak.sh ~/.aura/current/bin/aura nightly-238a665f 12 16
+python3 perf/scripts/ab-live-tick.sh ~/.aura/current/bin/aura new 2000 16
+```
+
 ## The profile on the nightly `a792cf81c` (2026-11-29): eight hours of live tick, and what is left after the env-index fix
 
 **This section replaces the `8004cc70b` profile below; the numbers there are
