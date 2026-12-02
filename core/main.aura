@@ -163,7 +163,8 @@
 (define density-now 0.45)
 (define light-now 0.82)
 (define fog-now 0.22)
-; Gentle weave until a phrase asks for another. Same default as web/render.mjs.
+; Tightness of the weave. The page signs it left, then right. A phrase
+; changes the tightness, not a one-way circle. Same default as web/render.mjs.
 (define bend-now 0.38)
 (define loot-now "coin")
 (define speed-lock #f)

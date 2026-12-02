@@ -2,6 +2,7 @@
 // The picture policy must not change how fast the runner moves.
 import { readFileSync } from "node:fs";
 import { DT, makePlayer, pressJump, roadHeight, rulesOf, step } from "../web/sim.mjs";
+import { paceOnGrade } from "../web/road.mjs";
 import { highFragment, highSky, litAnchorsOk, litFragment, litSky, LIGHT_LINE } from "../web/lit.mjs";
 import { CAM_AHEAD, CAM_BACK, CAM_EYE_Y, CAM_LOOK_Y, invertMat, meshSources } from "../web/render.mjs";
 import { BLUR_TAP_PX, blurAmount, blurTapPx, fovKick, glossFor, groundId, heroShape, laneEase, sceneGrade, shakeOffset, sunScreen, whooshNudge } from "../web/feel.mjs";
@@ -521,6 +522,15 @@ assert(roadHeight(20, flatRoad) === 0, "a flat road stays at 0");
 assert(roadHeight(20, upRoad) > 1, "a slope raises the road");
 assert(upRunner[0] < flatRunner[0] - 0.5, "uphill is slower than the flat pace");
 assert(upRunner[1] > 1, "the runner stands on the slope");
+assert(paceOnGrade(8, 0) === 8, "flat pace is the runner's own speed");
+const upSoft = paceOnGrade(8, 0.08);
+const upSteep = paceOnGrade(8, 0.16);
+const downSoft = paceOnGrade(8, -0.08);
+const downSteep = paceOnGrade(8, -0.16);
+assert(upSteep < upSoft && upSoft < 8, `a steeper hill costs more speed ${upSteep} ${upSoft}`);
+assert(downSteep > downSoft && downSoft > 8, `a steeper downhill returns more speed ${downSteep} ${downSoft}`);
+assert(Math.abs(upSoft * downSoft - 64) < 1e-6, `downhill should give back the uphill pace ${upSoft} ${downSoft}`);
+assert(Math.abs(upSteep * downSteep - 64) < 1e-6, `the steep hill should give its pace back ${upSteep} ${downSteep}`);
 
 // A jump that meets a higher floor must keep its upward speed. The old
 // landing zeroed the launch, so the body stuck to the slope.
