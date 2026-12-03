@@ -20,6 +20,7 @@ import { drawThing, growOf, animOf, showBox } from "./thing.mjs";
 import { DEPTH_FS, highFragment, highSky, litFragment, litSky } from "./lit.mjs";
 import { POST_SOURCES, createPost, probeFloat, shaderCompiler } from "./post.mjs";
 import { absorbTrauma, applyViewShake, approachExp, blurAmount, decayLinear, decayTrauma, feedbackMask, fovKick, glossFor, groundId, heroShape, JUICE, JUICE_ON, laneEase, PRESENT, sceneGrade, SHAKE, shakeAngles, sunScreen, whooshNudge } from "./feel.mjs";
+import { feelNum } from "./feel-table.mjs";
 import { skimmed } from "./score.mjs";
 import {
   DEFAULT_POLICY, bindContextLoss, contextPlan, createQuality, noteFbo,
@@ -987,13 +988,25 @@ export function roadPoint(s, lateral, bend = 0) {
 // two metres up, a little over a standing gaze, and the look point is near
 // chest height several metres ahead. The view tips down a few degrees, the
 // horizon stays in the upper third, and the runner's feet stay in frame.
-export const CAM_EYE_Y = 2.05;
-export const CAM_BACK = 4.5;
-export const CAM_LOOK_Y = 0.55;
-export const CAM_AHEAD = 6.4;
-const CAM_FOV = 0.7;
+export let CAM_EYE_Y = 0;
+export let CAM_BACK = 0;
+export let CAM_LOOK_Y = 0;
+export let CAM_AHEAD = 0;
+let CAM_FOV = 0;
 
-export function cameraPose(simLx, simY, simZ, fovy = CAM_FOV, bend = 0) {
+export function pullCam() {
+  CAM_EYE_Y = feelNum("cam-eye-y");
+  CAM_BACK = feelNum("cam-back");
+  CAM_LOOK_Y = feelNum("cam-look-y");
+  CAM_AHEAD = feelNum("cam-ahead");
+  CAM_FOV = feelNum("cam-fov");
+}
+
+pullCam();
+
+export function cameraPose(simLx, simY, simZ, fovy = 0, bend = 0) {
+  pullCam();
+  const fov = fovy > 0 ? fovy : CAM_FOV;
   const centre = roadPoint(simZ, 0, bend);
   const body = roadPoint(simZ, simLx, bend);
   const psi = centre.psi;
@@ -1002,7 +1015,7 @@ export function cameraPose(simLx, simY, simZ, fovy = CAM_FOV, bend = 0) {
   return {
     eye: [centre.x + ox * 0.55 - Math.sin(psi) * CAM_BACK, CAM_EYE_Y, centre.z + oz * 0.55 - Math.cos(psi) * CAM_BACK],
     at: [centre.x + ox * 0.2 + Math.sin(psi) * CAM_AHEAD, CAM_LOOK_Y + simY * 0.15, centre.z + oz * 0.2 + Math.cos(psi) * CAM_AHEAD],
-    fovy,
+    fovy: fov,
     psi,
   };
 }
@@ -1058,6 +1071,7 @@ function mulMatPoint(m, p) {
 // grows to the right. After a Left press, this value must fall.
 // The point and the camera both come from roadPoint, including when the road bends.
 export function screenX(simLx, simY, simZ, width, height, bend = 0) {
+  pullCam();
   const pose = cameraPose(0, 0, simZ, CAM_FOV, bend);
   const proj = new Float32Array(16);
   const viewM = new Float32Array(16);
@@ -2629,6 +2643,7 @@ export function createRenderer(canvas, hooks) {
       return 0;
     }
     try {
+    pullCam();
     pollGpu();
     pollSpans();
     const splitPass = typeof window !== "undefined" && !!window.__lumenPassTimers && quality.tier === "high" && !!timerExt;

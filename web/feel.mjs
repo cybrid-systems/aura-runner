@@ -1,6 +1,9 @@
 // Picture feel for Medium and High. Pure numbers, no GL and no sim.
 // Low keeps the camera and the shaders it already has. These helpers
 // are presentation only: they do not move the runner, the rival, or a hit box.
+// The rates are the feel table. A tune reads through on the next frame.
+
+import { feelNum } from "./feel-table.mjs";
 
 const GRADE = {
   // Higher tiers mix this in. Most families stay above 1 so the grade
@@ -62,8 +65,8 @@ export function fovKick(speed, amount) {
 // Critically damped lane follow. One step must not snap to the target.
 export function laneEase(lat, vel, target, dt, tier) {
   const step = dt > 0 ? Math.min(0.05, dt) : 1 / 60;
-  const omega = tier === "high" ? 10 : 8;
-  const zeta = 0.9;
+  const omega = tier === "high" ? feelNum("lane-omega-high") : feelNum("lane-omega-low");
+  const zeta = feelNum("lane-zeta");
   let v = Number.isFinite(vel) ? vel : 0;
   let x = Number.isFinite(lat) ? lat : target;
   const goal = Number.isFinite(target) ? target : 0;
@@ -92,15 +95,15 @@ export function shakeOffset(amp, time) {
 // with k = -60*ln(1-r). The rounded figures are the ones the feel notes
 // named (13.4, 7.7, 11.9, 5.0). followH was the same kind of bug at 0.16.
 export const PRESENT = {
-  leanK: 13.4,
-  landPerS: 4.8,
-  pulsePerS: 0.9,
-  rejectPerS: 0.6,
-  followLK: 7.7,
-  followSK: 11.9,
-  followHK: 10.5,
-  camYK: 5.0,
-  camFovK: 5.0,
+  get leanK() { return feelNum("lean-k"); },
+  get landPerS() { return feelNum("land-per-s"); },
+  get pulsePerS() { return feelNum("pulse-per-s"); },
+  get rejectPerS() { return feelNum("reject-per-s"); },
+  get followLK() { return feelNum("follow-l-k"); },
+  get followSK() { return feelNum("follow-s-k"); },
+  get followHK() { return feelNum("follow-h-k"); },
+  get camYK() { return feelNum("cam-y-k"); },
+  get camFovK() { return feelNum("cam-fov-k"); },
 };
 
 export function approachExp(current, target, k, dt) {
@@ -149,11 +152,11 @@ export function stepPresent(s, dt, wish) {
 // Rates are starting values for a later playtest. 0.5 at 1/s stays
 // visibly loud (trauma² > 0.05) for about 0.28 s.
 export const SHAKE = {
-  decay: 1,
-  maxDeg: 2,
-  near: 0.2,
-  hit: 0.5,
-  loud: 0.05,
+  get decay() { return feelNum("shake-decay"); },
+  get maxDeg() { return feelNum("shake-max-deg"); },
+  get near() { return feelNum("shake-near"); },
+  get hit() { return feelNum("shake-hit"); },
+  get loud() { return feelNum("shake-loud"); },
 };
 
 export function noteTrauma(trauma, ev) {
@@ -327,20 +330,20 @@ export function whooshNudge(amp, age) {
   return a * (1 - u) * (1 - u);
 }
 
-// Hit stop, squash, and the switches around them. #80 later folds this
-// table into the shared feel config. The 15% cap and the 0.03 s pickup
-// pause have not been playtested. Pickup pause stays off until then.
+// Hit stop, squash, and the switches around them. The numbers live in
+// the shared feel table. The 15% cap and the 0.03 s pickup pause have
+// not been playtested. Pickup pause stays off until then.
 // Hit stop is four physics steps so the catch-up lands on a step, inside
 // the 50–100 ms starting band. vyRef is the spring landing measured on
 // the twin (jump * 1.28). A flat jump lands at 11.2.
 export const JUICE = {
-  hitStop: 4 / 60,
-  pickupStop: 0.03,
-  shape: 0.15,
-  vyRef: 13.4,
-  flashWindow: 1,
-  flashMax: 3,
-  anticipate: 0.4,
+  get hitStop() { return feelNum("hit-stop-steps") / 60; },
+  get pickupStop() { return feelNum("pickup-stop"); },
+  get shape() { return feelNum("squash"); },
+  get vyRef() { return feelNum("vy-ref"); },
+  get flashWindow() { return feelNum("flash-window"); },
+  get flashMax() { return feelNum("flash-max"); },
+  get anticipate() { return feelNum("anticipate"); },
 };
 
 export const JUICE_ON = {

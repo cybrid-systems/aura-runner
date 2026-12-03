@@ -85,3 +85,15 @@ Action cues duck the music to 0.85. That used to be 0.72. 0.85 has not been play
 The hear control cycles all, music only, and mute. It is stored as `lumen-hear` and defaults to all. Mute sets both buses to 0. Music only sets the cue bus to 0 and leaves the music bus up. No speaker was measured.
 
 The context is constructed with `latencyHint: "interactive"`. `?stats` still prints `audio out` from `outputLatency`.
+
+## Feel table
+
+One table lives in `web/feel.sexpr.mjs`. Aura reads that same template string. `?tune` shows the panel. Without that query the panel stays hidden. A kept number is what the next physics step reads. Out of range answers 超出范围 and leaves the previous numbers. An unfair open-ground walk, and a genome that defines `step`, roll back to the previous table. The Aura path records the keep with `evo:trial` on target `feel-table`. That handler writes the live cells. It does not call `publish-named!`. A motion change that leaves the shipped numbers pins pace, so a later pace step does not publish over a POST.
+
+The open-ground check is 140 steps. The golden stays 70. `node scripts/check-sim.mjs` still prints `sim matches aura golden (69 lines)`.
+
+These windows contain the current default and have not been playtested: takeoff 0.02–0.08 s, grace 0.2–2.5 s, drag 0.2–2 s, drag scale 0.2–1, the hit-box mins and maxes, and the picture-rate mins and maxes. Coyote and both buffers stay inside 0.10–0.20 s. That band was already unplaytested. The 0.7 s pickup pitch and the 45 ms cue snap belong to the cue change, not this table.
+
+The same 400×70 open jump, as one tight loop, measured 19213 ms before this table, 48.0325 ms per 70 steps. After it, the same loop measured 15990 ms, 39.975 ms per 70 steps. That is 16.8% under the earlier batch, not a slowdown. A second pass put a 1 ms clock around each of the 400 runs: median 40 ms, mean 40.505 ms, min 39, max 45. No browser. The server was not booted, so this times `step`, not a socket tick and not a POST.
+
+Jump height and apex time are views. Stored gravity stays 32 and stored jump stays 11.2. Editing a view proposes a new jump or a new gravity through the same door. If the requested height or time is the default view, the stored 11.2 or 32 is what gets kept.

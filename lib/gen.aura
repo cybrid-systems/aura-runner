@@ -34,13 +34,14 @@
 ; side. 0.10 is a starting value, not a playtest. The fairness reach
 ; table in lib/coins.aura is the jump arc, and it does not read the pad.
 ; The list is gravity, jump, slide, speed.
-(define FEEL-COYOTE 0.12)
-(define FEEL-FORGIVE 0.12)
-(define FEEL-PICKUP-PAD 0.10)
-; Jump and slide arm windows. 0.14 s is the starting value. The
-; snapshot band is 0.10 to 0.20. That band has not been playtested.
-(define FEEL-JUMP-BUFFER 0.14)
-(define FEEL-SLIDE-BUFFER 0.14)
+; Coyote, forgive, the pad, and both arm windows are the feel table.
+; The snapshot band for the arms is 0.10 to 0.20. That band has not
+; been playtested. The names stay so a caller can read the boot value.
+(define FEEL-COYOTE (feel-num "coyote"))
+(define FEEL-FORGIVE (feel-num "forgive"))
+(define FEEL-PICKUP-PAD (feel-num "pickup-pad"))
+(define FEEL-JUMP-BUFFER (feel-num "jump-buffer"))
+(define FEEL-SLIDE-BUFFER (feel-num "slide-buffer"))
 
 (define (feel-for b)
   (cond
@@ -457,7 +458,7 @@
 (define (jump-apex rules)
   (let ((v (hash-ref rules "jump"))
         (g (hash-ref rules "g"))
-        (one (+ (* 0.5 v TAKEOFF-S) (/ (* v v) (* 2.0 g)))))
+        (one (+ (* 0.5 v (takeoff-s)) (/ (* v v) (* 2.0 g)))))
     (if (>= (rules-air rules) 1.0) (* 2.0 one) one)))
 
 (define (jump-distance rules)
@@ -465,8 +466,8 @@
         (g (hash-ref rules "g"))
         (s (hash-ref rules "speed")))
     (if (>= (rules-air rules) 1.0)
-      (* s (+ (* 2.0 TAKEOFF-S) (/ (* 3.0 v) g)))
-      (* s (+ TAKEOFF-S (/ (* 2.0 v) g))))))
+      (* s (+ (* 2.0 (takeoff-s)) (/ (* 3.0 v) g)))
+      (* s (+ (takeoff-s) (/ (* 2.0 v) g))))))
 
 (define (pace-of rules)
   (let ((s (hash-ref rules "speed" REF-SPEED)))

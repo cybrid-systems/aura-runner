@@ -4,26 +4,28 @@
 // Pot, toy and gate footprints match the mesh (web/render.mjs).
 
 import { FLY_HALF, FLY_REACH, POT_HALF, POT_REACH, POT_TOP, gateBarDepth } from "./render.mjs";
+import { feelNum } from "./feel-table.mjs";
 import { gradeForPace, paceOnGrade, roadGrade, roadHeight } from "./road.mjs";
 
 export { roadGrade, roadHeight };
 
 export const DT = 1 / 60;
-// Twin of TAKEOFF-S / LANE-A / LANE-V in lib/phys.aura.
-const TAKEOFF_S = 1 / 20;
+// Twin of takeoff-s / LANE-A / LANE-V in lib/phys.aura. The durations
+// and the boxes come from the feel table, read on the step that uses them.
 const LANE_A = 160;
 const LANE_V = 16;
-
-const GRACE_S = 1.5;
-const DRAG_S = 1.15;
-const DRAG_SCALE = 0.45;
 const BUMP_COST = 15;
+
+function takeoffS() { return feelNum("takeoff"); }
+function graceS() { return feelNum("grace"); }
+function dragS() { return feelNum("drag"); }
+function dragScale() { return feelNum("drag-scale"); }
 
 export function makePlayer(x) {
   // Field 15 is air-left. It stays 0 unless rules.air asks for one more jump.
   const p = new Float64Array(16);
   p[0] = x;
-  p[4] = 0.12;
+  p[4] = feelNum("coyote");
   p[5] = 1;
   p[9] = 1;
   return p;
@@ -31,14 +33,14 @@ export function makePlayer(x) {
 
 // A missing duration keeps the starting buffer of 0.14 s. The page
 // passes rules["jump-buffer"] / rules["slide-buffer"].
-export function pressJump(p, secs = 0.14) {
+export function pressJump(p, secs = feelNum("jump-buffer")) {
   const n = Number(secs);
-  p[7] = Number.isFinite(n) ? n : 0.14;
+  p[7] = Number.isFinite(n) ? n : feelNum("jump-buffer");
 }
 
-export function pressSlide(p, secs = 0.14) {
+export function pressSlide(p, secs = feelNum("slide-buffer")) {
   const n = Number(secs);
-  p[8] = Number.isFinite(n) ? n : 0.14;
+  p[8] = Number.isFinite(n) ? n : feelNum("slide-buffer");
 }
 
 export function pressLane(p, dir) {
@@ -125,10 +127,10 @@ export function rulesOf(g, jump, speed, slide, coyote, forgive, pad, jumpBuffer,
   const sb = Number(slideBuffer);
   return {
     g, jump, speed, slide, coyote, forgive,
-    ph: 1.05, pw: 0.56, sh: 0.46, worth: 25, air: 0, magnet: 0,
-    "pickup-pad": Number.isFinite(n) ? n : 0.10,
-    "jump-buffer": Number.isFinite(jb) ? jb : 0.14,
-    "slide-buffer": Number.isFinite(sb) ? sb : 0.14,
+    ph: feelNum("ph"), pw: feelNum("pw"), sh: feelNum("sh"), worth: 25, air: 0, magnet: 0,
+    "pickup-pad": Number.isFinite(n) ? n : feelNum("pickup-pad"),
+    "jump-buffer": Number.isFinite(jb) ? jb : feelNum("jump-buffer"),
+    "slide-buffer": Number.isFinite(sb) ? sb : feelNum("slide-buffer"),
   };
 }
 
@@ -183,13 +185,13 @@ function tickTimers(p, dt) {
 }
 
 function payBump(p) {
-  p[11] = GRACE_S;
-  p[12] = DRAG_S;
+  p[11] = graceS();
+  p[12] = dragS();
   p[6] = Math.max(0, p[6] - BUMP_COST);
 }
 
 function runSpeed(speed, p) {
-  return p[12] > 0 ? speed * DRAG_SCALE : speed;
+  return p[12] > 0 ? speed * dragScale() : speed;
 }
 
 function gapFarEdge(x, lane, pieces) {
@@ -378,7 +380,7 @@ export function step(p, pieces, rules, dt, maxX = Infinity, held = false) {
     p[4] = 0;
     p[7] = 0;
     p[3] = 0;
-    p[14] = TAKEOFF_S;
+    p[14] = takeoffS();
     if (p[1] < floor0) p[1] = floor0;
     p[15] = groundJump && air >= 1 ? 1 : 0;
   } else if (air >= 1 && grounded) {
@@ -392,7 +394,7 @@ export function step(p, pieces, rules, dt, maxX = Infinity, held = false) {
   // Dust after three frames must not buy another full boost.
   if (p[14] > 1e-7) {
     const slice = Math.min(p[14], dt);
-    p[2] = p[2] + (jump / TAKEOFF_S) * slice;
+    p[2] = p[2] + (jump / takeoffS()) * slice;
     const rest = dt - slice;
     if (rest > 1e-7) p[2] = p[2] - g * rest;
     const left = p[14] - slice;

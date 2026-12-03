@@ -1,0 +1,87 @@
+; The feel table is the one copy both runtimes read. A tune is kept
+; only through evo:trial. Out of range and a charter genome roll back.
+; The live cells are what the next step reads. This file does not
+; publish a rule.
+(require "std/string" all:)
+(require "lib/feel-gate")
+
+(define (expect name ok)
+  (display name)
+  (display " ")
+  (display (if ok 1 0))
+  (newline)
+  (if ok #t (error (string-append "feel: " name))))
+
+(define (near? a b)
+  (let ((d (- a b)))
+    (< (if (< d 0.0) (- 0.0 d) d) 0.000001)))
+
+(define (ok? h)
+  (and (hash? h) (hash-ref h "ok" #f)))
+
+(define (hint? h text)
+  (and (hash? h) (string=? (hash-ref h "hint" "") text)))
+
+(define open (list (piece 1.0 0.0 80.0 0.45 0.0)))
+(define rules (rules-of 32.0 11.2 8.0 0.48 0.12 0.12))
+(define factory (feel-export))
+
+(expect "takeoff" (= (feel-num "takeoff") (/ 1.0 20.0)))
+(expect "g" (= (feel-num "g") 32.0))
+(expect "jump" (= (feel-num "jump") 11.2))
+(expect "slide" (= (feel-num "slide") 0.48))
+(expect "speed" (= (feel-num "speed") 8.0))
+(expect "coyote" (= (feel-num "coyote") 0.12))
+(expect "forgive" (= (feel-num "forgive") 0.12))
+(expect "pad" (= (feel-num "pickup-pad") 0.1))
+(expect "buf" (= (feel-num "jump-buffer") 0.14))
+(expect "sbuf" (= (feel-num "slide-buffer") 0.14))
+(expect "grace0" (= (feel-num "grace") 1.5))
+(expect "drag0" (= (feel-num "drag") 1.15))
+(expect "scale0" (= (feel-num "drag-scale") 0.45))
+(expect "ph" (= (feel-num "ph") 1.05))
+(expect "pw" (= (feel-num "pw") 0.56))
+(expect "sh" (= (feel-num "sh") 0.46))
+(expect "stop" (= (feel-num "pickup-stop") 0.03))
+(expect "eye" (= (feel-num "cam-eye-y") 2.05))
+(expect "door-keep" (feel-door? factory #t))
+(expect "door-fair" (not (feel-door? factory #f)))
+
+(define over (feel-commit! "g" 50.0))
+(expect "range" (and (not (ok? over)) (hint? over "超出范围") (= (feel-num "g") 32.0)))
+
+(define miss (feel-commit! "nope" 1.0))
+(expect "missing" (and (not (ok? miss)) (hint? miss "没有这项")))
+
+(define banned (feel-import! "(define (step x) 1)"))
+(expect "charter" (and (not (ok? banned)) (hint? banned "被宪法拒绝") (= (feel-num "g") 32.0)))
+
+(define shape (feel-import! "(feel)"))
+(expect "shape" (and (not (ok? shape)) (hint? shape "这份配置读不了") (= (feel-num "g") 32.0)))
+
+(define grace (feel-commit! "grace" 1.2))
+(define hit (pay-bump (make-player 1.0)))
+(define nxt (car (step hit open rules PHYS-DT)))
+(expect "grace-ok" (ok? grace))
+(expect "grace-num" (= (feel-num "grace") 1.2))
+(expect "grace-hit" (near? (player-grace hit) 1.2))
+(expect "grace-step" (near? (player-grace nxt) (- 1.2 PHYS-DT)))
+
+(define take (feel-commit! "takeoff" 0.08))
+(define hopped (car (step (press-jump (make-player 1.0)) open rules PHYS-DT)))
+(expect "take-ok" (ok? take))
+(expect "thrust" (near? (list-ref hopped 14) (- 0.08 PHYS-DT)))
+
+(define back (feel-import! factory))
+(expect "import" (and (ok? back) (= (feel-num "grace") 1.5) (= (feel-num "takeoff") (/ 1.0 20.0))))
+
+(feel-reset!)
+(expect "reset" (and (= (feel-num "grace") 1.5) (= (feel-num "takeoff") (/ 1.0 20.0)) (not (feel-drift?))))
+
+(define src (read-file "core/main.aura"))
+(define a (string-find src "(define (on-feel"))
+(define b (string-find src "(define (dispatch"))
+(define body (if (and (>= a 0) (> b a)) (substring src a b) ""))
+(expect "wired" (and (> a 0) (> b a)))
+(expect "no-publish" (not (string-contains? body "publish-named!")))
+(expect "pin" (string-contains? src "(if feel-pin"))

@@ -173,6 +173,10 @@
 (define bend-now 0.38)
 (define loot-now "coin")
 (define speed-lock #f)
+; A kept motion tune sets this. Pace then leaves the cells alone and
+; does not publish a rule while a POST is in flight.
+(define feel-pin #f)
+(define feel-gate-on #f)
 ; The light card holds gravity. A kept primer number sits in g-held and
 ; wins over that card until the next kept deck. Pace may still change
 ; jump, slide and speed.
@@ -1404,9 +1408,12 @@
   ; The pace numbers move even while a POST is in flight. The rebind
   ; waits, because publishing a rule then wedges that call.
   ; A rewind lays the saved numbers and must not note a fresh pace step.
+  ; A motion tune pins the table, so this pace step does not publish.
   (if rewind-quiet
     why
     (if (string=? why "tutorial")
+    why
+    (if feel-pin
     why
     (let ((f (feel-for band)))
     (let ((ng (gravity-now f))
@@ -1460,7 +1467,7 @@
               (note! "KEEP" why "rule" feel-cue)
               (set! feel-cue ""))
             #f)
-          why)))))))
+          why))))))))
 
 (define (shift-onto pieces x0)
   (shift-pieces pieces x0))
@@ -1886,7 +1893,7 @@
         "pickup-pad" pad-now
         "jump-buffer" jump-buffer-now
         "slide-buffer" slide-buffer-now
-        "hue" hue-now "ph" 1.05 "pw" 0.56 "sh" 0.46
+        "hue" hue-now "ph" (feel-num "ph") "pw" (feel-num "pw") "sh" (feel-num "sh")
         "via" publish-via
         "sky" (list sky-r sky-g sky-b)
         "ground" (list ground-r ground-g ground-b)
@@ -1936,7 +1943,7 @@
         "pickup-pad" pad-now
         "jump-buffer" jump-buffer-now
         "slide-buffer" slide-buffer-now
-        "hue" hue-now "ph" 1.05 "pw" 0.56 "sh" 0.46
+        "hue" hue-now "ph" (feel-num "ph") "pw" (feel-num "pw") "sh" (feel-num "sh")
         "sky" (list sky-r sky-g sky-b)
         "ground" (list ground-r ground-g ground-b)
         "flower" flower-now "density" density-now "light" light-now
@@ -6421,6 +6428,113 @@
           (else
            (note! "ROLLBACK" (hash-ref gate "why" "shape") "grade" "配色没有换" "world")))))))
 
+(define (feel-gate-load!)
+  (if feel-gate-on
+    #t
+    (begin
+      (require "lib/feel-gate")
+      (set! feel-gate-on #t)
+      #t)))
+
+(define (feel-sync-name! name)
+  (cond
+    ((string=? name "g")
+     (begin (set! g-now (feel-num "g")) (set! published-g g-now)))
+    ((string=? name "jump")
+     (begin (set! jump-now (feel-num "jump")) (set! published-jump jump-now)))
+    ((string=? name "slide")
+     (begin (set! slide-now (feel-num "slide")) (set! published-slide slide-now)))
+    ((string=? name "speed")
+     (begin (set! speed-now (feel-num "speed")) (set! published-speed speed-now)))
+    ((string=? name "coyote") (set! coyote-now (feel-num "coyote")))
+    ((string=? name "forgive") (set! forgive-now (feel-num "forgive")))
+    ((string=? name "pickup-pad") (set! pad-now (feel-num "pickup-pad")))
+    ((string=? name "jump-buffer") (set! jump-buffer-now (feel-num "jump-buffer")))
+    ((string=? name "slide-buffer") (set! slide-buffer-now (feel-num "slide-buffer")))
+    (else #f)))
+
+(define (feel-sync-motion!)
+  (feel-sync-name! "g")
+  (feel-sync-name! "jump")
+  (feel-sync-name! "slide")
+  (feel-sync-name! "speed")
+  (feel-sync-name! "coyote")
+  (feel-sync-name! "forgive")
+  (feel-sync-name! "pickup-pad")
+  (feel-sync-name! "jump-buffer")
+  (feel-sync-name! "slide-buffer"))
+
+; Pace owns gravity, jump, slide and speed again once the table is back
+; on the shipped motion numbers. The cells move. Nothing here publishes.
+(define (feel-pace-restore!)
+  (let ((f (feel-for band)))
+    (let ((ng (gravity-now f))
+          (nj (feel-jump f))
+          (nsl (feel-slide f))
+          (nv (if speed-lock speed-now (feel-speed f))))
+      (set! g-now ng)
+      (set! jump-now nj)
+      (set! slide-now nsl)
+      (set! speed-now nv)
+      (set! published-g ng)
+      (set! published-jump nj)
+      (set! published-slide nsl)
+      (set! published-speed nv)
+      (set! coyote-now (feel-num "coyote"))
+      (set! forgive-now (feel-num "forgive"))
+      (set! pad-now (feel-num "pickup-pad"))
+      (set! jump-buffer-now (feel-num "jump-buffer"))
+      (set! slide-buffer-now (feel-num "slide-buffer")))))
+
+(define (feel-after! name imported)
+  (if imported
+    (feel-sync-motion!)
+    (feel-sync-name! name))
+  (let ((drift (feel-drift?)))
+    (set! feel-pin drift)
+    (if (or (string=? name "speed") imported)
+      (set! speed-lock (not (feel-at-factory? "speed")))
+      #f)
+    (if drift
+      #f
+      (if (or imported (feel-motion? name))
+        (feel-pace-restore!)
+        #f))))
+
+(define (feel-send! c result)
+  (send c (hash "op" "feel"
+                "ok" (if (hash-ref result "ok" #f) 1 0)
+                "hint" (hash-ref result "hint" "")
+                "name" (hash-ref result "name" "")
+                "value" (hash-ref result "value" 0.0)
+                "motion" (if (hash-ref result "motion" #f) 1 0)
+                "g" g-now
+                "jump" jump-now
+                "speed" speed-now
+                "slide" slide-now
+                "coyote" coyote-now
+                "forgive" forgive-now
+                "pickup-pad" pad-now
+                "jump-buffer" jump-buffer-now
+                "slide-buffer" slide-buffer-now)))
+
+; Dev tune. The table readers move on a keep. This does not publish.
+(define (on-feel c msg)
+  (feel-gate-load!)
+  (let ((text (hash-ref msg "text" #f))
+        (name (hash-ref msg "name" ""))
+        (value (hash-ref msg "value" #f)))
+    (let ((result (if (string? text)
+                    (feel-import! text)
+                    (if (and (string? name) (number? value))
+                      (feel-commit! name value)
+                      (hash "ok" #f "hint" "没有这项" "motion" #f "name" "" "value" 0.0)))))
+      (if (hash-ref result "ok" #f)
+        (begin
+          (feel-after! (if (string? text) "" (hash-ref result "name" "")) (string? text))
+          (feel-send! c result))
+        (feel-send! c result)))))
+
 (define (dispatch c msg)
   (set! conn c)
   (let ((op (hash-ref msg "op" "")))
@@ -6456,6 +6570,7 @@
            (set! stall-waiting #f))
          #f))
       ((string=? op "rebind") (on-rebind c msg))
+      ((string=? op "feel") (on-feel c msg))
       ((string=? op "cards") (on-cards c msg))
       ((string=? op "primer") (on-primer c msg))
       ((string=? op "propose") (on-propose c msg))
