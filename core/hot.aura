@@ -8,6 +8,9 @@
 (define (rule-run-speed) 8.0)
 (define (rule-coyote-s) 0.12)
 (define (rule-forgive) 0.12)
+; Metres outside the visual box, each side. The snapshot band is 0 to
+; 0.5, the same window as rule-forgive. 0.10 has not been playtested.
+(define (rule-pickup-pad) 0.10)
 (define (rule-hue) 0.0)
 (define (rule-double-jump) 0.0)
 (define (rule-magnet) 0.0)

@@ -269,18 +269,21 @@
         (if (number? (car xs)) (exact->inexact (car xs)) fallback)
         (loop (cdr xs) (+ n 1))))))
 
-; Worth, then extra jumps (0 or 1), then magnet radius. Callers that
-; omit the tail keep a coin at 25 and no card effects.
+; Worth, then extra jumps (0 or 1), then magnet radius, then the
+; pickup pad in metres outside the visual box. Callers that omit the
+; tail keep a coin at 25, no card effects, and a pad of 0.10.
 (define (rules-of g jump speed slide coyote forgive . rest)
   (let ((worth (rest-nth rest 0 25.0))
         (air (rest-nth rest 1 0.0))
-        (magnet (rest-nth rest 2 0.0)))
+        (magnet (rest-nth rest 2 0.0))
+        (pad (rest-nth rest 3 0.10)))
     (hash "g" g "jump" jump "speed" speed "slide" slide
           "coyote" coyote "forgive" forgive
           "ph" 1.05 "pw" 0.56 "sh" 0.46
           "worth" (if (> worth 0.0) worth 25.0)
           "air" (if (>= air 1.0) 1.0 0.0)
-          "magnet" (if (> magnet 0.0) magnet 0.0))))
+          "magnet" (if (> magnet 0.0) magnet 0.0)
+          "pickup-pad" pad)))
 
 (define (rules-air rules)
   (let ((n (hash-ref rules "air" 0.0)))
@@ -289,6 +292,13 @@
 (define (rules-magnet rules)
   (let ((n (hash-ref rules "magnet" 0.0)))
     (if (and (number? n) (> n 0.0)) n 0.0)))
+
+; Metres added outside the visual box, each side. A missing key keeps
+; the starting pad. Zero is a real value: the pickup box then matches
+; the visual box. Forgive does not apply here.
+(define (rules-pad rules)
+  (let ((n (hash-ref rules "pickup-pad" 0.10)))
+    (if (number? n) (exact->inexact n) 0.10)))
 
 ; One jump from the ground or from the air. left is the extra jump
 ; still banked after this launch: 1 after the ground jump, 0 after the
@@ -725,8 +735,9 @@
         (collide landed pieces rules)))))
 
 ; Spans sit inside the authored box, give or take a few centimetres.
-; A metre of slack makes this skip exact: a piece this far away cannot
-; overlap the body, and it is still copied into the result.
+; A metre of slack makes this skip exact: a piece this far from the
+; wider of the hurt box and the pickup box cannot overlap either one,
+; and it is still copied into the result.
 (define (collide-far? q left right)
   (let ((px (piece-x q)))
     (or (> px (+ right 1.0))
@@ -745,8 +756,13 @@
 ; accumulator at all: it remembers the index of a picked-up coin and
 ; rebuilds the list once, when a coin was picked up.
 
+; Hurt uses the visual box inset by forgive. A coin uses the visual
+; box expanded by pickup-pad on every side. A spring stays on the hurt
+; box. The far test uses the outer edges, so a coin in the pad is not
+; skipped. Overlap is strict: a coin that only touches the edge misses.
 (define (collide p pieces rules)
   (let* ((forgive (hash-ref rules "forgive"))
+         (pad (rules-pad rules))
          (ph (hash-ref rules "ph"))
          (pw (hash-ref rules "pw"))
          (sh (hash-ref rules "sh"))
@@ -754,10 +770,17 @@
          (h (if (> (pxs p 3) 0.0) sh ph))
          (lane (body-lane p))
          (floor (road-height (player-x p) pieces))
-         (left (+ (- (player-x p) (/ pw 2.0)) forgive))
-         (right (- (+ (player-x p) (/ pw 2.0)) forgive))
-         (bottom (+ (player-y p) forgive))
-         (top (- (+ (player-y p) h) forgive)))
+         (half (/ pw 2.0))
+         (hleft (+ (- (player-x p) half) forgive))
+         (hright (- (+ (player-x p) half) forgive))
+         (hbottom (+ (player-y p) forgive))
+         (htop (- (+ (player-y p) h) forgive))
+         (pleft (- (- (player-x p) half) pad))
+         (pright (+ (+ (player-x p) half) pad))
+         (pbottom (- (player-y p) pad))
+         (ptop (+ (+ (player-y p) h) pad))
+         (far-left (if (< pleft hleft) pleft hleft))
+         (far-right (if (> pright hright) pright hright)))
     (let loop ((ps pieces) (n 0) (coins (list)) (player p) (event "ok") (dead #f))
       (if (or (null? ps) dead)
         ; The list is rebuilt once, when a coin was picked up: the
@@ -772,7 +795,7 @@
                                  (rebuild (cdr xs) (+ i 1) cs (cons (car xs) acc))))))))
           (list player out (if dead "dead" event)))
         (let ((q (car ps)))
-          (if (collide-far? q left right)
+          (if (collide-far? q far-left far-right)
             (loop (cdr ps) (+ n 1) coins player event #f)
             (let* ((k (piece-k q))
                    (qlane (piece-lane q))
@@ -803,22 +826,23 @@
                            (meets-side? (player-lx p) qlane
                                         (if (= k 7.0) POT-REACH RIVAL-REACH))
                            (hits-lane? q lane)))
-                   (hit (and side (rects-overlap? left bottom right top x1 y1 x2 y2))))
+                   (hurt-hit (and side (rects-overlap? hleft hbottom hright htop x1 y1 x2 y2)))
+                   (pick-hit (and side (rects-overlap? pleft pbottom pright ptop x1 y1 x2 y2))))
               (cond
-                ((and hit (or (= k 3.0) (= k 4.0) (= k 7.0) (= k 8.0) (= k 9.0) (= k 10.0)))
+                ((and hurt-hit (or (= k 3.0) (= k 4.0) (= k 7.0) (= k 8.0) (= k 9.0) (= k 10.0)))
                  (if (strict? rules)
                    (loop (cdr ps) (+ n 1) coins (pset player 5 0.0) "dead" #t)
                    (if (> (player-grace player) 0.0)
                      (loop (cdr ps) (+ n 1) coins player event #f)
                      (loop (cdr ps) (+ n 1) coins (pay-bump player) "bump" #f))))
-                ((and hit (= k 5.0))
+                ((and pick-hit (= k 5.0))
                  (loop (cdr ps) (+ n 1)
                        (append coins
                                (list (cons n (piece 0.0 x1 (piece-w q) (piece-h q) y1 (piece-lane q)))))
                        (pset player 6 (+ (player-score player) (coin-points q rules)))
                        "coin"
                        #f))
-                ((and hit (= k 6.0) (<= (player-y player) (+ floor 0.05)) (<= (player-vy player) 0.0))
+                ((and hurt-hit (= k 6.0) (<= (player-y player) (+ floor 0.05)) (<= (player-vy player) 0.0))
                  (loop (cdr ps) (+ n 1) coins
                        (pset (pset (pset player 2 (* jump 1.28)) 3 0.0) 14 0.0)
                        "spring"

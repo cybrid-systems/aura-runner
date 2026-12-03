@@ -11,18 +11,30 @@
 ; accumulator at all: it remembers the index of a picked-up coin and
 ; rebuilds the list once, when a coin was picked up.
 
+; The boxes match the live split: hurt inset by forgive, a coin expanded
+; by pickup-pad, a spring on the hurt box, far edges on the wider box.
+; This copy still uses the piece's own y, and a spring still checks
+; 0.05. Those two differences were already here.
 (define (collide p pieces rules)
   (let* ((forgive (hash-ref rules "forgive"))
+         (pad (rules-pad rules))
          (ph (hash-ref rules "ph"))
          (pw (hash-ref rules "pw"))
          (sh (hash-ref rules "sh"))
          (jump (hash-ref rules "jump"))
          (h (if (> (pxs p 3) 0.0) sh ph))
          (lane (body-lane p))
-         (left (+ (- (player-x p) (/ pw 2.0)) forgive))
-         (right (- (+ (player-x p) (/ pw 2.0)) forgive))
-         (bottom (+ (player-y p) forgive))
-         (top (- (+ (player-y p) h) forgive)))
+         (half (/ pw 2.0))
+         (hleft (+ (- (player-x p) half) forgive))
+         (hright (- (+ (player-x p) half) forgive))
+         (hbottom (+ (player-y p) forgive))
+         (htop (- (+ (player-y p) h) forgive))
+         (pleft (- (- (player-x p) half) pad))
+         (pright (+ (+ (player-x p) half) pad))
+         (pbottom (- (player-y p) pad))
+         (ptop (+ (+ (player-y p) h) pad))
+         (far-left (if (< pleft hleft) pleft hleft))
+         (far-right (if (> pright hright) pright hright)))
     (let loop ((ps pieces) (n 0) (coins (list)) (player p) (event "ok") (dead #f))
       (if (or (null? ps) dead)
         ; The list is rebuilt once, when a coin was picked up: the
@@ -37,7 +49,7 @@
                                  (rebuild (cdr xs) (+ i 1) cs (cons (car xs) acc))))))))
           (list player out (if dead "dead" event)))
         (let ((q (car ps)))
-          (if (collide-far? q left right)
+          (if (collide-far? q far-left far-right)
             (loop (cdr ps) (+ n 1) coins player event #f)
             (let* ((k (piece-k q))
                    (qlane (piece-lane q))
@@ -62,22 +74,23 @@
                            (meets-side? (player-lx p) qlane
                                         (if (= k 7.0) POT-REACH RIVAL-REACH))
                            (hits-lane? q lane)))
-                   (hit (and side (rects-overlap? left bottom right top x1 y1 x2 y2))))
+                   (hurt-hit (and side (rects-overlap? hleft hbottom hright htop x1 y1 x2 y2)))
+                   (pick-hit (and side (rects-overlap? pleft pbottom pright ptop x1 y1 x2 y2))))
               (cond
-                ((and hit (or (= k 3.0) (= k 4.0) (= k 7.0) (= k 8.0) (= k 9.0) (= k 10.0)))
+                ((and hurt-hit (or (= k 3.0) (= k 4.0) (= k 7.0) (= k 8.0) (= k 9.0) (= k 10.0)))
                  (if (strict? rules)
                    (loop (cdr ps) (+ n 1) coins (pset player 5 0.0) "dead" #t)
                    (if (> (player-grace player) 0.0)
                      (loop (cdr ps) (+ n 1) coins player event #f)
                      (loop (cdr ps) (+ n 1) coins (pay-bump player) "bump" #f))))
-                ((and hit (= k 5.0))
+                ((and pick-hit (= k 5.0))
                  (loop (cdr ps) (+ n 1)
                        (append coins
                                (list (cons n (piece 0.0 x1 (piece-w q) (piece-h q) y1 (piece-lane q)))))
                        (pset player 6 (+ (player-score player) (coin-points q rules)))
                        "coin"
                        #f))
-                ((and hit (= k 6.0) (<= (player-y player) 0.05) (<= (player-vy player) 0.0))
+                ((and hurt-hit (= k 6.0) (<= (player-y player) 0.05) (<= (player-vy player) 0.0))
                  (loop (cdr ps) (+ n 1) coins
                        (pset (pset (pset player 2 (* jump 1.28)) 3 0.0) 14 0.0)
                        "spring"

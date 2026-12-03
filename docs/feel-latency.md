@@ -41,3 +41,11 @@ A bump freezes the browser's prediction for four physics steps, 66.7 ms. A secon
 A jump still leaves the ground on the same physics step as before. The takeoff puff and the one-frame squash are drawn on that step. They do not insert a windup.
 
 Squash follows vertical speed, and the width is the inverse square root so the volume stays put. The twin's spring landing is 13.40 m/s, and that is the reference. A flat jump lands at 11.20 m/s. The scale stays inside ±15%. At the top of a jump it is within 0.02 of 1. Low tier and reduced motion keep a colour flash and the pickup mark, and they do not shake or punch the field of view. A colour flash fires at most three times in any one second. The 15% cap has not been playtested. The optional 0.03 s pause on a gem or a star stays off.
+
+## Pickup box
+
+Hurt and pickup are different boxes. Hurt stays the visual box inset by `rule-forgive` (0.12). A coin uses the visual box expanded by `rule-pickup-pad` on every side. A spring stays on the hurt box. Overlap is strict, so a face that only touches the edge misses. `0.10` is a starting value. It has not been playtested.
+
+`tests/phys_test.aura` stands the runner at x = 1 and calls `collide` with no step. The rules omit the pad, so the stored default has to be 0.10. The printed lines were `pad-rule 1`, `slide-top 340.0`, `slide-hurt 220.0`, `slide-gate 1`, `pad-hit coin`, `pad-miss ok`, `pad-up coin`, `pad-above ok`, `hurt-in bump`, `hurt-out ok`, `spring-in spring`, `spring-out ok`. The collected coin overlaps the pad by 1 mm. The missed coin starts 0.01 m outside it. The same lines are what `node scripts/check-sim.mjs` checks.
+
+Slide hurt top is 0.340 m above the feet. The prompt's lowest gate bottom is 0.58 m, so that top clears it by 0.240 m and forgive stayed 0.12. The slide hurt height is 0.220 m. The phrase parser still accepts a gate bottom of 0.3 m. That range is older than this box and was left as it is.

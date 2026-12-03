@@ -112,10 +112,15 @@ function easeLane(p, dt) {
   }
 }
 
-export function rulesOf(g, jump, speed, slide, coyote, forgive) {
+// The last argument is metres added outside the visual box, each side.
+// Callers that omit it keep the starting pad of 0.10. Zero matches the
+// visual box. Forgive does not apply to a pickup.
+export function rulesOf(g, jump, speed, slide, coyote, forgive, pad) {
+  const n = Number(pad);
   return {
     g, jump, speed, slide, coyote, forgive,
     ph: 1.05, pw: 0.56, sh: 0.46, worth: 25, air: 0, magnet: 0,
+    "pickup-pad": Number.isFinite(n) ? n : 0.10,
   };
 }
 
@@ -461,13 +466,27 @@ function meetsSide(lx, lane, reach) {
   return (d < 0 ? -d : d) < reach;
 }
 
-function collide(p, pieces, rules) {
+function rulesPad(rules) {
+  const n = rules["pickup-pad"];
+  return Number.isFinite(n) ? n : 0.10;
+}
+
+// Hurt uses the visual box inset by forgive. A coin uses the visual box
+// expanded by pickup-pad on every side. A spring stays on the hurt box.
+// Overlap is strict: a coin that only touches the edge misses.
+export function collide(p, pieces, rules) {
   const forgive = rules.forgive;
+  const pad = rulesPad(rules);
   const h = p[3] > 0 ? rules.sh : rules.ph;
-  const left = p[0] - rules.pw / 2 + forgive;
-  const right = p[0] + rules.pw / 2 - forgive;
-  const bottom = p[1] + forgive;
-  const top = p[1] + h - forgive;
+  const half = rules.pw / 2;
+  const hLeft = p[0] - half + forgive;
+  const hRight = p[0] + half - forgive;
+  const hBottom = p[1] + forgive;
+  const hTop = p[1] + h - forgive;
+  const pLeft = p[0] - half - pad;
+  const pRight = p[0] + half + pad;
+  const pBottom = p[1] - pad;
+  const pTop = p[1] + h + pad;
   const lane = bodyLane(p);
   const floor = roadHeight(p[0], pieces);
   let event = "ok";
@@ -484,8 +503,9 @@ function collide(p, pieces, rules) {
     const side = k === 7 || k === 8 || k === 10
       ? meetsSide(p[10], pieceLane(q), k === 7 ? POT_REACH : RIVAL_REACH)
       : hitsLane(q, lane);
-    const hit = side && overlap(left, bottom, right, top, x1, y1, x2, y2);
-    if (hit && (k === 3 || k === 4 || k === 7 || k === 8 || k === 9 || k === 10)) {
+    const hurt = side && overlap(hLeft, hBottom, hRight, hTop, x1, y1, x2, y2);
+    const pick = side && overlap(pLeft, pBottom, pRight, pTop, x1, y1, x2, y2);
+    if (hurt && (k === 3 || k === 4 || k === 7 || k === 8 || k === 9 || k === 10)) {
       if (rules.strict) {
         p[5] = 0;
         return "dead";
@@ -495,13 +515,13 @@ function collide(p, pieces, rules) {
       event = "bump";
       continue;
     }
-    if (hit && k === 5) {
+    if (pick && k === 5) {
       const worth = pieceWorth(q, rules);
       q.paid = worth;
       q[0] = 0;
       p[6] += worth;
       event = "coin";
-    } else if (hit && k === 6 && p[1] <= floor + 0.05 && p[2] <= 0) {
+    } else if (hurt && k === 6 && p[1] <= floor + 0.05 && p[2] <= 0) {
       p[2] = rules.jump * 1.28;
       p[3] = 0;
       p[14] = 0;
