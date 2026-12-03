@@ -19,7 +19,7 @@ import { roadGrade, roadHeight } from "./road.mjs";
 import { drawThing, growOf, animOf, showBox } from "./thing.mjs";
 import { DEPTH_FS, highFragment, highSky, litFragment, litSky } from "./lit.mjs";
 import { POST_SOURCES, createPost, probeFloat, shaderCompiler } from "./post.mjs";
-import { blurAmount, fovKick, glossFor, groundId, heroShape, laneEase, sceneGrade, shakeOffset, sunScreen, whooshNudge } from "./feel.mjs";
+import { applyViewShake, approachExp, blurAmount, decayLinear, decayTrauma, fovKick, glossFor, groundId, heroShape, laneEase, noteTrauma, PRESENT, sceneGrade, SHAKE, shakeAngles, sunScreen, whooshNudge } from "./feel.mjs";
 import { skimmed } from "./score.mjs";
 import {
   DEFAULT_POLICY, bindContextLoss, contextPlan, createQuality, noteFbo,
@@ -2078,7 +2078,7 @@ export function createRenderer(canvas, hooks) {
   let camFloorSeen = false;
   let camFov = CAM_FOV;
   let camLatVel = 0;
-  let shakeAmp = 0;
+  let trauma = 0;
   let hitStop = 0;
   let whooshT = 1;
   let whooshSide = 0;
@@ -2723,11 +2723,17 @@ export function createRenderer(canvas, hooks) {
     prevY = rel;
     const lxDelta = px - prevLx;
     prevLx = px;
-    lean += ((reduced ? 0 : -lxDelta * 6) - lean) * (reduced ? 1 : 0.2);
-    land = Math.max(0, land - (reduced ? 1 : 0.08));
-    pulse = Math.max(0, pulse - (reduced ? 1 : 0.015));
+    if (reduced) {
+      lean = 0;
+      land = 0;
+      pulse = 0;
+    } else {
+      lean = approachExp(lean, -lxDelta * 6, PRESENT.leanK, frameDt);
+      land = decayLinear(land, PRESENT.landPerS, frameDt);
+      pulse = decayLinear(pulse, PRESENT.pulsePerS, frameDt);
+    }
     if (st.reject) reject = 1;
-    reject = Math.max(0, reject - 0.01);
+    reject = decayLinear(reject, PRESENT.rejectPerS, frameDt);
     activeProfile = tierProfile(quality.tier, quality.policy, quality.caps);
     usePost = false;
     wantShadow = false;
@@ -2740,15 +2746,13 @@ export function createRenderer(canvas, hooks) {
       }
     }
     const gpuFeel = usePost && !reduced;
-    const followL = reduced ? 1 : 0.12;
-    const followS = reduced ? 1 : 0.18;
     if (gpuFeel) {
       const eased = laneEase(camLat, camLatVel, px, frameDt, activeProfile.tier);
       camLat = eased.lat;
       camLatVel = eased.vel;
       const struck = (st.stumble || 0) > 0.92;
       if (st.near || (struck && !heldHit)) {
-        shakeAmp = Math.max(shakeAmp, activeProfile.shake || 0);
+        trauma = noteTrauma(trauma, { near: !!st.near, hit: struck && !heldHit });
         hitStop = 0.07;
         if (activeProfile.tier === "high" && (st.near || st.nearCue)) {
           const cue = st.nearCue;
@@ -2782,9 +2786,9 @@ export function createRenderer(canvas, hooks) {
       if (st.evo === "keep") keepT = 1;
       if (st.evo === "rollback") backT = 1;
     } else {
-      camLat += (px - camLat) * followL;
+      camLat = approachExp(camLat, px, reduced ? 0 : PRESENT.followLK, frameDt);
       camLatVel = 0;
-      shakeAmp = 0;
+      trauma = 0;
       hitStop = 0;
       whooshT = 1;
       rimFlash = null;
@@ -2792,33 +2796,33 @@ export function createRenderer(canvas, hooks) {
       keepT = 0;
       backT = 0;
     }
-    shakeAmp = Math.max(0, shakeAmp - frameDt * 1.8);
+    trauma = reduced ? 0 : decayTrauma(trauma, frameDt, SHAKE.decay);
     hitStop = Math.max(0, hitStop - frameDt);
     if (whooshT < 1) whooshT = Math.min(1, whooshT + frameDt / 0.26);
     if (rimFlash && rimFlash.life > 0) rimFlash.life -= frameDt;
     keepT = Math.max(0, keepT - frameDt / 0.7);
     backT = Math.max(0, backT - frameDt / 0.55);
-    camS += (drawS - camS) * followS;
+    camS = approachExp(camS, drawS, reduced ? 0 : PRESENT.followSK, frameDt);
     const floorCam = roadHeight(camS, roadPieces);
     const lookAhead = CAM_AHEAD + Math.min(0.7, Math.max(0, speed - 5) * 0.05);
     const floorLook = roadHeight(drawS + lookAhead, roadPieces);
     // A head follows the path. The same ease on both heights keeps the
     // pitch equal to the slope between them.
-    const followH = reduced ? 1 : 0.16;
+    const followHK = reduced ? 0 : PRESENT.followHK;
     if (!camFloorSeen) {
       camFloor = floorCam;
       camLook = floorLook;
       camFloorSeen = true;
     } else {
-      camFloor += (floorCam - camFloor) * followH;
-      camLook += (floorLook - camLook) * followH;
+      camFloor = approachExp(camFloor, floorCam, followHK, frameDt);
+      camLook = approachExp(camLook, floorLook, followHK, frameDt);
     }
     const floaty = Math.max(0, (32 - grav) * 0.03);
     const wantY = CAM_EYE_Y + floaty * 0.45 + (rel > 0.4 ? 0.1 : 0) - land * 0.1;
-    camY += (wantY - camY) * (reduced ? 1 : 0.08);
+    camY = approachExp(camY, wantY, reduced ? 0 : PRESENT.camYK, frameDt);
     const wantFov = (rel > 0.35 ? CAM_FOV + 0.06 : CAM_FOV) + Math.min(0.04, Math.max(0, speed - 5) * 0.005) + pulse * 0.02
       + (gpuFeel ? fovKick(speed, activeProfile.fovKick) : 0);
-    camFov += (wantFov - camFov) * (reduced ? 1 : 0.08);
+    camFov = approachExp(camFov, wantFov, reduced ? 0 : PRESENT.camFovK, frameDt);
     const bob = reduced || !alive ? 0 : Math.sin(st.time * (8 + speed * 0.25)) * 0.02;
     const basis = sample(camS, 0);
     const followed = sample(camS, camLat);
@@ -2831,12 +2835,6 @@ export function createRenderer(canvas, hooks) {
       camY + bob + camFloor,
       basis.z + oz * 0.62 - Math.cos(psi) * CAM_BACK - leanWorld * Math.sin(psi),
     ];
-    if (shakeAmp > 0) {
-      const off = shakeOffset(shakeAmp, st.time || 0);
-      eye[0] += off[0];
-      eye[1] += off[1];
-      eye[2] += off[2];
-    }
     if (activeProfile.tier === "high" && whooshT < 1) {
       const nudge = whooshNudge(activeProfile.whoosh || 0, whooshT);
       const right = roadAxes(psi);
@@ -2855,8 +2853,15 @@ export function createRenderer(canvas, hooks) {
       CAM_LOOK_Y + Math.max(0, rel) * 0.12 + floaty * 0.25 + camLook,
       basis.z + oz * 0.22 + Math.cos(psi) * lookAhead,
     ];
+    let gaze = at;
+    let gazeUp = [0, 1, 0];
+    if (trauma > 0) {
+      const shaken = applyViewShake(eye, at, gazeUp, shakeAngles(trauma, st.time || 0, SHAKE.maxDeg));
+      gaze = shaken.at;
+      gazeUp = shaken.up;
+    }
     perspective(proj, drawFov, w / h, 0.08, 96);
-    lookAt(view, eye, at, [0, 1, 0]);
+    lookAt(view, eye, gaze, gazeUp);
     const invProj = new Float32Array(16);
     if (!invertMat(invProj, proj)) invProj.set(proj);
     const heroClip = mulMatPoint(proj, mulMatPoint(view, [rx, py + 0.7, rz, 1]));
@@ -4286,11 +4291,12 @@ export function createRenderer(canvas, hooks) {
       const o = i * 8;
       const life = sparks[o + 6];
       if (life <= 0) continue;
-      sparks[o] += sparks[o + 3] * 0.045;
-      sparks[o + 1] += sparks[o + 5] + 0.012;
-      sparks[o + 2] += sparks[o + 4] * 0.045;
-      sparks[o + 5] *= 0.96;
-      sparks[o + 6] = life - 0.014;
+      const sparkFrames = frameDt * 60;
+      sparks[o] += sparks[o + 3] * 0.045 * sparkFrames;
+      sparks[o + 1] += (sparks[o + 5] + 0.012) * sparkFrames;
+      sparks[o + 2] += sparks[o + 4] * 0.045 * sparkFrames;
+      sparks[o + 5] *= Math.exp(Math.log(0.96) * sparkFrames);
+      sparks[o + 6] = life - 0.014 * sparkFrames;
       const code = sparks[o + 7];
       const tintId = Math.floor(code / 100);
       const s = 0.08 + life * (tintId >= 3 ? 0.12 : 0.08);
@@ -4311,11 +4317,12 @@ export function createRenderer(canvas, hooks) {
       const o = i * 8;
       const life = dust[o + 6];
       if (life <= 0) continue;
-      dust[o] += dust[o + 3] * 0.055;
-      dust[o + 1] += dust[o + 4] * 0.05;
-      dust[o + 2] += dust[o + 5] * 0.055;
-      dust[o + 4] -= 0.014;
-      dust[o + 6] = life - (reduced ? 0.2 : 0.02);
+      const dustFrames = frameDt * 60;
+      dust[o] += dust[o + 3] * 0.055 * dustFrames;
+      dust[o + 1] += dust[o + 4] * 0.05 * dustFrames;
+      dust[o + 2] += dust[o + 5] * 0.055 * dustFrames;
+      dust[o + 4] -= 0.014 * dustFrames;
+      dust[o + 6] = life - (reduced ? 0.2 : 0.02) * dustFrames;
       if (dust[o + 6] <= 0 || n >= MAX - 8) continue;
       const puff = 0.1 + (0.4 - life) * 0.28;
       push(dust[o], Math.max(0.08, dust[o + 1]), dust[o + 2], puff, puff * 0.55, puff, 1, [0.92, 0.78, 0.52], 0.8, 0.14);

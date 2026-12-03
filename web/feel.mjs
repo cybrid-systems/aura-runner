@@ -88,6 +88,184 @@ export function shakeOffset(amp, time) {
   ];
 }
 
+// A per-frame blend `x += (target-x)*r` at 60 Hz is `1-exp(-k*dt)`
+// with k = -60*ln(1-r). The rounded figures are the ones the feel notes
+// named (13.4, 7.7, 11.9, 5.0). followH was the same kind of bug at 0.16.
+export const PRESENT = {
+  leanK: 13.4,
+  landPerS: 4.8,
+  pulsePerS: 0.9,
+  rejectPerS: 0.6,
+  followLK: 7.7,
+  followSK: 11.9,
+  followHK: 10.5,
+  camYK: 5.0,
+  camFovK: 5.0,
+};
+
+export function approachExp(current, target, k, dt) {
+  if (!(dt > 0) || !(k > 0)) return target;
+  const a = 1 - Math.exp(-k * dt);
+  return current + (target - current) * a;
+}
+
+export function decayLinear(value, perSecond, dt) {
+  if (!(value > 0)) return 0;
+  if (!(dt > 0) || !(perSecond > 0)) return value;
+  return Math.max(0, value - perSecond * dt);
+}
+
+// Channels the camera eases. wish.land / pulse / reject set the channel
+// to 1 before the decay, matching the renderer's landing frame.
+export function stepPresent(s, dt, wish) {
+  const w = wish || {};
+  const cur = s || {};
+  const leanTarget = Number.isFinite(w.leanTarget) ? w.leanTarget : 0;
+  const camY = Number.isFinite(cur.camY) ? cur.camY : 0;
+  const camFov = Number.isFinite(cur.camFov) ? cur.camFov : 0;
+  let land = Number(cur.land) || 0;
+  let pulse = Number(cur.pulse) || 0;
+  let reject = Number(cur.reject) || 0;
+  if (w.land) land = 1;
+  if (w.pulse) pulse = 1;
+  if (w.reject) reject = 1;
+  return {
+    lean: approachExp(Number(cur.lean) || 0, leanTarget, PRESENT.leanK, dt),
+    land: decayLinear(land, PRESENT.landPerS, dt),
+    pulse: decayLinear(pulse, PRESENT.pulsePerS, dt),
+    reject: decayLinear(reject, PRESENT.rejectPerS, dt),
+    camY: approachExp(camY, Number.isFinite(w.camY) ? w.camY : camY, PRESENT.camYK, dt),
+    camFov: approachExp(camFov, Number.isFinite(w.camFov) ? w.camFov : camFov, PRESENT.camFovK, dt),
+  };
+}
+
+// Trauma in [0, 1], linear decay, shake = trauma². Rotation only.
+// Rates are starting values for a later playtest. 0.5 at 1/s stays
+// visibly loud (trauma² > 0.05) for about 0.28 s.
+export const SHAKE = {
+  decay: 1,
+  maxDeg: 2,
+  near: 0.2,
+  hit: 0.5,
+  loud: 0.05,
+};
+
+export function noteTrauma(trauma, ev) {
+  const src = ev || {};
+  if (src.reduced) return 0;
+  const add = src.hit ? SHAKE.hit : src.near ? SHAKE.near : 0;
+  const base = Math.max(0, Math.min(1, Number(trauma) || 0));
+  if (!(add > 0)) return base;
+  return Math.min(1, base + add);
+}
+
+export function decayTrauma(trauma, dt, rate) {
+  const base = Math.max(0, Number(trauma) || 0);
+  const step = dt > 0 ? dt : 0;
+  const speed = rate > 0 ? rate : SHAKE.decay;
+  return Math.max(0, base - speed * step);
+}
+
+export function shakeScale(trauma) {
+  const t = Math.max(0, Math.min(1, Number(trauma) || 0));
+  return t * t;
+}
+
+function hash01(i) {
+  let n = Math.imul(i | 0, 0x45d9f3b);
+  n = Math.imul(n ^ (n >>> 16), 0x45d9f3b);
+  n = (n ^ (n >>> 16)) >>> 0;
+  return n / 4294967296;
+}
+
+export function valueNoise(t) {
+  const x = Number.isFinite(t) ? t : 0;
+  const i = Math.floor(x);
+  const f = x - i;
+  const u = f * f * (3 - 2 * f);
+  const a = hash01(i);
+  const b = hash01(i + 1);
+  return a + (b - a) * u;
+}
+
+export function shakeAngles(trauma, time, maxDeg) {
+  const s = shakeScale(trauma);
+  if (!(s > 0)) return [0, 0, 0];
+  const deg = maxDeg > 0 ? maxDeg : SHAKE.maxDeg;
+  const max = (deg * Math.PI) / 180;
+  const amp = max * s;
+  const t = Number(time) || 0;
+  let yaw = (valueNoise(t * 9.1) * 2 - 1) * amp;
+  let pitch = (valueNoise(t * 8.3 + 17) * 2 - 1) * amp;
+  const roll = (valueNoise(t * 7.7 + 41) * 2 - 1) * amp;
+  const planar = Math.hypot(yaw, pitch);
+  if (planar > amp) {
+    const k = amp / planar;
+    yaw *= k;
+    pitch *= k;
+  }
+  return [yaw, pitch, roll];
+}
+
+// Seconds trauma² stays above `floor`, decaying once per step the way
+// the renderer does (the hit frame already loses one dt).
+export function shakeLoudSeconds(trauma, dt, floor) {
+  const step = dt > 0 ? dt : 1 / 60;
+  const loud = floor > 0 ? floor : SHAKE.loud;
+  let t = Math.max(0, Number(trauma) || 0);
+  let time = 0;
+  while (shakeScale(t) > loud && time < 5) {
+    t = decayTrauma(t, step);
+    time += step;
+  }
+  return time;
+}
+
+// Rotate the look ray about the eye. The eye does not move.
+// yaw > 0 turns toward screen-right, pitch > 0 turns toward screen-up,
+// roll > 0 rolls the up vector toward screen-right.
+// Screen-right matches lookAt: right = up × (eye - at).
+export function applyViewShake(eye, at, up, angles) {
+  const e = eye || [0, 0, 0];
+  const a = at || [0, 0, -1];
+  const u = up || [0, 1, 0];
+  const ang = angles || [0, 0, 0];
+  const yaw = Number(ang[0]) || 0;
+  const pitch = Number(ang[1]) || 0;
+  const roll = Number(ang[2]) || 0;
+  const fx = a[0] - e[0];
+  const fy = a[1] - e[1];
+  const fz = a[2] - e[2];
+  const fl = Math.hypot(fx, fy, fz) || 1;
+  const f0 = fx / fl;
+  const f1 = fy / fl;
+  const f2 = fz / fl;
+  const z0 = -f0;
+  const z1 = -f1;
+  const z2 = -f2;
+  let r0 = u[1] * z2 - u[2] * z1;
+  let r1 = u[2] * z0 - u[0] * z2;
+  let r2 = u[0] * z1 - u[1] * z0;
+  const rl = Math.hypot(r0, r1, r2) || 1;
+  r0 /= rl;
+  r1 /= rl;
+  r2 /= rl;
+  const u0 = z1 * r2 - z2 * r1;
+  const u1 = z2 * r0 - z0 * r2;
+  const u2 = z0 * r1 - z1 * r0;
+  const n0 = f0 + r0 * yaw + u0 * pitch;
+  const n1 = f1 + r1 * yaw + u1 * pitch;
+  const n2 = f2 + r2 * yaw + u2 * pitch;
+  const nl = Math.hypot(n0, n1, n2) || 1;
+  const c = Math.cos(roll);
+  const s = Math.sin(roll);
+  return {
+    eye: [e[0], e[1], e[2]],
+    at: [e[0] + (n0 / nl) * fl, e[1] + (n1 / nl) * fl, e[2] + (n2 / nl) * fl],
+    up: [u0 * c + r0 * s, u1 * c + r1 * s, u2 * c + r2 * s],
+  };
+}
+
 // One radial sample must not jump further than this many framebuffer
 // pixels. Wider jumps reprint a lamp post as a stack of copies. The
 // finish pass reads a pre-blurred image whose footprint is wider, so
