@@ -1,0 +1,18 @@
+;
+; Pickup pad measured for pw 0.56 and pad 0.10.
+; The coin crosses that edge by 1 mm. The miss starts 1 cm outside it.
+name pickup-edge
+run hit
+speed 0
+air 0
+piece 1 0 40 0.45 0
+piece 5 1.379 0.42 0.42 0.4
+start 1 0 0 0.12
+expect 0 1.000000 0.000000 0.000000 coin
+run miss
+speed 0
+air 0
+piece 1 0 40 0.45 0
+piece 5 1.39 0.42 0.42 0.4
+start 1 0 0 0.12
+expect 0 1.000000 0.000000 0.000000 ok

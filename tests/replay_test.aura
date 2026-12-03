@@ -1,0 +1,389 @@
+; Replay tests/replays on lib/phys.aura and check the feel windows.
+; The JS twin is scripts/check-replay.mjs. A miss names the first frame
+; and the component. Window checks read the feel table. Pinned expects do not.
+(require "lib/feel")
+(require "lib/phys")
+(require "std/string" all:)
+(require "std/math" all:)
+
+(define REPLAY-FILES
+  (list
+    "tests/replays/hurt-edge.replay"
+    "tests/replays/buffer-edge.replay"
+    "tests/replays/takeoff-height.replay"
+    "tests/replays/coyote-edge.replay"
+    "tests/replays/pit-edge.replay"
+    "tests/replays/two-jumps.replay"
+    "tests/replays/grace-window.replay"
+    "tests/replays/pickup-edge.replay"
+    "tests/replays/slide-gate.replay"
+    "tests/replays/catchup-4.replay"))
+
+(define REQUIRED
+  (list "buffer-edge" "coyote-edge" "pit-edge" "two-jumps"
+        "grace-window" "pickup-edge" "slide-gate" "catchup-4"))
+
+(define (fail msg)
+  (display msg)
+  (newline)
+  (error msg))
+
+(define (fail-at file run frame comp got want)
+  (fail (string-append
+          "replay fail " file " " run
+          (if (< frame 0) "" (string-append " frame " (number->string frame)))
+          " " comp " got " got " want " want)))
+
+(define (far? a b tol)
+  (let ((d (- a b)))
+    (> (if (< d 0.0) (- 0.0 d) d) tol)))
+
+(define (window-frames secs)
+  (floor (+ (* secs 60.0) 0.5)))
+
+(define (cell s)
+  (let ((n (string->number s)))
+    (if (number? n) (exact->inexact n) #f)))
+
+(define (skip? line)
+  (or (= (string-length line) 0)
+      (= (string-ref line 0) 59)))
+
+(define (fresh-run id)
+  (hash "id" id
+        "speed" 8.0
+        "air" 0.0
+        "pieces" (list)
+        "start-x" 1.0
+        "start-y" 0.0
+        "start-vy" 0.0
+        "start-coy" (feel-num "coyote")
+        "at" (list)
+        "pose" (list)
+        "expects" (list)
+        "acc" #f
+        "cap" 4.0
+        "expect-steps" #f
+        "expect-rest" #f))
+
+(define (push run key row)
+  (hash-set! run key (append (hash-ref run key) (list row))))
+
+(define (ingest box line)
+  (let* ((tok (string-split line " "))
+         (op (car tok))
+         (cur (hash-ref box "cur" #f)))
+    (cond
+      ((string=? op "name") (hash-set! box "name" (list-ref tok 1)))
+      ((string=? op "run")
+       (let ((fresh (fresh-run (list-ref tok 1))))
+         (hash-set! box "runs" (append (hash-ref box "runs") (list fresh)))
+         (hash-set! box "cur" fresh)))
+      ((not cur) (fail (string-append "replay bad line " line)))
+      ((string=? op "speed") (hash-set! cur "speed" (cell (list-ref tok 1))))
+      ((string=? op "air") (hash-set! cur "air" (cell (list-ref tok 1))))
+      ((string=? op "piece")
+       (push cur "pieces"
+             (piece (cell (list-ref tok 1)) (cell (list-ref tok 2))
+                    (cell (list-ref tok 3)) (cell (list-ref tok 4))
+                    (cell (list-ref tok 5)))))
+      ((string=? op "start")
+       (begin
+         (hash-set! cur "start-x" (cell (list-ref tok 1)))
+         (hash-set! cur "start-y" (cell (list-ref tok 2)))
+         (hash-set! cur "start-vy" (cell (list-ref tok 3)))
+         (hash-set! cur "start-coy" (cell (list-ref tok 4)))))
+      ((string=? op "at")
+       (push cur "at" (list (cell (list-ref tok 1)) (list-ref tok 2))))
+      ((string=? op "pose")
+       (push cur "pose" (list (cell (list-ref tok 1))
+                              (cell (list-ref tok 2))
+                              (cell (list-ref tok 3)))))
+      ((string=? op "acc") (hash-set! cur "acc" (cell (list-ref tok 1))))
+      ((string=? op "cap") (hash-set! cur "cap" (cell (list-ref tok 1))))
+      ((string=? op "expect-steps") (hash-set! cur "expect-steps" (cell (list-ref tok 1))))
+      ((string=? op "expect-rest") (hash-set! cur "expect-rest" (cell (list-ref tok 1))))
+      ((string=? op "expect")
+       (push cur "expects"
+             (list (cell (list-ref tok 1)) (cell (list-ref tok 2))
+                   (cell (list-ref tok 3)) (cell (list-ref tok 4))
+                   (list-ref tok 5))))
+      (else (fail (string-append "replay bad line " line))))))
+
+(define (parse-lines box lines)
+  (let loop ((xs lines))
+    (if (null? xs)
+      box
+      (begin
+        (if (skip? (car xs)) #t (ingest box (car xs)))
+        (loop (cdr xs))))))
+
+(define (parse-replay path)
+  (let ((box (hash "name" "" "runs" (list) "cur" #f)))
+    (parse-lines box (string-split (read-file path) "\n"))))
+
+(define (find-row rows frame)
+  (let ((want (exact->inexact frame)))
+    (let loop ((xs rows))
+      (if (null? xs)
+        #f
+        (if (= (car (car xs)) want)
+          (car xs)
+          (loop (cdr xs)))))))
+
+(define (apply-pose p frame rows)
+  (let ((row (find-row rows frame)))
+    (if row
+      (pset (pset p 1 (list-ref row 1)) 2 (list-ref row 2))
+      p)))
+
+(define (apply-at p frame rows)
+  (let ((row (find-row rows frame)))
+    (if row
+      (let ((kind (list-ref row 1)))
+        (cond
+          ((string=? kind "jump") (press-jump p))
+          ((string=? kind "slide") (press-slide p))
+          (else p)))
+      p)))
+
+(define (run-rules speed air)
+  (rules-of (feel-num "g") (feel-num "jump") speed (feel-num "slide")
+            (feel-num "coyote") (feel-num "forgive")
+            25.0 air 0.0))
+
+; Presented-frame cap. Twin of the loop in web/main.mjs.
+(define (page-steps acc cap)
+  (let loop ((left acc) (guard 0))
+    (if (and (>= left PHYS-DT) (< guard cap))
+      (loop (- left PHYS-DT) (+ guard 1))
+      (list guard left))))
+
+(define (check-frame file id i q ev want)
+  (if (not (= (list-ref want 0) (exact->inexact i)))
+    (fail-at file id i "frame" (number->string (list-ref want 0)) (number->string i))
+    (if (far? (player-x q) (list-ref want 1) 0.001)
+      (fail-at file id i "x" (number->string (player-x q)) (number->string (list-ref want 1)))
+      (if (far? (player-y q) (list-ref want 2) 0.001)
+        (fail-at file id i "y" (number->string (player-y q)) (number->string (list-ref want 2)))
+        (if (far? (player-vy q) (list-ref want 3) 0.001)
+          (fail-at file id i "vy" (number->string (player-vy q)) (number->string (list-ref want 3)))
+          (if (not (string=? ev (list-ref want 4)))
+            (fail-at file id i "event" ev (list-ref want 4))
+            #t))))))
+
+(define (play file run n)
+  (let ((rules (run-rules (hash-ref run "speed") (hash-ref run "air")))
+        (p0 (pset (pset (pset (make-player (hash-ref run "start-x"))
+                              1 (hash-ref run "start-y"))
+                        2 (hash-ref run "start-vy"))
+                  4 (hash-ref run "start-coy"))))
+    (let loop ((i 0) (p p0) (ps (hash-ref run "pieces")))
+      (if (>= i n)
+        #t
+        (let* ((posed (apply-pose p i (hash-ref run "pose")))
+               (armed (apply-at posed i (hash-ref run "at")))
+               (r (step armed ps rules PHYS-DT))
+               (q (car r))
+               (ev (car (cdr (cdr r)))))
+          (check-frame file (hash-ref run "id") i q ev (list-ref (hash-ref run "expects") i))
+          (loop (+ i 1) q (car (cdr r))))))))
+
+(define (check-cap file run n)
+  (let* ((id (hash-ref run "id"))
+         (got (page-steps (hash-ref run "acc") (hash-ref run "cap")))
+         (steps (car got))
+         (rest (car (cdr got))))
+    (if (not (= (exact->inexact steps) (hash-ref run "expect-steps")))
+      (fail-at file id -1 "steps" (number->string steps) (number->string (hash-ref run "expect-steps")))
+      (if (far? rest (hash-ref run "expect-rest") 0.000001)
+        (fail-at file id -1 "rest" (number->string rest) (number->string (hash-ref run "expect-rest")))
+        (if (not (= steps n))
+          (fail-at file id -1 "frames" (number->string steps) (number->string n))
+          (play file run n))))))
+
+(define (check-run file run)
+  (let ((n (length (hash-ref run "expects")))
+        (acc (hash-ref run "acc")))
+    (if (= n 0)
+      (fail-at file (hash-ref run "id") -1 "expects" "0" ">0")
+      (if (number? acc)
+        (check-cap file run n)
+        (play file run n)))))
+
+(define (check-runs file runs)
+  (let loop ((xs runs))
+    (if (null? xs)
+      #t
+      (begin
+        (check-run file (car xs))
+        (loop (cdr xs))))))
+
+(define (seen? names name)
+  (let loop ((xs names))
+    (if (null? xs)
+      #f
+      (if (string=? (car xs) name) #t (loop (cdr xs))))))
+
+(define (check-required names)
+  (let loop ((xs REQUIRED))
+    (if (null? xs)
+      #t
+      (if (seen? names (car xs))
+        (loop (cdr xs))
+        (fail-at (car xs) "-" -1 "file" "missing" (car xs))))))
+
+(define (check-files)
+  (if (< (length REPLAY-FILES) 8)
+    (fail-at "replays" "-" -1 "count" (number->string (length REPLAY-FILES)) ">=8")
+    (let loop ((files REPLAY-FILES) (names (list)))
+      (if (null? files)
+        (check-required names)
+        (let ((box (parse-replay (car files))))
+          (if (= (string-length (hash-ref box "name")) 0)
+            (fail-at (car files) "-" -1 "name" "" "set")
+            (begin
+              (check-runs (hash-ref box "name") (hash-ref box "runs"))
+              (loop (cdr files) (cons (hash-ref box "name") names)))))))))
+
+(define (height-check)
+  (let ((rules (run-rules (feel-num "speed") 0.0))
+        (ps (list (piece 1.0 0.0 80.0 0.45 0.0)))
+        (want (list 0.062 0.187 0.373)))
+    (let loop ((i 0) (p (press-jump (make-player 1.0))) (ps ps))
+      (if (>= i 3)
+        #t
+        (let* ((r (step p ps rules PHYS-DT))
+               (q (car r))
+               (y (player-y q))
+               (w (list-ref want i)))
+          (if (far? y w 0.001)
+            (fail-at "height" "rise" (+ i 1) "y" (number->string y) (number->string w))
+            (loop (+ i 1) q (car (cdr r)))))))))
+
+(define (open-rules)
+  (run-rules 8.0 0.0))
+
+(define (buffer-body k slide?)
+  (let ((rules (open-rules))
+        (ps (list (piece 1.0 0.0 80.0 0.45 0.0)))
+        (armed (pset (pset (pset (make-player 1.0) 4 0.0) 1 8.0) 2 0.0)))
+    (let ((held (if slide? (press-slide armed) (press-jump armed))))
+      (let loop ((i 0) (p held) (ps ps))
+        (if (>= i (- k 1))
+          (car (step (pset (pset p 1 0.0) 2 0.0) ps rules PHYS-DT))
+          (let ((r (step p ps rules PHYS-DT)))
+            (loop (+ i 1) (car r) (car (cdr r)))))))))
+
+(define (buffer-check)
+  (let* ((jn (window-frames (feel-num "jump-buffer")))
+         (sn (window-frames (feel-num "slide-buffer")))
+         (hit (buffer-body jn #f))
+         (late (buffer-body (+ jn 1) #f))
+         (shit (buffer-body sn #t))
+         (slate (buffer-body (+ sn 1) #t)))
+    (if (not (> (player-y hit) 0.02))
+      (fail-at "window" "jump-buffer" jn "y" (number->string (player-y hit)) ">0.02")
+      (if (or (> (player-y late) 0.001) (> (pxs late 14) 0.0))
+        (fail-at "window" "jump-buffer" (+ jn 1) "y" (number->string (player-y late)) "0")
+        (if (not (> (pxs shit 3) 0.0))
+          (fail-at "window" "slide-buffer" sn "slide" (number->string (pxs shit 3)) ">0")
+          (if (> (pxs slate 3) 0.0)
+            (fail-at "window" "slide-buffer" (+ sn 1) "slide" (number->string (pxs slate 3)) "0")
+            #t))))))
+
+(define (coyote-at? at)
+  (let ((rules (open-rules))
+        (ps (list (piece 1.0 0.0 10.0 0.45 0.0)
+                  (piece 2.0 10.0 40.0 1.2 -1.2)
+                  (piece 1.0 50.0 30.0 0.45 0.0))))
+    (let loop ((i 0) (p (make-player 9.8)) (seen -1) (ps ps))
+      (if (>= i 40)
+        #f
+        (let* ((x0 (player-x p))
+               (over (and (>= x0 10.0) (< x0 50.0)))
+               (seen1 (if (and over (< seen 0)) i seen))
+               (since (if (< seen1 0) -1 (- i seen1)))
+               (armed (if (= since at) (press-jump p) p))
+               (r (step armed ps rules PHYS-DT))
+               (q (car r))
+               (ev (car (cdr (cdr r)))))
+          (if (= since at)
+            (and (> (pxs q 14) 0.0)
+                 (not (string=? ev "oops"))
+                 (not (string=? ev "dead")))
+            (if (or (string=? ev "oops") (string=? ev "dead") (<= (pxs q 5) 0.0))
+              #f
+              (loop (+ i 1) q seen1 (car (cdr r))))))))))
+
+(define (coyote-check)
+  (let ((n (window-frames (feel-num "coyote"))))
+    (if (not (coyote-at? (- n 1)))
+      (fail-at "window" "coyote" (- n 1) "thrust" "0" ">0")
+      (if (coyote-at? n)
+        (fail-at "window" "coyote" n "thrust" ">0" "0")
+        #t))))
+
+(define (edge-event kind x h y)
+  (let ((rules (run-rules 0.0 0.0))
+        (p (make-player 1.0))
+        (ps (list (piece 1.0 0.0 40.0 0.45 0.0) (piece kind x 0.42 h y))))
+    (car (cdr (cdr (step p ps rules PHYS-DT))))))
+
+(define (box-check)
+  (let* ((pw (feel-num "pw"))
+         (forgive (feel-num "forgive"))
+         (pad (feel-num "pickup-pad"))
+         (hurt (- (+ 1.0 (/ pw 2.0)) forgive))
+         (pick (+ 1.0 (+ (/ pw 2.0) pad)))
+         (hurt-in (edge-event 3.0 (- hurt 0.001) 1.2 0.0))
+         (hurt-out (edge-event 3.0 (+ hurt 0.001) 1.2 0.0))
+         (pick-in (edge-event 5.0 (- pick 0.001) 0.42 0.4))
+         (pick-out (edge-event 5.0 (+ pick 0.01) 0.42 0.4))
+         (top (- (feel-num "sh") forgive)))
+    (if (not (string=? hurt-in "bump"))
+      (fail-at "window" "hurt-in" 0 "event" hurt-in "bump")
+      (if (not (string=? hurt-out "ok"))
+        (fail-at "window" "hurt-out" 0 "event" hurt-out "ok")
+        (if (not (string=? pick-in "coin"))
+          (fail-at "window" "pickup-in" 0 "event" pick-in "coin")
+          (if (not (string=? pick-out "ok"))
+            (fail-at "window" "pickup-out" 0 "event" pick-out "ok")
+            (if (not (< top 0.58))
+              (fail-at "window" "slide-top" -1 "y" (number->string top) "<0.58")
+              #t)))))))
+
+(define (grace-check)
+  (let ((n (window-frames (feel-num "grace")))
+        (rules (run-rules 0.0 0.0))
+        (ps (list (piece 1.0 0.0 40.0 0.45 0.0)
+                  (piece 3.0 1.0 0.42 1.2 0.0))))
+    (let loop ((i 0) (p (make-player 1.0)) (ps ps))
+      (if (> i (+ n 1))
+        #t
+        (let* ((r (step p ps rules PHYS-DT))
+               (q (car r))
+               (ev (car (cdr (cdr r))))
+               (want (if (or (= i 0) (= i (+ n 1))) "bump" "ok")))
+          (if (string=? ev want)
+            (loop (+ i 1) q (car (cdr r)))
+            (fail-at "window" "grace" i "event" ev want)))))))
+
+(define (catchup-check)
+  (let ((page (read-file "web/main.mjs"))
+        (got (page-steps 0.2 4)))
+    (if (not (string-contains? page "guard < (catching ? CATCH_CAP : 4)"))
+      (fail-at "window" "catchup" -1 "cap" "missing" "4")
+      (if (not (= (car got) 4))
+        (fail-at "window" "catchup" -1 "steps" (number->string (car got)) "4")
+        #t))))
+
+(height-check)
+(check-files)
+(buffer-check)
+(coyote-check)
+(box-check)
+(grace-check)
+(catchup-check)
+(display "replay ok")
+(newline)

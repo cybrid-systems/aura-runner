@@ -1,0 +1,12 @@
+;
+; First three physics frames of a ground jump. Measured, then pinned.
+name takeoff-height
+run rise
+speed 8
+air 0
+piece 1 0 80 0.45 0
+start 1 0 0 0.12
+at 0 jump
+expect 0 1.133333 0.062222 3.733333 ok
+expect 1 1.266667 0.186667 7.466667 ok
+expect 2 1.400000 0.373333 11.200000 ok
