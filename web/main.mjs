@@ -2151,7 +2151,8 @@ function paintStats() {
   const line = (kind) => {
     const row = lag[kind];
     if (!row || !row.n) return kind + " —";
-    return `${kind} p50 ${row.p50.toFixed(0)} p95 ${row.p95.toFixed(0)} (raf ${row.consumeP95.toFixed(0)} sim ${row.simP95.toFixed(0)} paint ${row.paintP95.toFixed(0)})`;
+    const n0 = (v) => v.toFixed(0);
+    return `${kind} p50 ${n0(row.p50)} p95 ${n0(row.p95)} (raf p50 ${n0(row.consumeP50)} p95 ${n0(row.consumeP95)}, sim p50 ${n0(row.simP50)} p95 ${n0(row.simP95)}, paint p50 ${n0(row.paintP50)} p95 ${n0(row.paintP95)})`;
   };
   const audioMs = audio.outputLatency == null ? "n/a" : (audio.outputLatency * 1000).toFixed(0) + " ms";
   statsEl.hidden = false;

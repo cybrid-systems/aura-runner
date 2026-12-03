@@ -8,9 +8,9 @@
 | sim | that frame | the sim step that takes the edge (a jump counts when vertical speed becomes positive) |
 | paint | that step | the next animation frame |
 
-`paint` is an upper bound on the submit, not the photon. A display can add vsync, a compositor, and the panel. The total is red when its p95 is over 100 ms. `audio out` is `AudioContext.outputLatency` after the context exists (`latencyHint: "interactive"`).
+`paint` is an upper bound on the submit, not the photon. A display can add vsync, a compositor, and the panel. Each of the three segments, and the total, shows p50 and p95. The total is red when its p95 is over 100 ms. `audio out` is `AudioContext.outputLatency` after the context exists (`latencyHint: "interactive"`).
 
-The software segment (event to sim) for a keyboard jump that the sim takes in the consuming frame is at most one 60 Hz frame. `node scripts/check-latency.mjs` fails CI above that.
+The software segment (event to sim) for a keyboard jump is the wait until the consuming frame, when that frame's first physics step takes the jump. `node scripts/check-latency.mjs` builds a 60 Hz schedule, calls `pressJump` and `step` on the JS twin, and records a sample only when vertical speed crosses above zero in that same frame. CI fails when that p95 is over one frame (1000/60 ms). The script does not launch a browser. The frontend CI job has no Chrome, so this number is the twin on that schedule, not a compositor measurement.
 
 ## Not measured yet
 
