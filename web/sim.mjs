@@ -340,15 +340,18 @@ function stepPoppers(pieces, p, dt) {
   }
 }
 
-// Spike for a variable jump (#82). Off unless rules.varJump is 1.
-// Aura still has no rule-var-jump, and the default step does not read
-// these fields. Release raises gravity after varMin seconds instead of
-// writing vy, so the hop stays continuous. A one-frame vy halving is
-// rules.varSnap === 1, kept for the comparison, not the default.
+// Variable jump. Off unless rules.varJump is 1 or true. Aura step reads
+// the same flag off the rules hash. Release raises gravity after varMin
+// seconds instead of writing vy, so the hop stays continuous. A one-frame
+// vy halving is rules.varSnap === 1, kept for the comparison, not the default.
 const varJumpState = new WeakMap();
 
 function varJumpOn(rules) {
   return !!rules && (rules.varJump === 1 || rules.varJump === true);
+}
+
+export function clearVarJump(p) {
+  varJumpState.delete(p);
 }
 
 function varJumpMin(rules) {

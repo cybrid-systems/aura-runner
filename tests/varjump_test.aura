@@ -1,0 +1,191 @@
+; Variable hop. The flag stays off unless the rules hash says so, and
+; that path does not write the hash. The on path matches the JS twin's
+; mid tap and full hold. The multipliers have not been playtested.
+(require "lib/phys")
+
+(define (expect name ok)
+  (display name)
+  (display " ")
+  (display (if ok 1 0))
+  (newline)
+  (if ok #t (error (string-append "varjump: " name))))
+
+(define (near? a b)
+  (let ((d (- a b)))
+    (< (if (< d 0.0) (- 0.0 d) d) 0.000000001)))
+
+(define (flat-road)
+  (list (piece 1.0 0.0 80.0 0.45 0.0)))
+
+(define (base-rules)
+  (rules-of (feel-num "g") (feel-num "jump") (feel-num "speed")
+            (feel-num "slide") (feel-num "coyote") (feel-num "forgive")))
+
+(define (stamp! rules pairs)
+  (let loop ((xs pairs))
+    (if (or (not (pair? xs)) (null? xs))
+      rules
+      (begin
+        (hash-set! rules (car (car xs)) (car (cdr (car xs))))
+        (loop (cdr xs))))))
+
+; One hop on a fresh rules hash. hold is how many frames the key stays
+; down, counted from 0. The landing frame is the first grounded frame
+; after the takeoff, matching the JS twin.
+(define (hop pairs hold)
+  (let ((rules (stamp! (base-rules) pairs))
+        (road (flat-road)))
+    (let loop ((i 0)
+               (p (press-jump (make-player 1.0)))
+               (apex -1.0)
+               (at -1)
+               (land -1)
+               (y0 0.0)
+               (y1 0.0)
+               (y2 0.0))
+      (if (or (>= i 200) (>= land 0))
+        (hash "apex" apex "at" at "land" land "y0" y0 "y1" y1 "y2" y2 "rules" rules "p" p)
+        (let* ((r (step p road rules PHYS-DT (< i hold)))
+               (body (car r))
+               (y (player-y body)))
+          (loop (+ i 1)
+                body
+                (if (> y apex) y apex)
+                (if (> y apex) i at)
+                (if (and (< land 0) (> i 3) (<= y 0.000000001)) i land)
+                (if (= i 0) y y0)
+                (if (= i 1) y y1)
+                (if (= i 2) y y2)))))))
+
+(define (show name row)
+  (display name)
+  (display " ")
+  (display (hash-ref row "apex"))
+  (display " at ")
+  (display (hash-ref row "at"))
+  (display " land ")
+  (display (hash-ref row "land"))
+  (newline))
+
+(define (same-row? a b)
+  (and (near? (hash-ref a "apex") (hash-ref b "apex"))
+       (= (hash-ref a "at") (hash-ref b "at"))
+       (= (hash-ref a "land") (hash-ref b "land"))))
+
+(define (row-is? row apex at land)
+  (and (near? (hash-ref row "apex") apex)
+       (= (hash-ref row "at") at)
+       (= (hash-ref row "land") land)))
+
+(define (heights? row)
+  (and (near? (hash-ref row "y0") 0.062222222222222213)
+       (near? (hash-ref row "y1") 0.18666666666666665)
+       (near? (hash-ref row "y2") 0.3733333333333333)))
+
+; step and step-live each get their own rules hash. One shared hash
+; would tick the latch twice in the same frame.
+(define (twin? pairs hold n)
+  (let ((ra (stamp! (base-rules) pairs))
+        (rb (stamp! (base-rules) pairs))
+        (road (flat-road)))
+    (let loop ((i 0)
+               (pa (press-jump (make-player 1.0)))
+               (pb (press-jump (make-player 1.0)))
+               (st (live-absorb (live-blank) road)))
+      (if (>= i n)
+        #t
+        (let* ((held (< i hold))
+               (sa (step pa road ra PHYS-DT held))
+               (sb (step-live pb st rb PHYS-DT held))
+               (ya (player-y (car sa)))
+               (yb (player-y (car sb))))
+          (if (and (near? ya yb)
+                   (near? (player-vy (car sa)) (player-vy (car sb))))
+            (loop (+ i 1) (car sa) (car sb) (car (cdr sb)))
+            (begin
+              (display "twin ")
+              (display i)
+              (display " ")
+              (display ya)
+              (display " ")
+              (display yb)
+              (newline)
+              #f)))))))
+
+(define off (hop (list) 0))
+(show "off" off)
+(expect "off-apex" (row-is? off 2.24 22 45))
+(expect "off-y" (heights? off))
+(expect "off-quiet" (equal? (hash-ref (hash-ref off "rules") "var-live" #f) #f))
+
+(define junk
+  (list (list "var-jump" 0.0)
+        (list "var-cut" 9.0)
+        (list "var-fall" 9.0)
+        (list "var-half" 0.0)
+        (list "var-snap" 1.0)
+        (list "var-min" 0.01)))
+(define junk-hop (hop junk 0))
+(expect "junk" (and (same-row? off junk-hop)
+                    (equal? (hash-ref (hash-ref junk-hop "rules") "var-live" #f) #f)))
+
+(define mid
+  (list (list "var-jump" 1.0)
+        (list "var-cut" 3.0)
+        (list "var-fall" 1.45)
+        (list "var-half" 1.0)
+        (list "var-min" 0.06)))
+(define mid-tap (hop mid 0))
+(define mid-full (hop mid 200))
+(show "mid-tap" mid-tap)
+(show "mid-full" mid-full)
+(expect "mid-tap" (row-is? mid-tap 0.9333333333333333 8 20))
+(expect "mid-full" (row-is? mid-full 2.457777777777778 29 50))
+(expect "mid-y" (heights? mid-full))
+
+(define bare (list (list "var-jump" 1.0)))
+(expect "bare-tap" (same-row? (hop bare 0) mid-tap))
+(expect "bare-full" (same-row? (hop bare 200) mid-full))
+
+(define as-true
+  (list (list "var-jump" #t)
+        (list "var-cut" 3.0)
+        (list "var-fall" 1.45)
+        (list "var-half" 1.0)
+        (list "var-min" 0.06)))
+(expect "true-tap" (same-row? (hop as-true 0) mid-tap))
+
+(define half-off
+  (list (list "var-jump" 1.0)
+        (list "var-cut" 3.0)
+        (list "var-fall" 1.45)
+        (list "var-half" 0.0)
+        (list "var-min" 0.06)))
+(define half-row (hop half-off 200))
+(show "half" half-row)
+(expect "half" (and (near? (hash-ref half-row "apex") (hash-ref off "apex"))
+                    (= (hash-ref half-row "land") 42)))
+
+(define snap
+  (list (list "var-jump" 1.0)
+        (list "var-snap" 1.0)
+        (list "var-fall" 1.3)
+        (list "var-half" 1.0)
+        (list "var-min" 0.06)
+        (list "var-cut" 1.0)))
+(define snap-tap (hop snap 0))
+(show "snap" snap-tap)
+(expect "snap" (row-is? snap-tap 0.8177777777777778 12 25))
+
+; The landing frame still has the latch. The next grounded step clears it.
+(define landed (hop mid 0))
+(define cleared (step (hash-ref landed "p") (flat-road) (hash-ref landed "rules") PHYS-DT #f))
+(expect "clear" (equal? (hash-ref (hash-ref landed "rules") "var-live" 1.0) 0.0))
+(expect "clear-body" (> (player-y (car cleared)) -0.001))
+
+(expect "twin-off" (twin? (list) 0 70))
+(expect "twin-tap" (twin? mid 0 25))
+(expect "twin-full" (twin? mid 200 55))
+
+(display "varjump ok")
+(newline)
