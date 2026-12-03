@@ -98,7 +98,9 @@ function makeRenderer() {
   }
 }
 const renderer = makeRenderer();
-const input = createInput(canvas);
+const input = createInput(canvas, {
+  profile: params.get("kids") === "1" ? "kid" : "",
+});
 const audio = createAudio();
 if (!renderer || renderer.kind === "canvas2d") {
   if (gpuNote) {
@@ -1773,11 +1775,12 @@ function frame(now) {
   }
   latency.closePaint(now);
   const inp = input.consume();
+  const laneEvents = Array.isArray(inp.lanes) ? inp.lanes : [];
   jumpHeld = inp.held ? 1 : 0;
-  if (inp.jump || inp.slide || inp.lane || inp.restart) audio.unlock();
+  if (inp.jump || inp.slide || laneEvents.length || inp.restart) audio.unlock();
   if (inp.jump) latency.arm("jump", inp.jumpAt, now);
   if (inp.slide) latency.arm("slide", inp.slideAt, now);
-  if (inp.lane) latency.arm("lane", inp.laneAt, now);
+  if (laneEvents.length) latency.arm("lane", inp.laneAt, now);
   if (inp.restart) requestRestart(inp.restartAt || now);
   if (restartAt) {
     const at = restartAt;
@@ -1793,7 +1796,9 @@ function frame(now) {
       freezeOwed += dt;
       if (inp.jump) { heldInput.push({ kind: "jump", at: freezeOwed }); audio.jump(); }
       if (inp.slide) { heldInput.push({ kind: "slide", at: freezeOwed }); audio.slide(); }
-      if (inp.lane) { heldInput.push({ kind: "lane", at: freezeOwed, lane: inp.lane }); }
+      for (let li = 0; li < laneEvents.length; li++) {
+        heldInput.push({ kind: "lane", at: freezeOwed, lane: laneEvents[li].dir });
+      }
       freezeLeft = tickFreeze(freezeLeft, dt);
       if (freezeLeft === 0) {
         acc = planCatchup(acc, freezeOwed, DT).acc;
@@ -1803,7 +1808,11 @@ function frame(now) {
     } else {
       if (inp.jump) { pressJump(player, rules["jump-buffer"]); jumpQ = 1; audio.jump(); }
       if (inp.slide) { pressSlide(player, rules["slide-buffer"]); slideQ = 1; audio.slide(); latency.markSim("slide", now); }
-      if (inp.lane) { pressLane(player, inp.lane); laneQ = inp.lane; latency.markSim("lane", now); }
+      for (let li = 0; li < laneEvents.length; li++) {
+        pressLane(player, laneEvents[li].dir);
+        laneQ = laneEvents[li].dir;
+        if (li === 0) latency.markSim("lane", now);
+      }
       acc = Math.min(0.25, Math.max(0, acc + dt));
     }
     let guard = 0;

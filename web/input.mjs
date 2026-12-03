@@ -18,6 +18,41 @@ export const GESTURE = {
   commitMs: 32,
 };
 
+// Kid cuts from #83. The cited papers do not give these pixel values.
+// They have not been playtested. The default above stays the live path.
+export const KID_GESTURE = {
+  slidePx: 28,
+  lanePx: 28,
+  tapPx: 32,
+};
+
+// Reference panel for the CSS-pixel thresholds. The diagonal is a chosen
+// size for the millimetre conversion, not a measured phone.
+export const REF_DEVICE = { physW: 1170, physH: 2532, dpr: 3, diagMm: 160 };
+
+export function cssPxPerMm(device) {
+  const dpr = device.dpr > 0 ? device.dpr : 1;
+  const cssW = device.physW / dpr;
+  const cssH = device.physH / dpr;
+  return Math.hypot(cssW, cssH) / device.diagMm;
+}
+
+// Same physical millimetres, same gesture. Scale is 1 on the reference
+// panel, so the default numbers stay 28 / 36 / 24 CSS pixels.
+export function gestureLimits(device, profile) {
+  const dev = device || REF_DEVICE;
+  const scale = cssPxPerMm(dev) / cssPxPerMm(REF_DEVICE);
+  const kid = profile === "kid";
+  return {
+    slidePx: GESTURE.slidePx * scale,
+    lanePx: (kid ? KID_GESTURE.lanePx : GESTURE.lanePx) * scale,
+    tapPx: (kid ? KID_GESTURE.tapPx : GESTURE.tapPx) * scale,
+    tapMs: GESTURE.tapMs,
+    stillPx: GESTURE.stillPx * scale,
+    commitMs: GESTURE.commitMs,
+  };
+}
+
 export function gestureStart(x, y, t, stamp) {
   return {
     x0: x,
@@ -34,8 +69,9 @@ export function gestureStart(x, y, t, stamp) {
 }
 
 // up ends the touch. cancel drops it without a tap.
-export function gestureSample(g, x, y, t, up, cancel) {
+export function gestureSample(g, x, y, t, up, cancel, limits) {
   if (!g || g.done) return g;
+  const lim = limits || GESTURE;
   const dx = x - g.x0;
   const dy = y - g.y0;
   const adx = Math.abs(dx);
@@ -57,20 +93,20 @@ export function gestureSample(g, x, y, t, up, cancel) {
     next.done = true;
     return next;
   }
-  if (ady > GESTURE.slidePx && ady > adx) {
+  if (ady > lim.slidePx && ady > adx) {
     next.slide = 1;
     next.done = true;
     return next;
   }
-  if (adx > GESTURE.lanePx && adx > ady) {
+  if (adx > lim.lanePx && adx > ady) {
     next.lane = dx > 0 ? 1 : -1;
     next.done = true;
     return next;
   }
   const dist = Math.hypot(dx, dy);
-  const tap = dist < GESTURE.tapPx && dt < GESTURE.tapMs;
-  const still = dist < GESTURE.stillPx;
-  if (tap && (up || (still && dt >= GESTURE.commitMs))) {
+  const tap = dist < lim.tapPx && dt < lim.tapMs;
+  const still = dist < lim.stillPx;
+  if (tap && (up || (still && dt >= lim.commitMs))) {
     next.jump = 1;
     next.done = true;
     return next;
@@ -89,14 +125,54 @@ export function holdJump(held, sample, released) {
   return held ? 1 : 0;
 }
 
-export function createInput(el) {
-  const edges = { jump: 0, slide: 0, lane: 0, jumpAt: 0, slideAt: 0, laneAt: 0, restartAt: 0 };
+// One Gamepad poll. `prev` remembers which controls were already down
+// so a held button does not repeat. Lanes are a list: two edges in one
+// poll stay in order.
+export function samplePad(prev, pad) {
+  const was = prev || { a: false, b: false, down: false, left: false, right: false, stickL: false, stickR: false };
+  const buttons = pad && pad.buttons ? pad.buttons : [];
+  const down = (i) => !!(buttons[i] && buttons[i].pressed);
+  const a = down(0);
+  const b = down(1);
+  const dDown = down(13);
+  const dLeft = down(14);
+  const dRight = down(15);
+  const ax = pad && pad.axes && pad.axes.length ? Number(pad.axes[0]) || 0 : 0;
+  const lanes = [];
+  if (dLeft && !was.left) lanes.push(-1);
+  if (dRight && !was.right) lanes.push(1);
+  let stickL = was.stickL;
+  let stickR = was.stickR;
+  if (ax < -0.6 && !stickL) {
+    lanes.push(-1);
+    stickL = true;
+  } else if (ax > 0.6 && !stickR) {
+    lanes.push(1);
+    stickR = true;
+  } else if (Math.abs(ax) < 0.3) {
+    stickL = false;
+    stickR = false;
+  }
+  return {
+    jump: a && !was.a ? 1 : 0,
+    slide: (b || dDown) && !(was.b || was.down) ? 1 : 0,
+    lanes,
+    held: a ? 1 : 0,
+    prev: { a, b, down: dDown, left: dLeft, right: dRight, stickL, stickR },
+  };
+}
+
+export function createInput(el, opts) {
+  const profile = opts && opts.profile === "kid" ? "kid" : "";
+  const device = opts && opts.device;
+  const limits = profile || device ? gestureLimits(device || REF_DEVICE, profile) : null;
+  const edges = { jump: 0, slide: 0, lanes: [], jumpAt: 0, slideAt: 0, restartAt: 0 };
   let touchId = null;
   let gesture = null;
   let keyJump = 0;
   let touchJump = 0;
   let padJump = 0;
-  const padPrev = [false, false, false, false, false];
+  let padPrev = null;
 
   function stampOf(stamp) {
     return Number.isFinite(stamp) ? stamp : performance.now();
@@ -110,8 +186,7 @@ export function createInput(el) {
     if (!edges.slideAt) edges.slideAt = stampOf(stamp);
   }
   function lane(dir, stamp) {
-    edges.lane = dir;
-    if (!edges.laneAt) edges.laneAt = stampOf(stamp);
+    edges.lanes.push({ dir: dir < 0 ? -1 : 1, at: stampOf(stamp) });
   }
   function applyGesture(step, released) {
     if (!step) return;
@@ -171,7 +246,7 @@ export function createInput(el) {
   el.addEventListener("touchmove", (e) => {
     const t = touchOf(e);
     if (!t || !gesture) return;
-    gesture = gestureSample(gesture, t.clientX, t.clientY, e.timeStamp, false, false);
+    gesture = gestureSample(gesture, t.clientX, t.clientY, e.timeStamp, false, false, limits);
     applyGesture(gesture, false);
     if (gesture.done) gesture = null;
   }, { passive: true });
@@ -183,7 +258,7 @@ export function createInput(el) {
       touchJump = holdJump(touchJump, { jump: 0, slide: 0, lane: 0 }, true);
       return;
     }
-    gesture = gestureSample(gesture, t.clientX, t.clientY, e.timeStamp, true, cancel);
+    gesture = gestureSample(gesture, t.clientX, t.clientY, e.timeStamp, true, cancel, limits);
     applyGesture(gesture, true);
     gesture = null;
     touchId = null;
@@ -196,57 +271,42 @@ export function createInput(el) {
     const pads = navigator.getGamepads ? navigator.getGamepads() : [];
     const p = pads && pads[0];
     if (!p) return;
-    const buttons = [
-      p.buttons[0] && p.buttons[0].pressed,
-      p.buttons[1] && p.buttons[1].pressed,
-      p.buttons[12] && p.buttons[12].pressed,
-      p.buttons[13] && p.buttons[13].pressed,
-      p.buttons[14] && p.buttons[14].pressed,
-      p.buttons[15] && p.buttons[15].pressed,
-    ];
-    const jumpDown = !!buttons[0];
-    padJump = holdJump(padJump, { jump: jumpDown ? 1 : 0, slide: 0, lane: 0 }, !jumpDown);
-    if (jumpDown && !padPrev[0]) jump();
-    if ((buttons[1] || buttons[3]) && !(padPrev[1] || padPrev[3])) slide();
-    if (buttons[4] && !padPrev[4]) lane(-1);
-    if (buttons[5] && !padPrev[5]) lane(1);
-    const ax = p.axes[0] || 0;
-    if (ax < -0.6 && !(padPrev[6])) { lane(-1); padPrev[6] = true; }
-    else if (ax > 0.6 && !padPrev[7]) { lane(1); padPrev[7] = true; }
-    else if (Math.abs(ax) < 0.3) { padPrev[6] = false; padPrev[7] = false; }
-    padPrev[0] = buttons[0];
-    padPrev[1] = buttons[1];
-    padPrev[3] = buttons[3];
-    padPrev[4] = buttons[4];
-    padPrev[5] = buttons[5];
+    const read = samplePad(padPrev, p);
+    padPrev = read.prev;
+    const now = performance.now();
+    if (read.jump) jump(now);
+    if (read.slide) slide(now);
+    for (let i = 0; i < read.lanes.length; i++) lane(read.lanes[i], now);
+    padJump = read.held ? 1 : 0;
   }
 
   function consume() {
     pollPad();
     if (gesture && !gesture.done) {
       const now = performance.now();
-      gesture = gestureSample(gesture, gesture.x, gesture.y, now, false, false);
+      gesture = gestureSample(gesture, gesture.x, gesture.y, now, false, false, limits);
       applyGesture(gesture, false);
       if (gesture.done) gesture = null;
     }
+    const lanes = edges.lanes.slice();
     const out = {
       jump: edges.jump,
       slide: edges.slide,
-      lane: edges.lane,
+      lane: lanes.length ? lanes[lanes.length - 1].dir : 0,
+      lanes,
       held: (keyJump || touchJump || padJump) ? 1 : 0,
       restart: edges.restart || 0,
       jumpAt: edges.jumpAt || 0,
       slideAt: edges.slideAt || 0,
-      laneAt: edges.laneAt || 0,
+      laneAt: lanes.length ? lanes[0].at : 0,
       restartAt: edges.restartAt || 0,
     };
     edges.jump = 0;
     edges.slide = 0;
-    edges.lane = 0;
+    edges.lanes = [];
     edges.restart = 0;
     edges.jumpAt = 0;
     edges.slideAt = 0;
-    edges.laneAt = 0;
     edges.restartAt = 0;
     return out;
   }
@@ -256,11 +316,10 @@ export function createInput(el) {
   function quiet() {
     edges.jump = 0;
     edges.slide = 0;
-    edges.lane = 0;
+    edges.lanes = [];
     edges.restart = 0;
     edges.jumpAt = 0;
     edges.slideAt = 0;
-    edges.laneAt = 0;
     edges.restartAt = 0;
     keyJump = 0;
     touchJump = 0;
