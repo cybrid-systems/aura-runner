@@ -129,6 +129,9 @@ export function stepPresent(s, dt, wish) {
   if (w.land) land = 1;
   if (w.pulse) pulse = 1;
   if (w.reject) reject = 1;
+  const followL = Number(cur.followL) || 0;
+  const followS = Number(cur.followS) || 0;
+  const followH = Number(cur.followH) || 0;
   return {
     lean: approachExp(Number(cur.lean) || 0, leanTarget, PRESENT.leanK, dt),
     land: decayLinear(land, PRESENT.landPerS, dt),
@@ -136,6 +139,9 @@ export function stepPresent(s, dt, wish) {
     reject: decayLinear(reject, PRESENT.rejectPerS, dt),
     camY: approachExp(camY, Number.isFinite(w.camY) ? w.camY : camY, PRESENT.camYK, dt),
     camFov: approachExp(camFov, Number.isFinite(w.camFov) ? w.camFov : camFov, PRESENT.camFovK, dt),
+    followL: approachExp(followL, Number.isFinite(w.followL) ? w.followL : followL, PRESENT.followLK, dt),
+    followS: approachExp(followS, Number.isFinite(w.followS) ? w.followS : followS, PRESENT.followSK, dt),
+    followH: approachExp(followH, Number.isFinite(w.followH) ? w.followH : followH, PRESENT.followHK, dt),
   };
 }
 
