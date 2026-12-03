@@ -203,14 +203,30 @@ export function shakeAngles(trauma, time, maxDeg) {
   const t = Number(time) || 0;
   let yaw = (valueNoise(t * 9.1) * 2 - 1) * amp;
   let pitch = (valueNoise(t * 8.3 + 17) * 2 - 1) * amp;
-  const roll = (valueNoise(t * 7.7 + 41) * 2 - 1) * amp;
-  const planar = Math.hypot(yaw, pitch);
-  if (planar > amp) {
-    const k = amp / planar;
+  let roll = (valueNoise(t * 7.7 + 41) * 2 - 1) * amp;
+  // Yaw, pitch, and roll together stay inside the cap. Clamping the
+  // look plane alone still left a full roll on top of a full yaw.
+  const all = Math.hypot(yaw, pitch, roll);
+  if (all > amp) {
+    const k = amp / all;
     yaw *= k;
     pitch *= k;
+    roll *= k;
   }
   return [yaw, pitch, roll];
+}
+
+// One frame's events. A hit counts on the frame the stumble starts, not
+// for as long as the stumble stays up. A near miss counts on the frame
+// the flag is set. Reduced motion and a tier that is off clear it.
+export function absorbTrauma(trauma, ev) {
+  const src = ev || {};
+  if (src.reduced || src.off) return { trauma: 0, held: false };
+  const struck = !!src.hit;
+  const addHit = struck && !src.held;
+  let t = Math.max(0, Number(trauma) || 0);
+  if (src.near || addHit) t = noteTrauma(t, { near: !!src.near, hit: addHit });
+  return { trauma: t, held: struck };
 }
 
 // Seconds trauma² stays above `floor`, decaying once per step the way

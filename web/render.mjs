@@ -19,7 +19,7 @@ import { roadGrade, roadHeight } from "./road.mjs";
 import { drawThing, growOf, animOf, showBox } from "./thing.mjs";
 import { DEPTH_FS, highFragment, highSky, litFragment, litSky } from "./lit.mjs";
 import { POST_SOURCES, createPost, probeFloat, shaderCompiler } from "./post.mjs";
-import { applyViewShake, approachExp, blurAmount, decayLinear, decayTrauma, fovKick, glossFor, groundId, heroShape, laneEase, noteTrauma, PRESENT, sceneGrade, SHAKE, shakeAngles, sunScreen, whooshNudge } from "./feel.mjs";
+import { absorbTrauma, applyViewShake, approachExp, blurAmount, decayLinear, decayTrauma, fovKick, glossFor, groundId, heroShape, laneEase, PRESENT, sceneGrade, SHAKE, shakeAngles, sunScreen, whooshNudge } from "./feel.mjs";
 import { skimmed } from "./score.mjs";
 import {
   DEFAULT_POLICY, bindContextLoss, contextPlan, createQuality, noteFbo,
@@ -2751,8 +2751,11 @@ export function createRenderer(canvas, hooks) {
       camLat = eased.lat;
       camLatVel = eased.vel;
       const struck = (st.stumble || 0) > 0.92;
-      if (st.near || (struck && !heldHit)) {
-        trauma = noteTrauma(trauma, { near: !!st.near, hit: struck && !heldHit });
+      const absorbed = absorbTrauma(trauma, { near: !!st.near, hit: struck, held: heldHit });
+      trauma = absorbed.trauma;
+      const sparked = st.near || (struck && !heldHit);
+      heldHit = absorbed.held;
+      if (sparked) {
         hitStop = 0.07;
         if (activeProfile.tier === "high" && (st.near || st.nearCue)) {
           const cue = st.nearCue;
@@ -2782,7 +2785,6 @@ export function createRenderer(canvas, hooks) {
           }
         }
       }
-      heldHit = struck;
       if (st.evo === "keep") keepT = 1;
       if (st.evo === "rollback") backT = 1;
     } else {
