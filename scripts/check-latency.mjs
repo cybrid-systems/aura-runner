@@ -2,7 +2,7 @@
 // without waiting for touchend. Swipes that cross their threshold
 // inside the commit window never jump.
 import { readFileSync } from "node:fs";
-import { GESTURE, gestureSample, gestureStart } from "../web/input.mjs";
+import { GESTURE, gestureSample, gestureStart, holdJump } from "../web/input.mjs";
 import { LATENCY_BUDGET_MS, SOFTWARE_FRAME_MS, createLatency, percentile } from "../web/latency.mjs";
 import { DT, makePlayer, pressJump, rulesOf, step } from "../web/sim.mjs";
 
@@ -83,6 +83,56 @@ const cancelled = play([
   { x: 1, y: 1, t: 10, up: true, cancel: true },
 ]);
 assert(cancelled.jumps === 0, "a cancelled touch does not jump");
+
+assert(holdJump(0, { jump: 1, slide: 0, lane: 0 }, false) === 1, "keydown holds the jump key");
+assert(holdJump(1, { jump: 0, slide: 0, lane: 0 }, true) === 0, "keyup clears the jump key");
+assert(holdJump(0, { jump: 1, slide: 0, lane: 0 }, true) === 0, "a tap that ends on the same event does not stay held");
+assert(holdJump(0, { jump: 0, slide: 1, lane: 0 }, false) === 0, "a slide does not hold jump");
+assert(holdJump(1, { jump: 0, slide: 0, lane: -1 }, false) === 0, "a lane change clears jump held");
+assert(holdJump(1, { jump: 0, slide: 0, lane: 0 }, false) === 1, "an empty sample keeps the level");
+assert(holdJump(0, { jump: 1, slide: 0, lane: 0 }, false) === 1, "a gamepad button holds while it is down");
+
+function holdTrace(points) {
+  let g = gestureStart(points[0].x, points[0].y, points[0].t, points[0].t);
+  let level = 0;
+  let peak = 0;
+  let jumps = 0;
+  for (let i = 1; i < points.length; i++) {
+    const p = points[i];
+    if (g.done) {
+      if (p.up || p.cancel) level = holdJump(level, { jump: 0, slide: 0, lane: 0 }, true);
+      break;
+    }
+    g = gestureSample(g, p.x, p.y, p.t, !!p.up, !!p.cancel);
+    const released = !!p.up || !!p.cancel;
+    if (g.jump || g.slide || g.lane || released) level = holdJump(level, g, released);
+    if (level) peak = 1;
+    if (g.jump) jumps += 1;
+  }
+  return { level, peak, jumps };
+}
+
+const stillHold = holdTrace([
+  { x: 0, y: 0, t: 0 },
+  { x: 1, y: 1, t: 16 },
+  { x: 1, y: 1, t: GESTURE.commitMs },
+  { x: 1, y: 1, t: 280, up: true },
+]);
+assert(stillHold.peak === 1 && stillHold.level === 0 && stillHold.jumps === 1, "a still finger holds until the finger lifts");
+
+const swipeHold = holdTrace([
+  { x: 0, y: 0, t: 0 },
+  { x: 0, y: 16, t: 12 },
+  { x: 0, y: 40, t: 24 },
+  { x: 0, y: 40, t: 48, up: true },
+]);
+assert(swipeHold.peak === 0 && swipeHold.jumps === 0, "a down swipe does not leave jump held");
+
+const tapHold = holdTrace([
+  { x: 0, y: 0, t: 0 },
+  { x: 4, y: -3, t: 18, up: true },
+]);
+assert(tapHold.level === 0 && tapHold.peak === 0 && tapHold.jumps === 1, "a short tap jumps and does not stay held");
 
 // Flat road, same rules as the golden jumper. The runner stands on it.
 const RULES = rulesOf(32, 11.2, 5, 0.48, 0.12, 0.12);
@@ -177,8 +227,16 @@ assert(Math.abs(sum.jump.paintP50 - (LATENCY_BUDGET_MS + 20)) < 1e-6, "sim to ne
 assert(Math.abs(sum.jump.paintP95 - (LATENCY_BUDGET_MS + 20)) < 1e-6, "sim to next rAF");
 
 const main = readFileSync(new URL("../web/main.mjs", import.meta.url), "utf8");
+const inputSrc = readFileSync(new URL("../web/input.mjs", import.meta.url), "utf8");
 assert(main.includes('latency.arm("jump", inp.jumpAt, now)'), "jump lag starts at the event stamp");
-assert(main.includes('if (before <= 0 && player[2] > 0) latency.markSim("jump", now)'), "the sim stamp waits for the step that leaves the ground");
+assert(main.includes("held: jumpHeld ? 1 : 0"), "the tick sends the jump key level");
+assert(main.includes("step(player, pieces, rules, DT, roadStop, jumpHeld)"), "the local step reads held");
+assert(main.includes('pressJump(player, rules["jump-buffer"])'), "the press uses the jump buffer rule");
+assert(main.includes('pressSlide(player, rules["slide-buffer"])'), "the press uses the slide buffer rule");
+assert(main.includes('num(msg["jump-buffer"], rules["jump-buffer"])'), "a rebound jump buffer stays");
+assert(main.includes('num(msg["slide-buffer"], rules["slide-buffer"])'), "a rebound slide buffer stays");
+assert(inputSrc.includes('addEventListener("keyup"'), "keyup clears the jump key");
+assert(/if \(before <= 0 && player\[2\] > 0\) \{\s*latency\.markSim\("jump", now\)/.test(main), "the sim stamp waits for the step that leaves the ground");
 assert(main.includes("raf p50"), "?stats shows each segment's p50");
 assert(!main.includes("inputAt = now"), "the rAF stamp is not the start of the sample");
 const audio = readFileSync(new URL("../web/audio.mjs", import.meta.url), "utf8");

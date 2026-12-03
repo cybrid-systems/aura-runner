@@ -185,10 +185,16 @@
            (world-num-in? (hash-ref snap "slide" #f) 0.2 1.0)
            (world-num-in? speed 6.0 16.0)
            (world-num-in? (hash-ref snap "hue" #f) 0.0 8.0)
-           (world-num-in? (hash-ref snap "coyote" #f) 0.0 0.5)
+           ; Children's coyote and buffer band, derived and not playtested.
+           ; 0.10 and 0.20 are inside. 0.09 and 0.21 are refused. A
+           ; missing buffer key stays 0.14 so an older snap stays valid.
+           ; Coyote stays required. 0 is outside this band.
+           (world-num-in? (hash-ref snap "coyote" #f) 0.10 0.20)
            (world-num-in? (hash-ref snap "forgive" #f) 0.0 0.5)
            ; Missing on an older snap. 0.10 is the starting pad.
            (world-num-in? (hash-ref snap "pickup-pad" 0.10) 0.0 0.5)
+           (world-num-in? (hash-ref snap "jump-buffer" 0.14) 0.10 0.20)
+           (world-num-in? (hash-ref snap "slide-buffer" 0.14) 0.10 0.20)
            (world-num-in? air 0.0 1.0)
            (world-num-in? magnet 0.0 3.0)
            ; Gravity may be any legal band number. A primer edit of the
@@ -238,6 +244,8 @@
           "coyote" (exact->inexact (hash-ref snap "coyote" 0.12))
           "forgive" (exact->inexact (hash-ref snap "forgive" 0.12))
           "pickup-pad" (exact->inexact (hash-ref snap "pickup-pad" 0.10))
+          "jump-buffer" (exact->inexact (hash-ref snap "jump-buffer" 0.14))
+          "slide-buffer" (exact->inexact (hash-ref snap "slide-buffer" 0.14))
           "motif" (world-str snap "motif")
           "scene" (world-str snap "scene")
           "pals" (world-str snap "pals")

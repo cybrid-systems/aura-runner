@@ -3,6 +3,11 @@
 //
 // A still finger jumps without waiting for touchend. A finger that is
 // already moving waits, so a swipe can win the touch before a jump fires.
+//
+// `held` is the jump key still down. A tap stays an edge. Keyboard
+// clears on keyup. A touch holds from the jump commit until the finger
+// lifts. A swipe that becomes a slide or a lane change does not leave
+// the jump key down.
 
 export const GESTURE = {
   slidePx: 28,
@@ -74,10 +79,23 @@ export function gestureSample(g, x, y, t, up, cancel) {
   return next;
 }
 
+// One source of the jump-key level. A release clears it. A slide or a
+// lane sample clears it. A jump sample that is still down holds it.
+// Anything else keeps the previous level. 1 is down, 0 is up.
+export function holdJump(held, sample, released) {
+  if (released) return 0;
+  if (sample && (sample.slide || sample.lane)) return 0;
+  if (sample && sample.jump) return 1;
+  return held ? 1 : 0;
+}
+
 export function createInput(el) {
   const edges = { jump: 0, slide: 0, lane: 0, jumpAt: 0, slideAt: 0, laneAt: 0, restartAt: 0 };
   let touchId = null;
   let gesture = null;
+  let keyJump = 0;
+  let touchJump = 0;
+  let padJump = 0;
   const padPrev = [false, false, false, false, false];
 
   function stampOf(stamp) {
@@ -95,11 +113,14 @@ export function createInput(el) {
     edges.lane = dir;
     if (!edges.laneAt) edges.laneAt = stampOf(stamp);
   }
-  function applyGesture(step) {
+  function applyGesture(step, released) {
     if (!step) return;
     if (step.jump) jump(step.stamp);
     if (step.slide) slide(step.stamp);
     if (step.lane) lane(step.lane, step.stamp);
+    if (step.jump || step.slide || step.lane || released) {
+      touchJump = holdJump(touchJump, step, !!released);
+    }
   }
 
   function onKey(e) {
@@ -108,7 +129,11 @@ export function createInput(el) {
     const tag = e.target && e.target.tagName;
     if (tag === "INPUT" || tag === "TEXTAREA") return;
     const code = e.code || "";
-    if (code === "ArrowUp" || code === "KeyW") { jump(e.timeStamp); e.preventDefault(); }
+    if (code === "ArrowUp" || code === "KeyW") {
+      jump(e.timeStamp);
+      keyJump = holdJump(keyJump, { jump: 1, slide: 0, lane: 0 }, false);
+      e.preventDefault();
+    }
     else if (code === "ArrowDown" || code === "KeyS") { slide(e.timeStamp); e.preventDefault(); }
     else if (code === "ArrowLeft" || code === "KeyA") { lane(-1, e.timeStamp); e.preventDefault(); }
     else if (code === "ArrowRight" || code === "KeyD") { lane(1, e.timeStamp); e.preventDefault(); }
@@ -118,7 +143,17 @@ export function createInput(el) {
     }
   }
 
+  function onKeyUp(e) {
+    if (e.metaKey || e.ctrlKey || e.altKey) return;
+    const code = e.code || "";
+    if (code === "ArrowUp" || code === "KeyW") {
+      keyJump = holdJump(keyJump, { jump: 0, slide: 0, lane: 0 }, true);
+      e.preventDefault();
+    }
+  }
+
   window.addEventListener("keydown", onKey, { passive: false });
+  window.addEventListener("keyup", onKeyUp, { passive: false });
   el.tabIndex = 0;
   el.addEventListener("pointerdown", () => el.focus());
   queueMicrotask(() => el.focus());
@@ -137,7 +172,7 @@ export function createInput(el) {
     const t = touchOf(e);
     if (!t || !gesture) return;
     gesture = gestureSample(gesture, t.clientX, t.clientY, e.timeStamp, false, false);
-    applyGesture(gesture);
+    applyGesture(gesture, false);
     if (gesture.done) gesture = null;
   }, { passive: true });
 
@@ -145,10 +180,11 @@ export function createInput(el) {
     const t = touchOf(e);
     if (!t || !gesture) {
       touchId = null;
+      touchJump = holdJump(touchJump, { jump: 0, slide: 0, lane: 0 }, true);
       return;
     }
     gesture = gestureSample(gesture, t.clientX, t.clientY, e.timeStamp, true, cancel);
-    applyGesture(gesture);
+    applyGesture(gesture, true);
     gesture = null;
     touchId = null;
   }
@@ -168,7 +204,9 @@ export function createInput(el) {
       p.buttons[14] && p.buttons[14].pressed,
       p.buttons[15] && p.buttons[15].pressed,
     ];
-    if (buttons[0] && !padPrev[0]) jump();
+    const jumpDown = !!buttons[0];
+    padJump = holdJump(padJump, { jump: jumpDown ? 1 : 0, slide: 0, lane: 0 }, !jumpDown);
+    if (jumpDown && !padPrev[0]) jump();
     if ((buttons[1] || buttons[3]) && !(padPrev[1] || padPrev[3])) slide();
     if (buttons[4] && !padPrev[4]) lane(-1);
     if (buttons[5] && !padPrev[5]) lane(1);
@@ -188,13 +226,14 @@ export function createInput(el) {
     if (gesture && !gesture.done) {
       const now = performance.now();
       gesture = gestureSample(gesture, gesture.x, gesture.y, now, false, false);
-      applyGesture(gesture);
+      applyGesture(gesture, false);
       if (gesture.done) gesture = null;
     }
     const out = {
       jump: edges.jump,
       slide: edges.slide,
       lane: edges.lane,
+      held: (keyJump || touchJump || padJump) ? 1 : 0,
       restart: edges.restart || 0,
       jumpAt: edges.jumpAt || 0,
       slideAt: edges.slideAt || 0,

@@ -29,12 +29,16 @@ export function makePlayer(x) {
   return p;
 }
 
-export function pressJump(p) {
-  p[7] = 0.14;
+// A missing duration keeps the starting buffer of 0.14 s. The page
+// passes rules["jump-buffer"] / rules["slide-buffer"].
+export function pressJump(p, secs = 0.14) {
+  const n = Number(secs);
+  p[7] = Number.isFinite(n) ? n : 0.14;
 }
 
-export function pressSlide(p) {
-  p[8] = 0.14;
+export function pressSlide(p, secs = 0.14) {
+  const n = Number(secs);
+  p[8] = Number.isFinite(n) ? n : 0.14;
 }
 
 export function pressLane(p, dir) {
@@ -115,12 +119,16 @@ function easeLane(p, dt) {
 // The last argument is metres added outside the visual box, each side.
 // Callers that omit it keep the starting pad of 0.10. Zero matches the
 // visual box. Forgive does not apply to a pickup.
-export function rulesOf(g, jump, speed, slide, coyote, forgive, pad) {
+export function rulesOf(g, jump, speed, slide, coyote, forgive, pad, jumpBuffer, slideBuffer) {
   const n = Number(pad);
+  const jb = Number(jumpBuffer);
+  const sb = Number(slideBuffer);
   return {
     g, jump, speed, slide, coyote, forgive,
     ph: 1.05, pw: 0.56, sh: 0.46, worth: 25, air: 0, magnet: 0,
     "pickup-pad": Number.isFinite(n) ? n : 0.10,
+    "jump-buffer": Number.isFinite(jb) ? jb : 0.14,
+    "slide-buffer": Number.isFinite(sb) ? sb : 0.14,
   };
 }
 
@@ -330,7 +338,10 @@ function stepPoppers(pieces, p, dt) {
   }
 }
 
-export function step(p, pieces, rules, dt, maxX = Infinity) {
+// held is the jump key still down. It arms one ground hop on the step
+// that starts grounded after a landing. It does not refresh the buffer
+// in the air. A missing or false held leaves the old step unchanged.
+export function step(p, pieces, rules, dt, maxX = Infinity, held = false) {
   if (p[5] <= 0) return "dead";
   nudgeFlyers(pieces, dt);
   stepRivals(pieces, p, dt);
@@ -347,15 +358,18 @@ export function step(p, pieces, rules, dt, maxX = Infinity) {
   tickTimers(p, dt);
   if (p[7] > 0) p[7] = Math.max(0, p[7] - dt);
   if (p[8] > 0) p[8] = Math.max(0, p[8] - dt);
+  const coyoteBefore = p[4];
   const grounded = p[1] <= floor0 + 0.0001 && !overGap(p[0], bodyLane(p), pieces);
   if (grounded) p[4] = coyoteMax;
-  else p[4] = Math.max(0, p[4] - dt);
+  else p[4] = Math.max(0, coyoteBefore - dt);
   // Ground jump uses jump. One air jump while p[15] is 1. A third press
-  // before landing does not launch.
+  // before landing does not launch. held adds one ground hop on the
+  // step that starts grounded after a landing.
   const canGround = grounded || p[4] > 0;
   const buffered = p[7] > 0;
   const bank = air < 1 ? 0 : (grounded ? 1 : p[15]);
-  const groundJump = buffered && canGround;
+  const holdJump = !!held && grounded && coyoteBefore < coyoteMax;
+  const groundJump = (buffered && canGround) || holdJump;
   const airJump = buffered && !groundJump && bank >= 1;
   if (groundJump || airJump) {
     // Leave the slope with the same hop a flat road would give. Grade 0
@@ -411,7 +425,14 @@ export function step(p, pieces, rules, dt, maxX = Infinity) {
     p[2] = climb;
   }
   let ev = "ok";
+  // Same window as lib/phys.aura: a playing run keeps falling while
+  // coyote remains. Strict death stays on the crossing step.
   if (p[1] <= floor1 && overGap(p[0], bodyLane(p), pieces)) {
+    if (!rules.strict && p[4] > 0) {
+      ev = collide(p, pieces, rules);
+      easeLane(p, dt);
+      return ev;
+    }
     if (rules.strict) {
       p[5] = 0;
       easeLane(p, dt);

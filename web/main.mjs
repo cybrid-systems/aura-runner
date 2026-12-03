@@ -105,7 +105,7 @@ const player = makePlayer(1.2);
 let rules = rulesOf(32, 11.2, 8, 0.48, 0.12, 0.12);
 const paceParam = Number(params.get("pace"));
 if (paceParam >= 6 && paceParam <= 16) {
-  rules = rulesOf(rules.g, rules.jump, paceParam, rules.slide, rules.coyote, rules.forgive, rules["pickup-pad"]);
+  rules = rulesOf(rules.g, rules.jump, paceParam, rules.slide, rules.coyote, rules.forgive, rules["pickup-pad"], rules["jump-buffer"], rules["slide-buffer"]);
 }
 let pieces = [];
 const present = createPresent();
@@ -185,6 +185,7 @@ let sendAcc = 0;
 let jumpQ = 0;
 let slideQ = 0;
 let laneQ = 0;
+let jumpHeld = 0;
 const latency = createLatency();
 let lastShown = "0";
 let spark = "";
@@ -369,6 +370,8 @@ function applyRules(msg) {
     num(msg.coyote, rules.coyote),
     num(msg.forgive, rules.forgive),
     num(msg["pickup-pad"], rules["pickup-pad"]),
+    num(msg["jump-buffer"], rules["jump-buffer"]),
+    num(msg["slide-buffer"], rules["slide-buffer"]),
   );
   rules.air = num(msg.air, rules.air || 0);
   rules.magnet = num(msg.magnet, rules.magnet || 0);
@@ -1360,6 +1363,7 @@ function sendTick(dtMs) {
     hearts: runOver ? 0 : (hearts.hearts | 0),
     dt,
     x: Number.isFinite(player[0]) ? Math.round(player[0] * 10) / 10 : 0,
+    held: jumpHeld ? 1 : 0,
   }));
   jumpQ = 0;
   slideQ = 0;
@@ -1653,6 +1657,7 @@ function frame(now) {
   }
   latency.closePaint(now);
   const inp = input.consume();
+  jumpHeld = inp.held ? 1 : 0;
   if (inp.jump || inp.slide || inp.lane || inp.restart) audio.unlock();
   if (inp.jump) latency.arm("jump", inp.jumpAt, now);
   if (inp.slide) latency.arm("slide", inp.slideAt, now);
@@ -1676,8 +1681,8 @@ function frame(now) {
         catching = true;
       }
     } else {
-      if (inp.jump) { pressJump(player); jumpQ = 1; audio.jump(); }
-      if (inp.slide) { pressSlide(player); slideQ = 1; audio.slide(); latency.markSim("slide", now); }
+      if (inp.jump) { pressJump(player, rules["jump-buffer"]); jumpQ = 1; audio.jump(); }
+      if (inp.slide) { pressSlide(player, rules["slide-buffer"]); slideQ = 1; audio.slide(); latency.markSim("slide", now); }
       if (inp.lane) { pressLane(player, inp.lane); laneQ = inp.lane; latency.markSim("lane", now); }
       acc = Math.min(0.25, Math.max(0, acc + dt));
     }
@@ -1695,8 +1700,8 @@ function frame(now) {
         heldInput = queued.rest;
         for (let qi = 0; qi < queued.due.length; qi++) {
           const evq = queued.due[qi];
-          if (evq.kind === "jump") { pressJump(player); jumpQ = 1; }
-          else if (evq.kind === "slide") { pressSlide(player); slideQ = 1; latency.markSim("slide", now); }
+          if (evq.kind === "jump") { pressJump(player, rules["jump-buffer"]); jumpQ = 1; }
+          else if (evq.kind === "slide") { pressSlide(player, rules["slide-buffer"]); slideQ = 1; latency.markSim("slide", now); }
           else if (evq.kind === "lane") { pressLane(player, evq.lane); laneQ = evq.lane; latency.markSim("lane", now); }
         }
       }
@@ -1708,7 +1713,7 @@ function frame(now) {
       // afterwards left the body on a hill it had not reached.
       const preX = player[0];
       present.note(poseFrom(player), pieces);
-      const ev0 = step(player, pieces, rules, DT, roadStop);
+      const ev0 = step(player, pieces, rules, DT, roadStop, jumpHeld);
       const jumped = before <= 0 && player[2] > 0;
       const landed = wasY > player[1] + 0.2 && player[2] === 0 && player[5] > 0;
       const relocated = Math.abs(player[0] - preX) > 0.75;

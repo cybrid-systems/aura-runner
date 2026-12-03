@@ -37,6 +37,10 @@
 (define FEEL-COYOTE 0.12)
 (define FEEL-FORGIVE 0.12)
 (define FEEL-PICKUP-PAD 0.10)
+; Jump and slide arm windows. 0.14 s is the starting value. The
+; snapshot band is 0.10 to 0.20. That band has not been playtested.
+(define FEEL-JUMP-BUFFER 0.14)
+(define FEEL-SLIDE-BUFFER 0.14)
 
 (define (feel-for b)
   (cond
@@ -54,7 +58,8 @@
 (define (feel-rules band)
   (let ((f (feel-for band)))
     (rules-of (feel-g f) (feel-jump f) (feel-speed f) (feel-slide f)
-              FEEL-COYOTE FEEL-FORGIVE 25.0 0.0 0.0 FEEL-PICKUP-PAD)))
+              FEEL-COYOTE FEEL-FORGIVE 25.0 0.0 0.0 FEEL-PICKUP-PAD
+              FEEL-JUMP-BUFFER FEEL-SLIDE-BUFFER)))
 ; The camera looks one beat ahead: pace times 1.3 s. At 8 m/s that is
 ; 10.4 m, and at 14 m/s it is 18.2 m. Spare and the autopilot use that
 ; same distance, so the check matches the picture.
@@ -551,6 +556,8 @@
         "air" (hash-ref rules "air" 0.0)
         "magnet" (hash-ref rules "magnet" 0.0)
         "pickup-pad" (hash-ref rules "pickup-pad" 0.10)
+        "jump-buffer" (hash-ref rules "jump-buffer" 0.14)
+        "slide-buffer" (hash-ref rules "slide-buffer" 0.14)
         "strict" #t))
 
 ; Run `budget` autopilot steps. Returns
