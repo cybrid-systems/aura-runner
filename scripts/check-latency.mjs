@@ -4,6 +4,7 @@
 import { readFileSync } from "node:fs";
 import { GESTURE, gestureSample, gestureStart, holdJump } from "../web/input.mjs";
 import { LATENCY_BUDGET_MS, SOFTWARE_FRAME_MS, createLatency, percentile } from "../web/latency.mjs";
+import { OVER_GUARD_MS, applyOverKeys, gapLine, overKeyAction, overKeyKind, overReady, restartPlan } from "../web/over.mjs";
 import { DT, makePlayer, pressJump, rulesOf, step } from "../web/sim.mjs";
 
 function fail(msg) {
@@ -243,4 +244,88 @@ const audio = readFileSync(new URL("../web/audio.mjs", import.meta.url), "utf8")
 assert(audio.includes('latencyHint: "interactive"'), "audio context asks for interactive latency");
 assert(audio.includes("outputLatency"), "output latency is readable");
 
-console.log("latency ok  keyboard software p95 " + p95.toFixed(3) + " ms");
+// Restart is local. The consuming frame resets the run, and the next
+// frame is the first one that can take input after that picture.
+const restartBook = createLatency();
+const restartSoft = [];
+const restartShown = [];
+for (let i = 0; i < samples; i++) {
+  const frameStart = 10000 + i * frame;
+  const consumedAt = frameStart + frame;
+  const eventAt = frameStart + ((i + 1) / samples) * frame;
+  restartBook.closePaint(consumedAt);
+  restartBook.arm("restart", eventAt, consumedAt);
+  restartBook.markSim("restart", consumedAt);
+}
+restartBook.closePaint(10000 + samples * frame + frame);
+const restartRows = restartBook.rows().filter((row) => row.kind === "restart");
+assert(restartRows.length === samples, "every restart was presented");
+for (let i = 0; i < restartRows.length; i++) {
+  const soft = restartRows[i].simAt - restartRows[i].eventAt;
+  const shown = restartRows[i].paintAt - restartRows[i].eventAt;
+  restartSoft.push(soft);
+  restartShown.push(shown);
+  assert(soft >= 0 && soft <= frame + 1e-6, "restart software sample " + i + " lag " + soft);
+  assert(shown >= frame - 1e-6 && shown <= frame * 2 + 1e-6, "restart shown sample " + i + " lag " + shown);
+}
+const restartSoftP95 = percentile(restartSoft, 0.95);
+const restartShownP95 = percentile(restartShown, 0.95);
+assert(restartSoftP95 <= 500, "restart software p95 " + restartSoftP95 + " ms");
+assert(restartShownP95 <= 500, "restart shown p95 " + restartShownP95 + " ms");
+const restartSum = restartBook.summary();
+assert(restartSum.restart.n === samples, "summary counts restarts");
+assert(Math.abs(restartSum.restart.p95 - restartShownP95) < 1e-6, "restart→playable p95 is the shown bound");
+
+assert(OVER_GUARD_MS === 400, "the mis-tap window is 400 ms");
+assert(overReady(1000, 1000) === false, "the window is closed at the opening");
+assert(overReady(1399, 1000) === false, "399 ms is still inside the window");
+assert(overReady(1400, 1000) === true, "400 ms opens the window");
+assert(overKeyKind("KeyR", "r") === "", "R is not a guarded key");
+assert(overKeyKind("Space", " ") === "restart" && overKeyKind("Enter", "Enter") === "restart", "Space and Enter restart");
+assert(overKeyKind("ArrowUp", "ArrowUp") === "jump" && overKeyKind("KeyW", "w") === "jump", "the jump key is guarded");
+assert(overKeyAction("restart", 1399, 1000) === "drop", "Space inside the window does not restart");
+assert(overKeyAction("restart", 1400, 1000) === "restart", "Space after the window restarts");
+assert(overKeyAction("jump", 1200, 1000) === "drop", "a jump inside the window is swallowed");
+
+const mash = [];
+for (let i = 0; i < 10; i++) mash.push({ kind: "restart", at: 1000 + 10 + i * 20 });
+mash.push({ kind: "jump", at: 1015 });
+const mashed = applyOverKeys(1000, mash);
+assert(mashed.restarts === 0 && mashed.over && mashed.dropped === 11 && mashed.jumps === 0, "ten spaces and a jump stay on the over screen");
+
+const lateMash = [];
+for (let i = 0; i < 10; i++) lateMash.push({ kind: "restart", at: 1400 + i * 30 });
+const after = applyOverKeys(1000, lateMash);
+assert(after.restarts === 1 && after.restartAt === 1400 && after.jumps === 0 && !after.over, "the first Space after the window restarts once, and the rest are not jumps");
+
+assert(gapLine({ points: 0, meters: 0, level: 1 }, { points: 50, meters: 10, level: 2 }) === "", "no record, no gap");
+const behind = gapLine({ points: 80, meters: 30, level: 4 }, { points: 50, meters: 12, level: 2 });
+assert(behind === "Short 30 points · Short 18 m · Best level 4", "gap " + behind);
+assert(gapLine({ points: 10, meters: 0, level: 1 }, { points: 40, meters: 3, level: 1 }) === "Best 10 points", "a beaten record still names the best");
+
+const off = restartPlan(false, 5, 2);
+assert(off.level === 1 && off.points === 0 && off.form === 0 && off.resume === null, "the default restart is level 1");
+const on = restartPlan(true, 5, 2);
+assert(on.level === 5 && on.points === 0 && on.form === 2 && on.resume.level === 5 && on.resume.points === 0, "from this level starts that level at score 0");
+const onFirst = restartPlan(true, 1, 0);
+assert(onFirst.level === 1 && onFirst.resume === null, "level 1 with the switch on matches the default");
+
+assert(/if \(restartAt\) \{\s*const at = restartAt;\s*restartAt = 0;\s*latency\.arm\("restart", at, now\);\s*restart\(\);\s*jumpHeld = 0;\s*latency\.markSim\("restart", now\)/.test(main), "restart→playable is stamped on the local reset, in that same turn");
+assert(main.includes('line("restart", "restart→playable")'), "?stats names restart→playable");
+assert(main.includes("gapLine("), "the over screen prints the gap");
+assert(main.includes('"Not yet"'), "the button says it is not ready");
+assert(main.includes('classList.toggle("wait"'), "the button keeps a not-ready look");
+assert(main.includes("overKeyAction(kind, at, overAt)"), "Space and Enter ask the guard");
+assert(main.includes("input.quiet"), "a restart drops the keys that were already down");
+assert(inputSrc.includes("function quiet()"), "quiet clears the jump level");
+assert(main.includes('localStorage.getItem(RESTART_HERE_KEY) === "1"'), "from this level is off unless the setting says so");
+const clickAt = main.indexOf('playAgainBtn.addEventListener("click"');
+assert(clickAt > 0, "the play-again button has a click path");
+const click = main.slice(clickAt, clickAt + 220);
+assert(click.includes("requestRestart") && !click.includes("overReady") && !click.includes("overKeyAction"), "the button does not wait out the guard");
+const againAt = main.indexOf('againBtn.addEventListener("click"');
+const againClick = main.slice(againAt, againAt + 180);
+assert(againClick.includes("requestRestart") && !againClick.includes("overKeyAction"), "the Restart button is immediate");
+assert(!main.includes('if (inp.restart) {\n    restart();'), "R is not a second unmeasured restart");
+
+console.log("latency ok  keyboard software p95 " + p95.toFixed(3) + " ms  restart software p95 " + restartSoftP95.toFixed(3) + " ms  restart shown p95 " + restartShownP95.toFixed(3) + " ms");
