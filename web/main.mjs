@@ -19,6 +19,7 @@ import { validThing } from "./thing.mjs";
 import { installThingHud } from "./thinghud.mjs";
 import { adoptDecision, loadWorld, paintWorld, saveWorld } from "./world.mjs";
 import { gapLine, overKeyAction, overKeyKind, overReady, restartPlan } from "./over.mjs";
+import { nextHear } from "./cue.mjs";
 
 const canvas = document.getElementById("view");
 const scoreEl = document.getElementById("score");
@@ -2343,6 +2344,10 @@ function paintStats() {
     return `${name} p50 ${n0(row.p50)} p95 ${n0(row.p95)} (raf p50 ${n0(row.consumeP50)} p95 ${n0(row.consumeP95)}, sim p50 ${n0(row.simP50)} p95 ${n0(row.simP95)}, paint p50 ${n0(row.paintP50)} p95 ${n0(row.paintP95)})`;
   };
   const audioMs = audio.outputLatency == null ? "n/a" : (audio.outputLatency * 1000).toFixed(0) + " ms";
+  const sfx = audio.sfxTiming ? audio.sfxTiming() : null;
+  const sfxLine = !sfx || !sfx.n
+    ? "sfx —"
+    : `sfx p50 ${sfx.p50.toFixed(1)} p95 ${sfx.p95.toFixed(1)}  block ${sfx.blockMs.toFixed(0)} ms`;
   statsEl.hidden = false;
   statsEl.classList.toggle("late", !!lag.late);
   statsEl.textContent = [
@@ -2352,6 +2357,7 @@ function paintStats() {
     line("lane"),
     line("restart", "restart→playable"),
     `audio out ${audioMs}  budget ${LATENCY_BUDGET_MS} ms`,
+    sfxLine,
   ].join("\n");
 }
 
@@ -2411,10 +2417,32 @@ if (qualityBtn && qualityMenu) {
     paintQuality();
   });
 }
+const HEAR_KEY = "lumen-hear";
+function readHear() {
+  try {
+    const stored = localStorage.getItem(HEAR_KEY);
+    if (stored === "music" || stored === "mute") return stored;
+  } catch {
+    /* a private window can refuse the setting */
+  }
+  return "all";
+}
+function paintHear(mode) {
+  if (!muteBtn) return;
+  const label = mode === "mute" ? "×" : mode === "music" ? "♫" : "♪";
+  const name = mode === "mute" ? "Muted" : mode === "music" ? "Music only" : "All sound";
+  muteBtn.textContent = label;
+  muteBtn.setAttribute("aria-label", name);
+  muteBtn.setAttribute("aria-pressed", mode === "all" ? "false" : "true");
+}
+let hearMode = readHear();
+audio.setHear(hearMode);
+paintHear(hearMode);
 muteBtn.addEventListener("click", () => {
-  const next = !audio.muted;
-  audio.setMuted(next);
-  muteBtn.setAttribute("aria-pressed", next ? "true" : "false");
+  hearMode = nextHear(hearMode);
+  try { localStorage.setItem(HEAR_KEY, hearMode); } catch { /* ignore */ }
+  audio.setHear(hearMode);
+  paintHear(hearMode);
 });
 const volumeEl = document.getElementById("volume");
 const openingVolume = volumeFromStore(localStorage.getItem("lumen-volume"));
