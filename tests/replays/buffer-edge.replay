@@ -1,0 +1,68 @@
+;
+; Buffer boundary. Jump: on-time still leaves the ground, one-late does not.
+; Slide: the same counts, posed onto a gate. On-time ducks it. One-late hits it.
+name buffer-edge
+run on-time
+speed 8
+air 0
+piece 1 0 80 0.45 0
+start 1 8 0 0
+at 0 jump
+pose 7 0 0
+expect 0 1.133333 7.991111 -0.533333 ok
+expect 1 1.266667 7.973333 -1.066667 ok
+expect 2 1.400000 7.946667 -1.600000 ok
+expect 3 1.533333 7.911111 -2.133333 ok
+expect 4 1.666667 7.866667 -2.666667 ok
+expect 5 1.800000 7.813333 -3.200000 ok
+expect 6 1.933333 7.751111 -3.733333 ok
+expect 7 2.066667 0.062222 3.733333 ok
+run one-late
+speed 8
+air 0
+piece 1 0 80 0.45 0
+start 1 8 0 0
+at 0 jump
+pose 8 0 0
+expect 0 1.133333 7.991111 -0.533333 ok
+expect 1 1.266667 7.973333 -1.066667 ok
+expect 2 1.400000 7.946667 -1.600000 ok
+expect 3 1.533333 7.911111 -2.133333 ok
+expect 4 1.666667 7.866667 -2.666667 ok
+expect 5 1.800000 7.813333 -3.200000 ok
+expect 6 1.933333 7.751111 -3.733333 ok
+expect 7 2.066667 7.680000 -4.266667 ok
+expect 8 2.200000 0.000000 0.000000 ok
+run slide-on-time
+speed 8
+air 0
+piece 1 0 80 0.45 0
+piece 4 1.716667 0.7 0.34 0.66
+start 1 8 0 0
+at 0 slide
+pose 7 0 0
+expect 0 1.133333 7.991111 -0.533333 ok
+expect 1 1.266667 7.973333 -1.066667 ok
+expect 2 1.400000 7.946667 -1.600000 ok
+expect 3 1.533333 7.911111 -2.133333 ok
+expect 4 1.666667 7.866667 -2.666667 ok
+expect 5 1.800000 7.813333 -3.200000 ok
+expect 6 1.933333 7.751111 -3.733333 ok
+expect 7 2.066667 0.000000 0.000000 ok
+run slide-one-late
+speed 8
+air 0
+piece 1 0 80 0.45 0
+piece 4 1.850000 0.7 0.34 0.66
+start 1 8 0 0
+at 0 slide
+pose 8 0 0
+expect 0 1.133333 7.991111 -0.533333 ok
+expect 1 1.266667 7.973333 -1.066667 ok
+expect 2 1.400000 7.946667 -1.600000 ok
+expect 3 1.533333 7.911111 -2.133333 ok
+expect 4 1.666667 7.866667 -2.666667 ok
+expect 5 1.800000 7.813333 -3.200000 ok
+expect 6 1.933333 7.751111 -3.733333 ok
+expect 7 2.066667 7.680000 -4.266667 ok
+expect 8 2.200000 0.000000 0.000000 bump

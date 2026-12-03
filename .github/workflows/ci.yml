@@ -65,6 +65,7 @@ jobs:
           node --check scripts/smoke.mjs
           node --check scripts/check-sim.mjs
           node --check scripts/check-feel.mjs
+          node --check scripts/check-replay.mjs
           node --check scripts/check-lanes.mjs
           node --check scripts/mock-llm-e2e.mjs
           node --check scripts/check-contrast.mjs
@@ -94,6 +95,8 @@ jobs:
         run: node scripts/check-sim.mjs
       - name: Feel table, tune rollback, and the twin trace
         run: node scripts/check-feel.mjs
+      - name: Feel replays and window assertions
+        run: node scripts/check-replay.mjs
       - name: Left moves toward screen-left
         run: node scripts/check-lanes.mjs
       - name: Pink garden keeps obstacle contrast
