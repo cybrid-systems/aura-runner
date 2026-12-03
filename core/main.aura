@@ -5823,7 +5823,8 @@
   (let ((parsed (parse-seed (hash-ref msg "seed" #f))))
     (world-trunk!)
     (if parsed (set! seed parsed) #f)
-    (try (begin (reset-run!) (take-hello-venue! msg))
+    ; A resume row starts that level. Without one this is still a fresh level 1.
+    (try (begin (reset-run!) (resume-run! msg) (take-hello-venue! msg))
          (catch (e) #f))
     (try (if (hash? edsl-spec) #f (sky-advance! #f)) (catch (e) #f))
     (send-welcome! c)

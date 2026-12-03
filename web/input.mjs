@@ -251,5 +251,23 @@ export function createInput(el) {
     return out;
   }
 
-  return { consume, jump, slide, lane };
+  // A restart drops the mash that killed the run. A key that is still
+  // physically down does not become a jump of the next run.
+  function quiet() {
+    edges.jump = 0;
+    edges.slide = 0;
+    edges.lane = 0;
+    edges.restart = 0;
+    edges.jumpAt = 0;
+    edges.slideAt = 0;
+    edges.laneAt = 0;
+    edges.restartAt = 0;
+    keyJump = 0;
+    touchJump = 0;
+    gesture = null;
+    touchId = null;
+    padJump = 0;
+  }
+
+  return { consume, jump, slide, lane, quiet };
 }

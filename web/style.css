@@ -269,17 +269,46 @@ html, body {
   font-weight: 800;
 }
 #over-best[hidden] { display: none; }
+#over-gap {
+  margin: 12px 0 0;
+  font-size: 22px;
+  font-weight: 800;
+  color: #b4532a;
+}
+#over-gap[hidden] { display: none; }
 #play-again {
   margin-top: 18px;
-  height: 56px;
-  padding: 0 28px;
+  min-width: min(100%, 280px);
+  height: 72px;
+  padding: 0 36px;
   border: 0;
   border-radius: 999px;
   background: #f0a04b;
   color: #5c3414;
-  font: 800 22px/1 ui-rounded, "Segoe UI", system-ui, sans-serif;
+  font: 800 28px/1 ui-rounded, "Segoe UI", system-ui, sans-serif;
   cursor: pointer;
   box-shadow: 0 8px 18px rgba(92, 52, 20, 0.16);
+}
+#play-again.wait {
+  background: #e4d2b6;
+  color: #8a6240;
+  box-shadow: none;
+}
+#restart-here {
+  display: block;
+  margin: 14px auto 0;
+  height: 40px;
+  padding: 0 16px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: #8a5a32;
+  font: 800 15px/1 ui-rounded, "Segoe UI", system-ui, sans-serif;
+  cursor: pointer;
+}
+#restart-here[aria-pressed="true"] {
+  background: #ffe08a;
+  color: #5c3414;
 }
 #ward.boost {
   color: #ffe08a;
@@ -779,7 +808,7 @@ html, body {
   color: #8a5a32;
 }
 #card-share[hidden] { display: none; }
-#motion:focus-visible, #mute:focus-visible, #volume:focus-visible, #quality-btn:focus-visible, #quality-menu button:focus-visible, #badge:focus-visible, #model:focus-visible, #again:focus-visible, #play-again:focus-visible, #cards-open:focus-visible, #cards-use:focus-visible, #cards-share:focus-visible, .card:focus-visible, #note-list button:focus-visible, .primer-open:focus-visible, #primer-try:focus-visible, #primer-text:focus-visible {
+#motion:focus-visible, #mute:focus-visible, #volume:focus-visible, #quality-btn:focus-visible, #quality-menu button:focus-visible, #badge:focus-visible, #model:focus-visible, #again:focus-visible, #play-again:focus-visible, #restart-here:focus-visible, #cards-open:focus-visible, #cards-use:focus-visible, #cards-share:focus-visible, .card:focus-visible, #note-list button:focus-visible, .primer-open:focus-visible, #primer-try:focus-visible, #primer-text:focus-visible {
   outline: 3px solid white;
   outline-offset: 3px;
 }

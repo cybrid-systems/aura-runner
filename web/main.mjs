@@ -18,6 +18,7 @@ import { installWish, mentionsSong } from "./wish.mjs";
 import { validThing } from "./thing.mjs";
 import { installThingHud } from "./thinghud.mjs";
 import { adoptDecision, loadWorld, paintWorld, saveWorld } from "./world.mjs";
+import { gapLine, overKeyAction, overKeyKind, overReady, restartPlan } from "./over.mjs";
 
 const canvas = document.getElementById("view");
 const scoreEl = document.getElementById("score");
@@ -56,7 +57,9 @@ const overLevelEl = document.getElementById("over-level");
 const overMultEl = document.getElementById("over-mult");
 const overRaceEl = document.getElementById("over-race");
 const overBestEl = document.getElementById("over-best");
+const overGapEl = document.getElementById("over-gap");
 const playAgainBtn = document.getElementById("play-again");
+const restartHereBtn = document.getElementById("restart-here");
 
 const params = new URLSearchParams(location.search);
 const reducedPref = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
@@ -158,6 +161,7 @@ const WARD_WAIT = 9;
 let wardReady = true;
 let wardLeft = 0;
 const RECORD_KEY = "lumen-record";
+const RESTART_HERE_KEY = "lumen-restart-here";
 const LOOTS = new Set(["coin", "star", "gem", "blossom", "apple"]);
 let provider = "";
 let modelName = "";
@@ -214,6 +218,8 @@ let hearts = heartsBlank();
 let heartsShown = -1;
 let hurtUntil = 0;
 let runOver = false;
+let overAt = 0;
+let restartAt = 0;
 let runBestCombo = 1;
 let levelComboHeart = false;
 let playerWins = 0;
@@ -222,7 +228,7 @@ let winStreak = 0;
 let lastPlace = 0;
 let duel = "";
 let poseHold = false;
-let bestAtStart = { points: 0, level: 1, combo: 0 };
+let bestAtStart = { points: 0, level: 1, combo: 0, meters: 0 };
 const nearSeen = new Set();
 const toastQ = [];
 let toastUntil = 0;
@@ -819,6 +825,12 @@ function applySky(msg) {
   if (Number.isInteger(msg.propshift)) propShift = Math.abs(msg.propshift);
 }
 
+function clampMeters(v) {
+  const n = typeof v === "number" ? v : Number(v);
+  if (!Number.isFinite(n) || n <= 0) return 0;
+  return Math.min(1000000, n);
+}
+
 function clampInt(v, lo, hi, fallback) {
   const n = typeof v === "number" ? v : Number(v);
   if (!Number.isFinite(n)) return fallback;
@@ -828,7 +840,7 @@ function clampInt(v, lo, hi, fallback) {
 function blankRecord() {
   return {
     level: 1, form: 0, points: 0, grade: 1, bank: 0, bestLevel: 1, bestPoints: 0,
-    bestCombo: 0, cleanRuns: 0, crests: 0, mult: 1, biome: "garden", mood: "day",
+    bestMeters: 0, bestCombo: 0, cleanRuns: 0, crests: 0, mult: 1, biome: "garden", mood: "day",
     playerWins: 0, rivalWins: 0, bestStreak: 0,
   };
 }
@@ -842,6 +854,7 @@ function sanitizeRecord(raw) {
   const bank = clampInt(raw.bank, 0, 99, 0);
   const bestLevel = Math.max(clampInt(raw.bestLevel, 1, 40, 1), level);
   const bestPoints = Math.max(clampInt(raw.bestPoints, 0, 500000, 0), points);
+  const bestMeters = Math.max(clampMeters(raw.bestMeters), 0);
   const bestCombo = clampInt(raw.bestCombo, 0, 99, 0);
   const cleanRuns = clampInt(raw.cleanRuns, 0, 9999, 0);
   const crests = clampInt(raw.crests, 0, 9999, 0);
@@ -853,7 +866,7 @@ function sanitizeRecord(raw) {
   const rivalWinsN = clampInt(raw.rivalWins, 0, 9999, 0);
   const bestStreak = clampInt(raw.bestStreak, 0, 999, 0);
   return {
-    level, form, points, grade, bank, bestLevel, bestPoints, bestCombo, cleanRuns, crests,
+    level, form, points, grade, bank, bestLevel, bestPoints, bestMeters, bestCombo, cleanRuns, crests,
     mult, biome, mood, spec, playerWins: playerWinsN, rivalWins: rivalWinsN, bestStreak,
   };
 }
@@ -937,6 +950,7 @@ function sameRecord(a, b) {
   return a.level === b.level && a.form === b.form && a.points === b.points
     && a.grade === b.grade && a.bank === b.bank
     && a.bestLevel === b.bestLevel && a.bestPoints === b.bestPoints
+    && Math.abs((a.bestMeters || 0) - (b.bestMeters || 0)) < 0.05
     && a.bestCombo === b.bestCombo && a.cleanRuns === b.cleanRuns && a.crests === b.crests
     && a.mult === b.mult && a.biome === b.biome && a.mood === b.mood
     && specMark(a) === specMark(b)
@@ -955,6 +969,7 @@ function syncRecord() {
     bank: clampInt(gradeBank, 0, 99, 0),
     bestLevel: Math.max(record.bestLevel, clampInt(levelN, 1, 40, 1)),
     bestPoints: Math.max(record.bestPoints, points),
+    bestMeters: record.bestMeters || 0,
     bestCombo: Math.max(record.bestCombo | 0, levelMaxCombo | 0),
     cleanRuns: record.cleanRuns | 0,
     crests: record.crests | 0,
@@ -1495,24 +1510,45 @@ window.__lumenFramePeek = () => {
   };
 };
 
+function restartHereOn() {
+  try {
+    return localStorage.getItem(RESTART_HERE_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+
+function requestRestart(eventAt) {
+  if (restartAt) return;
+  restartAt = Number.isFinite(eventAt) && eventAt > 0 ? eventAt : performance.now();
+}
+
 function restart() {
+  const plan = restartPlan(restartHereOn(), levelN, formN);
+  const fromHere = !!plan.resume;
+  const venue = venueId(params.get("venue")) ? params.get("venue") : "";
+  const moodPick = params.get("mood") && MOODS.has(params.get("mood")) ? params.get("mood") : "";
+  const keptBiome = record.biome;
+  const keptMood = record.mood;
+  const keptSpec = record.spec;
   freshRun = true;
   if (booted) {
     record = {
-      level: 1,
-      form: 0,
+      level: plan.level,
+      form: plan.form,
       points: 0,
       grade: 1,
       bank: 0,
       bestLevel: record.bestLevel,
       bestPoints: record.bestPoints,
+      bestMeters: record.bestMeters || 0,
       bestCombo: record.bestCombo | 0,
       cleanRuns: record.cleanRuns | 0,
       crests: record.crests | 0,
       mult: 1,
-      biome: venueId(params.get("venue")) ? params.get("venue") : "garden",
-      spec: null,
-      mood: params.get("mood") && MOODS.has(params.get("mood")) ? params.get("mood") : "day",
+      biome: fromHere && !venue ? keptBiome : (venue || "garden"),
+      spec: fromHere && !venue ? keptSpec : null,
+      mood: fromHere && !moodPick ? keptMood : (moodPick || "day"),
       playerWins: record.playerWins | 0,
       rivalWins: record.rivalWins | 0,
       bestStreak: record.bestStreak | 0,
@@ -1524,13 +1560,31 @@ function restart() {
   toastQ.length = 0;
   lastCue = "";
   toastUntil = 0;
-  showCue("From the start");
+  showCue(fromHere ? "Level " + plan.level : "From the start");
   resetLocal();
+  if (fromHere) {
+    levelN = plan.level;
+    formN = plan.form;
+    if (paceEl) paceEl.textContent = "Level " + levelN + " · Speed " + Math.round(rules.speed);
+  }
+  if (input.quiet) input.quiet();
+  jumpHeld = 0;
   poseHold = false;
   snapshotBest();
   paintHearts();
+  paintAgainReady(performance.now());
   if (connected && ws && ws.readyState === 1) {
     const again = { op: "restart", seed };
+    if (fromHere) {
+      again.resume = {
+        level: plan.resume.level,
+        form: plan.resume.form,
+        points: 0,
+        biome: record.biome,
+        mood: record.mood,
+      };
+      if (record.spec && record.spec.recipe === "mix") again.resume.spec = record.spec;
+    }
     if (params.get("venue")) again.venue = params.get("venue");
     if (params.get("mood")) again.mood = params.get("mood");
     ws.send(JSON.stringify(again));
@@ -1662,9 +1716,13 @@ function frame(now) {
   if (inp.jump) latency.arm("jump", inp.jumpAt, now);
   if (inp.slide) latency.arm("slide", inp.slideAt, now);
   if (inp.lane) latency.arm("lane", inp.laneAt, now);
-  if (inp.restart) latency.arm("restart", inp.restartAt, now);
-  if (inp.restart) {
+  if (inp.restart) requestRestart(inp.restartAt || now);
+  if (restartAt) {
+    const at = restartAt;
+    restartAt = 0;
+    latency.arm("restart", at, now);
     restart();
+    jumpHeld = 0;
     latency.markSim("restart", now);
   } else if (alive && !runOver && !poseHold) {
     // A hit freezes the prediction. Input waits with a timestamp and the
@@ -1867,6 +1925,7 @@ function frame(now) {
   paintHearts();
   paintRace();
   window.__lumenFreeze = { left: freezeLeft, x: player[0] };
+  paintAgainReady(now);
   if (renderer) {
     try {
       renderer.resize();
@@ -1993,6 +2052,7 @@ function snapshotBest() {
     level: record.bestLevel | 0,
     combo: record.bestCombo | 0,
     mult: record.mult | 1,
+    meters: record.bestMeters || 0,
   };
 }
 
@@ -2114,12 +2174,29 @@ function paintOver(best) {
     overRaceEl.textContent = line;
   }
   if (overBestEl) overBestEl.hidden = !best;
+  const gap = gapLine(
+    { points: bestAtStart.points | 0, meters: bestAtStart.meters || 0, level: bestAtStart.level | 0 },
+    { points: score, meters: player[0], level: levelN },
+  );
+  if (overGapEl) {
+    overGapEl.hidden = !gap;
+    overGapEl.textContent = gap;
+  }
   overEl.hidden = false;
+}
+
+function paintAgainReady(now) {
+  if (!playAgainBtn) return;
+  const waiting = runOver && !overReady(now, overAt);
+  playAgainBtn.classList.toggle("wait", waiting);
+  const label = waiting ? "Not yet" : "Play Again";
+  if (playAgainBtn.textContent !== label) playAgainBtn.textContent = label;
 }
 
 function settleOver() {
   if (runOver) return;
   runOver = true;
+  overAt = performance.now();
   hurtUntil = 0;
   player[11] = 0;
   player[12] = 0;
@@ -2130,6 +2207,13 @@ function settleOver() {
     || runBestCombo > Math.max(1, bestAtStart.combo | 0)
     || runMult > Math.max(1, bestAtStart.mult | 1);
   paintOver(best);
+  const far = player[0];
+  if (booted && far > (record.bestMeters || 0) + 0.5) {
+    record.bestMeters = far;
+    writeRecord();
+    paintRecord();
+  }
+  paintAgainReady(overAt);
   if (playAgainBtn) playAgainBtn.focus();
 }
 
@@ -2251,11 +2335,12 @@ function paintStats() {
   const p = (q) => copy[Math.min(n - 1, Math.floor(q * (n - 1)))] || 0;
   const lag = latency.summary();
   window.__lumenLatency = lag;
-  const line = (kind) => {
+  const line = (kind, label) => {
     const row = lag[kind];
-    if (!row || !row.n) return kind + " —";
+    const name = label || kind;
+    if (!row || !row.n) return name + " —";
     const n0 = (v) => v.toFixed(0);
-    return `${kind} p50 ${n0(row.p50)} p95 ${n0(row.p95)} (raf p50 ${n0(row.consumeP50)} p95 ${n0(row.consumeP95)}, sim p50 ${n0(row.simP50)} p95 ${n0(row.simP95)}, paint p50 ${n0(row.paintP50)} p95 ${n0(row.paintP95)})`;
+    return `${name} p50 ${n0(row.p50)} p95 ${n0(row.p95)} (raf p50 ${n0(row.consumeP50)} p95 ${n0(row.consumeP95)}, sim p50 ${n0(row.simP50)} p95 ${n0(row.simP95)}, paint p50 ${n0(row.paintP50)} p95 ${n0(row.paintP95)})`;
   };
   const audioMs = audio.outputLatency == null ? "n/a" : (audio.outputLatency * 1000).toFixed(0) + " ms";
   statsEl.hidden = false;
@@ -2265,7 +2350,7 @@ function paintStats() {
     line("jump"),
     line("slide"),
     line("lane"),
-    line("restart"),
+    line("restart", "restart→playable"),
     `audio out ${audioMs}  budget ${LATENCY_BUDGET_MS} ms`,
   ].join("\n");
 }
@@ -2349,27 +2434,53 @@ modelBtn.addEventListener("click", () => {
   ws.send(JSON.stringify({ op: "provider", name: next }));
 });
 if (againBtn) {
-  againBtn.addEventListener("click", () => {
+  againBtn.addEventListener("click", (e) => {
     audio.unlock();
-    restart();
+    requestRestart(e.timeStamp);
   });
 }
 if (playAgainBtn) {
-  playAgainBtn.addEventListener("click", () => {
+  playAgainBtn.addEventListener("click", (e) => {
     audio.unlock();
-    restart();
+    requestRestart(e.timeStamp);
+  });
+}
+function paintRestartHere() {
+  if (!restartHereBtn) return;
+  const on = restartHereOn();
+  restartHereBtn.setAttribute("aria-pressed", on ? "true" : "false");
+}
+paintRestartHere();
+if (restartHereBtn) {
+  restartHereBtn.addEventListener("click", () => {
+    try {
+      localStorage.setItem(RESTART_HERE_KEY, restartHereOn() ? "0" : "1");
+    } catch {
+      /* a private window can refuse the setting */
+    }
+    paintRestartHere();
   });
 }
 window.addEventListener("keydown", (e) => {
   if (!runOver) return;
   if (e.repeat) return;
-  if (e.code !== "Space" && e.code !== "Enter" && e.key !== " ") return;
   const tag = e.target && e.target.tagName;
   if (tag === "INPUT" || tag === "TEXTAREA") return;
-  e.preventDefault();
-  e.stopImmediatePropagation();
-  audio.unlock();
-  restart();
+  const kind = overKeyKind(e.code, e.key);
+  if (!kind) return;
+  const at = e.timeStamp > 0 ? e.timeStamp : performance.now();
+  const action = overKeyAction(kind, at, overAt);
+  if (action === "drop") {
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    return;
+  }
+  if (action === "restart") {
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    audio.unlock();
+    requestRestart(at);
+  }
 }, true);
 window.addEventListener("pagehide", () => syncRecord());
 snapshotBest();
@@ -2396,7 +2507,7 @@ window.__lumenPose = (opts) => {
   if (o.over) {
     runOver = false;
     if (o.best) {
-      bestAtStart = { points: 0, level: 1, combo: 0 };
+      bestAtStart = { points: 0, level: 1, combo: 0, meters: 0 };
     }
     settleOver();
     if (!o.best && overBestEl) overBestEl.hidden = true;

@@ -59,3 +59,15 @@ The tick carries one `held` field, shared with a later variable jump that this c
 `tests/phys_test.aura` is a fixed pose. It is not a recorded replay. `N` is `round(seconds · 60)`. The printed lines were `buf-n 8`, `buf-hit 1`, `buf-late 1`, `slide-hit 1`, `slide-late 1`, `coy-n 7`, `coy-delay 6`, `coy-ok 1`, `hold-land 6`, `hold-jump 7`, `hold-next 1`, `hold-rel 1`, `hold-chain 1`, `hold-stand 1`. A press 8 frames before the landing step jumps. The 9th frame does not. The slide buffer uses that same 8-frame window. The first step that already starts over the gap is frame 0 of the coyote count. A press on frame 6 of that count still jumps. Frame 7 does not. `round(0.12 · 60)` is 7, so the measured delay is one frame inside that count. The held key lands on frame 6 and jumps on frame 7. Releasing before that frame does not jump. Eight held steps on the ground do not hop. A second hop comes only after another landing.
 
 `node scripts/check-sim.mjs` matches those lines. The open-ground lines above them are unchanged. No browser recording of this window has been made.
+
+## Death to restart
+
+`?stats` prints `restart→playable`. The clock starts at `event.timeStamp` of the restart (R, Space, Enter, or the play-again button). The local reset runs in that same animation frame and does not wait for the core's reply. `paint` is the next animation frame, which is the first frame that can take input after that picture. The total is that shown bound.
+
+`node scripts/check-latency.mjs` builds the same 60 Hz schedule as the keyboard jump. On that schedule the restart software segment (event to the local reset) had p95 15.556 ms, and the shown bound (event to the next frame) had p95 32.222 ms. Both are under 0.5 s. The script does not launch a browser. These are not glass-to-photon numbers.
+
+Space and Enter are ignored for 400 ms after the over screen appears. The jump key is swallowed for that same window, so those presses are not jumps of the next run. The play-again button says "Not yet" and stays clickable. R and either restart button are immediate. 400 ms is the value chosen inside 0.3–0.5 s. It has not been playtested. The script's ten Spaces inside the window leave the over screen up, and the first Space after it restarts once.
+
+When a stored best is ahead, the card says how far short the run was, in points, meters, or level. Meters are the best distance saved at the end of an earlier run. A record from before this change has no distance until a run ends. A run with no stored best leaves the line hidden.
+
+"From this level" is a setting, stored as `lumen-restart-here`. It is off unless that value is `1`. Off, a restart is still level 1, score 0, the cue "From the start", and the message has no resume row. On, a death past level 1 starts that level over at score 0, on a new road, and the core receives a resume row. Level 1 with the switch on matches the default. This has not been playtested. The default was left on level 1.
