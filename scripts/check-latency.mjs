@@ -4,6 +4,7 @@
 import { readFileSync } from "node:fs";
 import { GESTURE, gestureSample, gestureStart } from "../web/input.mjs";
 import { LATENCY_BUDGET_MS, SOFTWARE_FRAME_MS, createLatency, percentile } from "../web/latency.mjs";
+import { DT, makePlayer, pressJump, rulesOf, step } from "../web/sim.mjs";
 
 function fail(msg) {
   throw new Error(msg);
@@ -83,22 +84,86 @@ const cancelled = play([
 ]);
 assert(cancelled.jumps === 0, "a cancelled touch does not jump");
 
+// Flat road, same rules as the golden jumper. The runner stands on it.
+const RULES = rulesOf(32, 11.2, 5, 0.48, 0.12, 0.12);
+const FLAT = [[1, 0, 80, 0.45, 0]];
+
+function jumpTaken(p) {
+  const before = p[2];
+  pressJump(p);
+  step(p, FLAT, RULES, DT);
+  return before <= 0 && p[2] > 0 && p[1] > 0;
+}
+
+const idle = makePlayer(1);
+const idleBefore = idle[2];
+step(idle, FLAT, RULES, DT);
+assert(!(idleBefore <= 0 && idle[2] > 0), "standing on the flat road is not a jump");
+
+// Event stamps fall inside a 60 Hz frame and are consumed on the next
+// boundary, which is the steady keyboard path. The sample is recorded
+// only after the twin's step leaves the ground. A hitch is separate:
+// extra physics steps still stamp the sim at that same animation frame.
 const book = createLatency();
 const frame = SOFTWARE_FRAME_MS;
-const software = [];
-for (let i = 0; i < 40; i++) {
+const samples = 60;
+const expected = [];
+for (let i = 0; i < samples; i++) {
   const frameStart = i * frame;
-  const eventAt = frameStart + ((i * 7) % frame);
   const consumedAt = frameStart + frame;
+  const eventAt = frameStart + ((i + 1) / samples) * frame;
+  expected.push({ eventAt, consumedAt });
+  book.closePaint(consumedAt);
+  const player = makePlayer(1);
+  assert(player[2] <= 0, "the runner starts at rest");
   book.arm("jump", eventAt, consumedAt);
+  assert(jumpTaken(player), "the consuming frame's step leaves the ground");
   book.markSim("jump", consumedAt);
-  book.closePaint(consumedAt + frame);
-  const row = book.rows()[book.rows().length - 1];
-  software.push(row.simAt - row.eventAt);
-  assert(row.eventAt === eventAt, "the sample keeps the event stamp");
+}
+book.closePaint(expected[samples - 1].consumedAt + frame);
+const rows = book.rows();
+assert(rows.length === samples, "every jump was presented");
+const software = [];
+for (let i = 0; i < rows.length; i++) {
+  const lag = rows[i].simAt - rows[i].eventAt;
+  software.push(lag);
+  assert(rows[i].eventAt === expected[i].eventAt, "the sample keeps the event stamp");
+  assert(rows[i].consumedAt === expected[i].consumedAt, "the sample keeps the consuming frame");
+  assert(rows[i].simAt === expected[i].consumedAt, "sim is stamped on the consuming frame");
+  assert(lag >= 0 && lag <= frame + 1e-6, "sample " + i + " lag " + lag);
 }
 const p95 = percentile(software, 0.95);
 assert(p95 <= frame + 1e-6, "keyboard jump software p95 " + p95 + " ms");
+const jumped = book.summary();
+assert(jumped.jump.n === samples, "summary counts the jumps");
+assert(jumped.jump.simP50 <= 1e-6 && jumped.jump.simP95 <= 1e-6, "the sim segment stays inside the consuming frame");
+
+const hitch = createLatency();
+const hitchEvent = 1000;
+const hitchFrame = hitchEvent + 40;
+hitch.closePaint(hitchFrame);
+hitch.arm("jump", hitchEvent, hitchFrame);
+const runner = makePlayer(1);
+let acc = Math.min(0.25, 0.05);
+let guard = 0;
+let marked = 0;
+pressJump(runner);
+while (acc >= DT && guard < 4) {
+  const before = runner[2];
+  step(runner, FLAT, RULES, DT);
+  if (before <= 0 && runner[2] > 0) {
+    hitch.markSim("jump", hitchFrame);
+    marked += 1;
+  }
+  acc -= DT;
+  guard += 1;
+}
+assert(marked === 1, "a hitch marks the jump once");
+assert(guard >= 2, "a 50 ms frame takes more than one physics step");
+hitch.closePaint(hitchFrame + frame);
+const hitchRow = hitch.rows()[0];
+assert(hitchRow && hitchRow.simAt === hitchFrame, "a hitch still stamps sim at the animation frame");
+assert(hitchRow.simAt - hitchRow.eventAt > frame, "the extra steps do not add a second sim wait");
 
 const late = createLatency();
 late.arm("jump", 0, 10);
@@ -106,15 +171,18 @@ late.markSim("jump", 20);
 late.closePaint(LATENCY_BUDGET_MS + 40);
 const sum = late.summary();
 assert(sum.jump.n === 1 && sum.jump.late, "a total past the budget is late");
-assert(Math.abs(sum.jump.consumeP95 - 10) < 1e-6, "event to rAF");
-assert(Math.abs(sum.jump.simP95 - 10) < 1e-6, "rAF to sim");
+assert(Math.abs(sum.jump.consumeP50 - 10) < 1e-6 && Math.abs(sum.jump.consumeP95 - 10) < 1e-6, "event to rAF");
+assert(Math.abs(sum.jump.simP50 - 10) < 1e-6 && Math.abs(sum.jump.simP95 - 10) < 1e-6, "rAF to sim");
+assert(Math.abs(sum.jump.paintP50 - (LATENCY_BUDGET_MS + 20)) < 1e-6, "sim to next rAF p50");
 assert(Math.abs(sum.jump.paintP95 - (LATENCY_BUDGET_MS + 20)) < 1e-6, "sim to next rAF");
 
 const main = readFileSync(new URL("../web/main.mjs", import.meta.url), "utf8");
 assert(main.includes('latency.arm("jump", inp.jumpAt, now)'), "jump lag starts at the event stamp");
+assert(main.includes('if (before <= 0 && player[2] > 0) latency.markSim("jump", now)'), "the sim stamp waits for the step that leaves the ground");
+assert(main.includes("raf p50"), "?stats shows each segment's p50");
 assert(!main.includes("inputAt = now"), "the rAF stamp is not the start of the sample");
 const audio = readFileSync(new URL("../web/audio.mjs", import.meta.url), "utf8");
 assert(audio.includes('latencyHint: "interactive"'), "audio context asks for interactive latency");
 assert(audio.includes("outputLatency"), "output latency is readable");
 
-console.log("latency ok");
+console.log("latency ok  keyboard software p95 " + p95.toFixed(3) + " ms");

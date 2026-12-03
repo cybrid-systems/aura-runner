@@ -77,13 +77,19 @@ export function createLatency(limit) {
         const kind = kinds[k];
         const mine = done.filter((row) => row.kind === kind && row.paintAt);
         const total = mine.map((row) => gap(row.paintAt, row.eventAt));
+        const consume = mine.map((row) => gap(row.consumedAt, row.eventAt));
+        const sim = mine.map((row) => gap(row.simAt, row.consumedAt));
+        const paint = mine.map((row) => gap(row.paintAt, row.simAt));
         out[kind] = {
           n: mine.length,
           p50: percentile(total, 0.5),
           p95: percentile(total, 0.95),
-          consumeP95: percentile(mine.map((row) => gap(row.consumedAt, row.eventAt)), 0.95),
-          simP95: percentile(mine.map((row) => gap(row.simAt, row.consumedAt)), 0.95),
-          paintP95: percentile(mine.map((row) => gap(row.paintAt, row.simAt)), 0.95),
+          consumeP50: percentile(consume, 0.5),
+          consumeP95: percentile(consume, 0.95),
+          simP50: percentile(sim, 0.5),
+          simP95: percentile(sim, 0.95),
+          paintP50: percentile(paint, 0.5),
+          paintP95: percentile(paint, 0.95),
           late: mine.length > 0 && percentile(total, 0.95) > LATENCY_BUDGET_MS,
         };
       }
