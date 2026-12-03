@@ -1,7 +1,7 @@
 // Replay the Aura physics golden with web/sim.js. The two runtimes must
 // agree on the jump trace to the millimetre and on the pass/fail cases.
 import { readFileSync } from "node:fs";
-import { DT, bodyLane, makePlayer, mm, praiseClear, pressJump, pressLane, pressSlide, rulesOf, step } from "../web/sim.mjs";
+import { DT, bodyLane, collide, makePlayer, mm, praiseClear, pressJump, pressLane, pressSlide, rulesOf, step } from "../web/sim.mjs";
 import { NEAR_POINTS, NICE_POINTS, OVERTAKE_POINTS, challengeFor, challengeMet, nearMiss, overtake, skimmed, trackOvertake } from "../web/score.mjs";
 import { COMBO_HEART, HEART_IFRAME, HEARTS_MAX, heartsBlank, heartsHit, heartsRecover, heartsTick } from "../web/hearts.mjs";
 import { gateLine, raceGate, raceRead } from "../web/race.mjs";
@@ -236,6 +236,38 @@ for (let i = 0; i < 220; i++) {
   }
 }
 
+// Still pose. The pad is the value rulesOf stored, so a missing key
+// fails. Overlap is strict: 1 mm inside the pad, 1 cm outside it.
+const boxPad = rules["pickup-pad"];
+const boxHalf = rules.pw / 2;
+const pickupRight = 1 + boxHalf + boxPad;
+const hurtRight = 1 + boxHalf - rules.forgive;
+const pickupTop = rules.ph + boxPad;
+const slideTop = rules.sh - rules.forgive;
+const slideHurt = rules.sh - 2 * rules.forgive;
+function boxEvent(kind, x, y, h) {
+  const p = makePlayer(1);
+  const pieces = [
+    [1, 0, 40, 0.45, 0],
+    [kind, x, 0.42, h, y],
+  ];
+  return collide(p, pieces, rules);
+}
+const boxLines = [
+  `pad-rule ${boxPad > 0.099 && boxPad < 0.101 ? 1 : 0}`,
+  `slide-gate ${slideTop < 0.58 ? 1 : 0}`,
+  `slide-top ${mm(slideTop)}.0`,
+  `slide-hurt ${mm(slideHurt)}.0`,
+  `pad-hit ${boxEvent(5, pickupRight - 0.001, 0.4, 0.42)}`,
+  `pad-miss ${boxEvent(5, pickupRight + 0.01, 0.4, 0.42)}`,
+  `pad-up ${boxEvent(5, 0.8, pickupTop - 0.001, 0.42)}`,
+  `pad-above ${boxEvent(5, 0.8, pickupTop + 0.01, 0.42)}`,
+  `hurt-in ${boxEvent(3, hurtRight - 0.001, 0, 1.2)}`,
+  `hurt-out ${boxEvent(3, hurtRight + 0.001, 0, 1.2)}`,
+  `spring-in ${boxEvent(6, hurtRight - 0.001, 0, 1.2)}`,
+  `spring-out ${boxEvent(6, hurtRight + 0.001, 0, 1.2)}`,
+];
+
 const golden = readFileSync(new URL("../tests/phys_test.golden", import.meta.url), "utf8").trim().split("\n");
 const got = [
   ...lines,
@@ -276,6 +308,7 @@ const got = [
   `mag-off ${magStopped}`,
   `rich ${richScore}`,
   `mag-worth ${magWorth}`,
+  ...boxLines,
 ];
 // apex/air are analytic and already in the golden; compare the sim lines.
 const simGolden = golden.filter((l) => !l.startsWith("apex ") && !l.startsWith("air "));

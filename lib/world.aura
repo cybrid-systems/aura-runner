@@ -187,6 +187,8 @@
            (world-num-in? (hash-ref snap "hue" #f) 0.0 8.0)
            (world-num-in? (hash-ref snap "coyote" #f) 0.0 0.5)
            (world-num-in? (hash-ref snap "forgive" #f) 0.0 0.5)
+           ; Missing on an older snap. 0.10 is the starting pad.
+           (world-num-in? (hash-ref snap "pickup-pad" 0.10) 0.0 0.5)
            (world-num-in? air 0.0 1.0)
            (world-num-in? magnet 0.0 3.0)
            ; Gravity may be any legal band number. A primer edit of the
@@ -235,6 +237,7 @@
           "hue" (exact->inexact (hash-ref snap "hue" 0))
           "coyote" (exact->inexact (hash-ref snap "coyote" 0.12))
           "forgive" (exact->inexact (hash-ref snap "forgive" 0.12))
+          "pickup-pad" (exact->inexact (hash-ref snap "pickup-pad" 0.10))
           "motif" (world-str snap "motif")
           "scene" (world-str snap "scene")
           "pals" (world-str snap "pals")

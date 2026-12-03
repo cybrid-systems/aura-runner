@@ -28,11 +28,15 @@
 (define REF-SPEED 8.0)
 (define BEAT-S 1.3)
 (define REST-S 0.6)
-; One table for the live run and for play-review. Coyote and forgive
-; stay put while gravity, jump, slide and speed ease with the band.
+; One table for the live run and for play-review. Coyote, forgive and
+; the pickup pad stay put while gravity, jump, slide and speed ease
+; with the band. The pad is metres outside the visual box, on each
+; side. 0.10 is a starting value, not a playtest. The fairness reach
+; table in lib/coins.aura is the jump arc, and it does not read the pad.
 ; The list is gravity, jump, slide, speed.
 (define FEEL-COYOTE 0.12)
 (define FEEL-FORGIVE 0.12)
+(define FEEL-PICKUP-PAD 0.10)
 
 (define (feel-for b)
   (cond
@@ -50,7 +54,7 @@
 (define (feel-rules band)
   (let ((f (feel-for band)))
     (rules-of (feel-g f) (feel-jump f) (feel-speed f) (feel-slide f)
-              FEEL-COYOTE FEEL-FORGIVE)))
+              FEEL-COYOTE FEEL-FORGIVE 25.0 0.0 0.0 FEEL-PICKUP-PAD)))
 ; The camera looks one beat ahead: pace times 1.3 s. At 8 m/s that is
 ; 10.4 m, and at 14 m/s it is 18.2 m. Spare and the autopilot use that
 ; same distance, so the check matches the picture.
@@ -546,6 +550,7 @@
         "sh" (hash-ref rules "sh")
         "air" (hash-ref rules "air" 0.0)
         "magnet" (hash-ref rules "magnet" 0.0)
+        "pickup-pad" (hash-ref rules "pickup-pad" 0.10)
         "strict" #t))
 
 ; Run `budget` autopilot steps. Returns

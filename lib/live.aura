@@ -15,7 +15,7 @@
 (define default-scene
   "(garden (sky 0.55 0.72 0.95) (ground 0.42 0.68 0.38) (flower daisy 0.45) (light 0.82))")
 
-(define (hot-source g jump slide speed coyote forgive hue motif scene pals air magnet)
+(define (hot-source g jump slide speed coyote forgive hue motif scene pals air magnet pad)
   (string-append
     "(define (rule-gravity) " (num-src g) ")\n"
     "(define (rule-jump-v) " (num-src jump) ")\n"
@@ -23,6 +23,7 @@
     "(define (rule-run-speed) " (num-src speed) ")\n"
     "(define (rule-coyote-s) " (num-src coyote) ")\n"
     "(define (rule-forgive) " (num-src forgive) ")\n"
+    "(define (rule-pickup-pad) " (num-src pad) ")\n"
     "(define (rule-hue) " (num-src hue) ")\n"
     "(define (rule-double-jump) " (num-src air) ")\n"
     "(define (rule-magnet) " (num-src magnet) ")\n"

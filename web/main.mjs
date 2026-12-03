@@ -105,7 +105,7 @@ const player = makePlayer(1.2);
 let rules = rulesOf(32, 11.2, 8, 0.48, 0.12, 0.12);
 const paceParam = Number(params.get("pace"));
 if (paceParam >= 6 && paceParam <= 16) {
-  rules = rulesOf(rules.g, rules.jump, paceParam, rules.slide, rules.coyote, rules.forgive);
+  rules = rulesOf(rules.g, rules.jump, paceParam, rules.slide, rules.coyote, rules.forgive, rules["pickup-pad"]);
 }
 let pieces = [];
 const present = createPresent();
@@ -368,6 +368,7 @@ function applyRules(msg) {
     num(slide, rules.slide),
     num(msg.coyote, rules.coyote),
     num(msg.forgive, rules.forgive),
+    num(msg["pickup-pad"], rules["pickup-pad"]),
   );
   rules.air = num(msg.air, rules.air || 0);
   rules.magnet = num(msg.magnet, rules.magnet || 0);

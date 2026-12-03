@@ -128,6 +128,7 @@ export function snapOk(snap) {
     && numIn(snap.hue, 0, 8)
     && numIn(snap.coyote, 0, 0.5)
     && numIn(snap.forgive, 0, 0.5)
+    && numIn(snap["pickup-pad"] === undefined ? 0.1 : snap["pickup-pad"], 0, 0.5)
     && numIn(snap.air, 0, 1)
     && numIn(snap.magnet, 0, 3)
     && (deck.includes("double") ? near(snap.air, 1) : near(snap.air, 0))
@@ -172,6 +173,7 @@ export function cleanSnap(snap) {
     hue: snap.hue,
     coyote: snap.coyote,
     forgive: snap.forgive,
+    "pickup-pad": snap["pickup-pad"] === undefined ? 0.1 : snap["pickup-pad"],
     motif: snap.motif || "",
     scene: snap.scene || "",
     pals: snap.pals || "",

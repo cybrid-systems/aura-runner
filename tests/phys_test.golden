@@ -42,3 +42,15 @@ mag-still 1
 mag-off 1
 rich 40.0
 mag-worth 1
+pad-rule 1
+slide-gate 1
+slide-top 340.0
+slide-hurt 220.0
+pad-hit coin
+pad-miss ok
+pad-up coin
+pad-above ok
+hurt-in bump
+hurt-out ok
+spring-in spring
+spring-out ok
