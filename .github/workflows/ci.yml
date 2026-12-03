@@ -47,6 +47,7 @@ jobs:
           node --check web/post.mjs
           node --check web/feel.mjs
           node --check web/latency.mjs
+          node --check web/present.mjs
           node --check web/fallback.mjs
           node --check web/input.mjs
           node --check web/audio.mjs
@@ -65,6 +66,7 @@ jobs:
           node --check scripts/check-decay.mjs
           node --check scripts/check-shake.mjs
           node --check scripts/check-latency.mjs
+          node --check scripts/check-interp.mjs
           node --check scripts/check-edsl.mjs
           node --check scripts/check-edsl-e2e.mjs
           node --check scripts/check-run.mjs
@@ -94,6 +96,8 @@ jobs:
         run: node scripts/check-shake.mjs
       - name: Input lag software segment and touch commit
         run: node scripts/check-latency.mjs
+      - name: Fixed step picture stays smooth off 60 Hz
+        run: node scripts/check-interp.mjs
       - name: Biome EDSL view gate
         run: node scripts/check-edsl.mjs
       - name: Multiplier, venues, and voice state

@@ -1,0 +1,101 @@
+// Render pose between the previous physics step and the current one.
+// alpha = accumulator / DT, clamped to [0, 1]. The sim, the audio, and
+// the pose sent upstream stay on the current step. A snap copies the
+// current pose over the previous one so a teleport is not blended.
+
+export function clampAlpha(acc, dt) {
+  if (!(dt > 0)) return 0;
+  const a = acc / dt;
+  if (!(a > 0)) return 0;
+  if (a >= 1) return 1;
+  return a;
+}
+
+export function mixPose(prev, cur, alpha) {
+  const a = alpha > 0 ? (alpha < 1 ? alpha : 1) : 0;
+  const p = prev || cur || { x: 0, y: 0, lx: 0 };
+  const c = cur || p;
+  return {
+    x: p.x + (c.x - p.x) * a,
+    y: p.y + (c.y - p.y) * a,
+    lx: p.lx + (c.lx - p.lx) * a,
+  };
+}
+
+export function poseFrom(player) {
+  return {
+    x: player[0] || 0,
+    y: player[1] || 0,
+    lx: player[10] || 0,
+  };
+}
+
+// Pieces that move inside a step. Static road slabs are the same in
+// both samples, so the camera's interpolated x carries them.
+const MOVER = { 5: 1, 8: 1, 9: 1, 10: 1 };
+
+function copyPose(p) {
+  return { x: p.x, y: p.y, lx: p.lx };
+}
+
+export function createPresent() {
+  let prev = { x: 0, y: 0, lx: 0 };
+  let cur = { x: 0, y: 0, lx: 0 };
+  let hold = true;
+  const movers = new WeakMap();
+
+  function remember(pieces) {
+    if (!pieces) return;
+    for (let i = 0; i < pieces.length; i++) {
+      const q = pieces[i];
+      if (!q || !MOVER[q[0]]) continue;
+      movers.set(q, { x: q[1] || 0, y: q[4] || 0 });
+    }
+  }
+
+  return {
+    seed(pose) {
+      prev = copyPose(pose);
+      cur = copyPose(pose);
+      hold = true;
+    },
+    note(pose, pieces) {
+      prev = copyPose(pose);
+      remember(pieces);
+    },
+    commit(pose) {
+      cur = copyPose(pose);
+    },
+    snap(pose, pieces) {
+      cur = copyPose(pose);
+      prev = copyPose(pose);
+      hold = true;
+      remember(pieces);
+    },
+    frame(alpha) {
+      const a = hold ? 1 : (alpha > 0 ? (alpha < 1 ? alpha : 1) : 0);
+      const pose = mixPose(prev, cur, a);
+      hold = false;
+      return { pose, alpha: a };
+    },
+    pieces(pieces, alpha) {
+      const a = alpha > 0 ? (alpha < 1 ? alpha : 1) : 0;
+      if (!pieces || a === 1) return pieces;
+      let copy = null;
+      for (let i = 0; i < pieces.length; i++) {
+        const q = pieces[i];
+        const was = q && movers.get(q);
+        if (!was) continue;
+        const x = was.x + ((q[1] || 0) - was.x) * a;
+        const y = was.y + ((q[4] || 0) - was.y) * a;
+        if (x === q[1] && y === (q[4] || 0)) continue;
+        if (!copy) copy = pieces.slice();
+        const row = q.slice();
+        row[1] = x;
+        row[4] = y;
+        copy[i] = row;
+      }
+      return copy || pieces;
+    },
+  };
+}
