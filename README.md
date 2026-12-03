@@ -167,6 +167,7 @@ The nightly tag is rebuilt in place, so the pin moves with it. [`.github/workflo
 | `node scripts/check-decay.mjs` | Camera ease at 30/60/120/144 Hz |
 | `node scripts/check-shake.mjs` | Trauma shake length and angle cap |
 | `node scripts/check-latency.mjs` | Input lag software segment, touch commit |
+| `node scripts/check-interp.mjs` | Fixed-step picture at 75–165 Hz |
 | `node scripts/check-edsl.mjs` | Biome EDSL view |
 | `node scripts/check-run.mjs` | Multiplier, venues, voice |
 | `node scripts/check-probe.mjs` | Startup model probe |

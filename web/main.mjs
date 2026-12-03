@@ -10,6 +10,7 @@ import { createFallback } from "./fallback.mjs";
 import { readQualityMode, writeQualityMode } from "./quality.mjs";
 import { createInput } from "./input.mjs";
 import { createLatency, LATENCY_BUDGET_MS } from "./latency.mjs";
+import { clampAlpha, createPresent, poseFrom } from "./present.mjs";
 import { createAudio } from "./audio.mjs";
 import { volumeFromStore } from "./music.mjs";
 import { installWish, mentionsSong } from "./wish.mjs";
@@ -105,6 +106,8 @@ if (paceParam >= 6 && paceParam <= 16) {
   rules = rulesOf(rules.g, rules.jump, paceParam, rules.slide, rules.coyote, rules.forgive);
 }
 let pieces = [];
+const present = createPresent();
+present.seed(poseFrom(player));
 let hue = 0;
 const sceneTarget = {
   sky: [0.55, 0.72, 0.95],
@@ -625,6 +628,7 @@ function resetLocal() {
   levelN = 1;
   levelGoal = 0;
   levelStart = 0;
+  present.snap(poseFrom(player), pieces);
   formN = 0;
   props = [];
   sunHide = false;
@@ -658,7 +662,10 @@ function reconcile(st) {
     const lead = player[0] - st.x;
     const run = typeof st.run === "number" ? st.run : null;
     const restarted = run !== null && serverRun >= 0 && run + 800 < serverRun;
-    if (lead < -12 || (lead > 12 && restarted)) player[0] = st.x;
+    if (lead < -12 || (lead > 12 && restarted)) {
+      player[0] = st.x;
+      present.snap(poseFrom(player), pieces);
+    }
     if (run !== null && (serverRun < 0 || restarted || run >= serverRun)) serverRun = run;
   }
   if (typeof st.hue === "number") hue = st.hue;
@@ -738,6 +745,7 @@ function applyLevel(msg) {
   if (typeof msg.goal === "number") levelGoal = msg.goal;
   if (typeof msg.level0 === "number") levelStart = msg.level0;
   if (typeof msg.pace === "number") formN = Math.max(0, Math.min(4, Math.round(msg.pace)));
+  if (typeof msg.level === "number" && levelN !== prev) present.snap(poseFrom(player), pieces);
   if (typeof msg.level === "number" && levelN > prev && serverRun >= 0 && !runOver) onLevelChange(prev, prevGoal);
   noteCardGrants();
   paintChallenge();
@@ -1632,7 +1640,14 @@ function frame(now) {
       hearts = heartsTick(hearts, DT);
       // Clamp inside the step, before the floor is sampled. Rewinding x
       // afterwards left the body on a hill it had not reached.
+      const preX = player[0];
+      present.note(poseFrom(player), pieces);
       const ev0 = step(player, pieces, rules, DT, roadStop);
+      const jumped = before <= 0 && player[2] > 0;
+      const landed = wasY > player[1] + 0.2 && player[2] === 0 && player[5] > 0;
+      const relocated = Math.abs(player[0] - preX) > 0.75;
+      if (ev0 === "oops" || ev0 === "bump" || jumped || landed || relocated) present.snap(poseFrom(player), pieces);
+      else present.commit(poseFrom(player));
       const wasWard = wardReady;
       const ward = wardStep(wardReady, wardLeft, ev0, DT);
       wardReady = ward.ready;
@@ -1774,12 +1789,15 @@ function frame(now) {
   if (renderer) {
     try {
       renderer.resize();
+      const shown = present.frame(clampAlpha(acc, DT));
+      window.__lumenShown = shown.pose;
+      const drawPieces = present.pieces(pieces, shown.alpha);
       renderer.frame({
-        x: player[0], y: player[1], vy: player[2], lx: player[10],
-        slide: player[3], hue, time: now / 1000, now, reduced, pieces,
+        x: shown.pose.x, y: shown.pose.y, vy: player[2], lx: shown.pose.lx,
+        slide: player[3], hue, time: now / 1000, now, reduced,
         gapMs: dt * 1000,
         visible: document.visibilityState !== "hidden",
-        event: spark, alive: true, speed: rules.speed, g: rules.g,
+        event: spark, alive: true, speed: rules.speed, g: rules.g, pieces: drawPieces,
         near: nearSpark || !!window.__lumenForceNearCue,
         nearCue: window.__lumenForceNearCue || null,
         reject: rejectSpark, evo: evoCue, combo,
@@ -2277,6 +2295,7 @@ window.__lumenPose = (opts) => {
   poseHold = o.hold !== false;
   if (typeof o.x === "number") player[0] = o.x;
   if (Array.isArray(o.pieces)) pieces = o.pieces;
+  if (typeof o.x === "number" || Array.isArray(o.pieces)) present.snap(poseFrom(player), pieces);
   if (typeof o.hearts === "number") {
     hearts = { ...heartsBlank(), hearts: Math.max(0, Math.min(HEARTS_MAX, o.hearts | 0)) };
     heartsShown = -1;
