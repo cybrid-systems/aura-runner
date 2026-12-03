@@ -327,17 +327,136 @@ export function whooshNudge(amp, age) {
   return a * (1 - u) * (1 - u);
 }
 
-// Squash, widen, and lane lean. Medium and low keep the picture they
-// already had. High stretches the jump and leans harder into a lane change.
-export function heroShape(air, land, lean, tier) {
-  const high = tier === "high";
-  const landed = Number(land) || 0;
-  const side = Number(lean) || 0;
+// Hit stop, squash, and the switches around them. #80 later folds this
+// table into the shared feel config. The 15% cap and the 0.03 s pickup
+// pause have not been playtested. Pickup pause stays off until then.
+// Hit stop is four physics steps so the catch-up lands on a step, inside
+// the 50–100 ms starting band. vyRef is the spring landing measured on
+// the twin (jump * 1.28). A flat jump lands at 11.2.
+export const JUICE = {
+  hitStop: 4 / 60,
+  pickupStop: 0.03,
+  shape: 0.15,
+  vyRef: 13.4,
+  flashWindow: 1,
+  flashMax: 3,
+  anticipate: 0.4,
+};
+
+export const JUICE_ON = {
+  hitStop: true,
+  pickupStop: false,
+  squash: true,
+  takeoff: true,
+  flash: true,
+  pop: true,
+  shake: true,
+  fov: true,
+};
+
+export const CATCH_CAP = 8;
+
+function juiceOn(on) {
+  return on || JUICE_ON;
+}
+
+// A second hit while a freeze is running does not extend it.
+export function armFreeze(left, kind, on) {
+  const enable = juiceOn(on);
+  const want = kind === "hit" ? (enable.hitStop ? JUICE.hitStop : 0)
+    : kind === "rare" ? (enable.pickupStop ? JUICE.pickupStop : 0)
+    : 0;
+  const cur = left > 0 ? left : 0;
+  if (!(want > 0) || cur > 0) return cur;
+  return want;
+}
+
+export function tickFreeze(left, dt) {
+  const cur = left > 0 ? left : 0;
+  if (!(cur > 0)) return 0;
+  const next = cur - (dt > 0 ? dt : 0);
+  return next > 1e-8 ? next : 0;
+}
+
+// Steps owed after a freeze. The rest stays in the accumulator.
+export function planCatchup(acc, owed, dt, cap) {
+  const step = dt > 0 ? dt : 1 / 60;
+  const limit = cap > 0 ? cap : CATCH_CAP;
+  let left = Math.min(0.25, Math.max(0, (acc > 0 ? acc : 0) + (owed > 0 ? owed : 0)));
+  const sum = left;
+  let n = 0;
+  while (left + 1e-12 >= step && n < limit) {
+    left -= step;
+    n += 1;
+  }
+  if (left < 1e-12) left = 0;
+  return { acc: sum, steps: n, rest: left };
+}
+
+// At most flashMax colour flashes in any flashWindow seconds.
+export function noteFlash(stamps, now, on) {
+  const enable = juiceOn(on);
+  const prev = Array.isArray(stamps) ? stamps : [];
+  const kept = [];
+  for (let i = 0; i < prev.length; i++) {
+    if (now - prev[i] < JUICE.flashWindow) kept.push(prev[i]);
+  }
+  if (!enable.flash || kept.length >= JUICE.flashMax) return { stamps: kept, fire: false };
+  kept.push(now);
+  return { stamps: kept, fire: true };
+}
+
+export function feedbackMask(opts) {
+  const o = opts || {};
+  const enable = juiceOn(o.on);
+  const reduced = !!o.reduced;
+  const still = reduced || o.tier === "low";
   return {
-    squash: air ? (high ? 1.28 : 1.14) : 1 - landed * (high ? 0.28 : 0.16),
-    widen: air ? (high ? 0.82 : 0.9) : 1 + landed * (high ? 0.22 : 0.12),
-    lean: -side * (high ? 0.62 : 0.35),
+    shake: !still && !!enable.shake,
+    fov: !still && !!enable.fov,
+    dust: !reduced && !!enable.takeoff,
+    squash: !!enable.squash,
+    flash: !!enable.flash,
+    pop: !!enable.pop,
+    hitStop: !!enable.hitStop,
+    pickupStop: !!enable.pickupStop,
   };
+}
+
+// Inputs queued during a freeze. `at` is seconds since the freeze began.
+export function takeDue(events, replayed, dt) {
+  const end = replayed + (dt > 0 ? dt : 0);
+  const due = [];
+  const rest = [];
+  const list = events || [];
+  for (let i = 0; i < list.length; i++) {
+    const ev = list[i];
+    if (ev && ev.at <= end + 1e-9) due.push(ev);
+    else rest.push(ev);
+  }
+  return { due, rest };
+}
+
+// Vertical scale from fall speed. Apex (vy 0) stays at 1. A landing
+// squashes more as |vy| grows, and never past the cap. Width is
+// 1/sqrt(scale) so the volume stays put. One takeoff frame compresses
+// instead of stretching. Lean is the lane lean, not this scale.
+export function heroShape(air, land, lean, tier, vy, anticipate, on) {
+  const enable = juiceOn(on);
+  const high = tier === "high";
+  const side = Number(lean) || 0;
+  const leanAmt = -side * (high ? 0.62 : 0.35);
+  const cap = enable.squash ? JUICE.shape : 0;
+  if (anticipate && enable.takeoff && cap > 0) {
+    const squash = 1 - cap * JUICE.anticipate;
+    return { squash, widen: 1 / Math.sqrt(squash), lean: leanAmt };
+  }
+  const ref = JUICE.vyRef > 0 ? JUICE.vyRef : 1;
+  const t = Math.max(0, Math.min(1, Math.abs(Number(vy) || 0) / ref));
+  const env = Math.max(0, Math.min(1, Number(land) || 0));
+  const squash = air ? 1 + cap * t : 1 - cap * t * env;
+  const widen = squash > 0 ? 1 / Math.sqrt(squash) : 1;
+  return { squash, widen, lean: leanAmt };
 }
 
 // High road pattern. 0 flagstone, 1 asphalt, 2 ice, 3 sand,

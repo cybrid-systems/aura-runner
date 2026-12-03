@@ -122,12 +122,12 @@ assert(blur12 > 0.2 && blur12 < 0.28, "12 m/s is already a readable streak, " + 
 assert(Math.abs(blurAmount(18, 0.88) - 0.88) < 1e-9, "blur is full at 18 m/s");
 assert(whooshNudge(0, 0) === 0 && whooshNudge(0.2, 1) === 0, "whoosh is quiet at rest");
 assert(Math.abs(whooshNudge(0.2, 0) - 0.2) < 1e-9 && whooshNudge(0.2, 0.5) < 0.06, "whoosh eases out");
-const shapeLow = heroShape(false, 0.5, 1, "medium");
-assert(Math.abs(shapeLow.squash - (1 - 0.5 * 0.16)) < 1e-9 && Math.abs(shapeLow.widen - (1 + 0.5 * 0.12)) < 1e-9 && Math.abs(shapeLow.lean - -0.35) < 1e-9, "medium hero shape is unchanged");
-const shapeAir = heroShape(true, 0, 0, "low");
-assert(shapeAir.squash === 1.14 && shapeAir.widen === 0.9, "low jump stretch is unchanged");
-const shapeHigh = heroShape(true, 0, 1, "high");
-assert(shapeHigh.squash === 1.28 && shapeHigh.widen === 0.82 && Math.abs(shapeHigh.lean - -0.62) < 1e-9, "high leans and stretches");
+const shapeLow = heroShape(false, 1, 1, "medium", 0);
+assert(Math.abs(shapeLow.squash - 1) < 1e-9 && Math.abs(shapeLow.widen - 1) < 1e-9 && Math.abs(shapeLow.lean - -0.35) < 1e-9, "a still landing is not squashed");
+const shapeAir = heroShape(true, 0, 0, "low", 0);
+assert(Math.abs(shapeAir.squash - 1) <= 0.02 && Math.abs(shapeAir.widen - 1) <= 0.02, "the apex of a jump is near 1");
+const shapeHigh = heroShape(true, 0, 1, "high", 0);
+assert(Math.abs(shapeHigh.squash - 1) <= 0.02 && Math.abs(shapeHigh.lean - -0.62) < 1e-9, "high still leans, and the apex stays near 1");
 assert(glossFor({ biome: "garden" }) === 0 && glossFor({ biome: "space" }) === 0, "garden and space stay matte");
 assert(glossFor({ biome: "city" }) === 0.85 && glossFor({ biome: "aurora-ice", surface: "ice" }) === 1, "city and ice take the sheen");
 const sunAt = sunScreen(0, 0.95, 16 / 9, [0.74, 0.78]);

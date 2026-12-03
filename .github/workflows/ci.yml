@@ -65,6 +65,7 @@ jobs:
           node --check scripts/check-quality.mjs
           node --check scripts/check-decay.mjs
           node --check scripts/check-shake.mjs
+          node --check scripts/check-juice.mjs
           node --check scripts/check-latency.mjs
           node --check scripts/check-interp.mjs
           node --check scripts/check-edsl.mjs
@@ -94,6 +95,8 @@ jobs:
         run: node scripts/check-decay.mjs
       - name: Trauma shake length and angle cap
         run: node scripts/check-shake.mjs
+      - name: Hit stop, squash, and the low-tier flash
+        run: node scripts/check-juice.mjs
       - name: Input lag software segment and touch commit
         run: node scripts/check-latency.mjs
       - name: Fixed step picture stays smooth off 60 Hz
