@@ -1,0 +1,187 @@
+; Assist sequence. Hits widen one tolerance at a time. Clears walk
+; back to the baseline. Each applied step goes through feel-commit!,
+; the same evo:trial door a tune uses. Assist off does not move a hop.
+(require "lib/ease")
+(require "lib/phys")
+(require "lib/recordq")
+(require "std/evo" all:)
+(require "std/string" all:)
+
+(define (expect name ok)
+  (display name)
+  (display " ")
+  (display (if ok 1 0))
+  (newline)
+  (if ok #t (error (string-append "ease: " name))))
+
+(define (take! st kind t)
+  (let* ((step (ease-commit! st kind t))
+         (next (car step))
+         (chg (car (cdr step))))
+    (if (not chg)
+      next
+      (if (hash-ref chg "failed" #f)
+        (begin
+          (display "trial-fail ")
+          (display (hash-ref chg "name" ""))
+          (display " ")
+          (display (hash-ref chg "hint" ""))
+          (newline)
+          (error "ease: trial"))
+        (begin
+          (ease-log! chg "KEEP" (hash-ref chg "why"))
+          (record-note! (hash-ref chg "name") "KEEP" (hash-ref chg "why") (hash-ref chg "new"))
+          (display "ease ")
+          (display (hash-ref chg "name"))
+          (display " ")
+          (display (ease-fixed (hash-ref chg "old")))
+          (display " ")
+          (display (ease-fixed (hash-ref chg "new")))
+          (display " ")
+          (display (hash-ref chg "why"))
+          (newline)
+          next)))))
+
+(define (hits! st times)
+  (let loop ((xs times) (st st))
+    (if (null? xs)
+      st
+      (loop (cdr xs) (take! st "hit" (car xs))))))
+
+(define (clears! st n)
+  (let loop ((i 0) (st st))
+    (if (>= i n)
+      st
+      (loop (+ i 1) (take! st "clear" 0.0)))))
+
+(define (quiet! st kind t)
+  (let* ((before (list (ease-value st "forgive")
+                       (ease-value st "coyote")
+                       (ease-value st "jump-buffer")
+                       (ease-value st "slide-buffer")))
+         (step (ease-event st kind t))
+         (next (car step))
+         (chg (car (cdr step)))
+         (after (list (ease-value next "forgive")
+                      (ease-value next "coyote")
+                      (ease-value next "jump-buffer")
+                      (ease-value next "slide-buffer"))))
+    (expect "quiet" (and (not chg) (equal? before after)))
+    next))
+
+(define run (ease-blank #t))
+(set! run (hits! run (list 0.0 10.0 20.0)))
+(set! run (hits! run (list 30.0 40.0 50.0)))
+(set! run (hits! run (list 70.0 80.0 90.0)))
+(set! run (hits! run (list 100.0 110.0 120.0)))
+(set! run (clears! run 64))
+(expect "baseline"
+        (and (= (ease-cents (ease-value run "forgive")) 12)
+             (= (ease-cents (ease-value run "coyote")) 12)
+             (= (ease-cents (ease-value run "jump-buffer")) 14)
+             (= (ease-cents (ease-value run "slide-buffer")) 14)))
+
+; A hit older than 60 s does not count, and a clear breaks the streak.
+(define gap (ease-blank #t))
+(set! gap (quiet! gap "hit" 0.0))
+(set! gap (quiet! gap "hit" 10.0))
+(set! gap (quiet! gap "hit" 71.0))
+(define broke (ease-blank #t))
+(set! broke (quiet! broke "hit" 0.0))
+(set! broke (quiet! broke "hit" 10.0))
+(set! broke (quiet! broke "clear" 11.0))
+(set! broke (quiet! broke "hit" 12.0))
+
+; Climb to the cap. A further group does not pass 0.20.
+(define (climb! st groups)
+  (let loop ((i 0) (st st) (t 0.0))
+    (if (>= i groups)
+      st
+      (loop (+ i 1) (hits! st (list t (+ t 1.0) (+ t 2.0))) (+ t 10.0)))))
+
+(define topped (climb! (ease-blank #t) 14))
+(expect "cap"
+        (and (= (ease-cents (ease-value topped "forgive")) 20)
+             (= (ease-cents (ease-value topped "coyote")) 20)
+             (= (ease-cents (ease-value topped "jump-buffer")) 20)
+             (= (ease-cents (ease-value topped "slide-buffer")) 20)))
+(define held (ease-value topped "forgive"))
+(set! topped (hits! topped (list 200.0 201.0 202.0)))
+(expect "cap-hold" (= (ease-cents (ease-value topped "forgive")) (ease-cents held)))
+(expect "cap-coyote" (<= (ease-cents (ease-value topped "coyote")) 20))
+
+; Off is the same hop as a run that never calls the assist.
+(define (hop-y)
+  (let ((rules (rules-of 32.0 11.2 8.0 0.48 0.12 0.12))
+        (p (press-jump (make-player 1.0))))
+    (let loop ((i 0) (p p) (acc ""))
+      (if (>= i 12)
+        acc
+        (let ((r (step p (list) rules PHYS-DT 0.0)))
+          (loop (+ i 1) (car r)
+                (string-append acc (number->string (player-y (car r))) ";")))))))
+
+(define bare (hop-y))
+(define off (ease-blank #f))
+(set! off (car (ease-event off "hit" 0.0)))
+(set! off (car (ease-event off "hit" 1.0)))
+(set! off (car (ease-event off "hit" 2.0)))
+(set! off (car (ease-event off "clear" 3.0)))
+(expect "off-values"
+        (and (= (ease-cents (ease-value off "forgive")) 12)
+             (= (ease-cents (ease-value off "coyote")) 12)
+             (= (ease-cents (ease-value off "jump-buffer")) 14)
+             (= (ease-cents (ease-value off "slide-buffer")) 14)))
+(expect "off-trace" (string=? bare (hop-y)))
+
+(record-flush!)
+
+(define (logged? name old new why)
+  (let loop ((xs (evo:trace (hash "target" name "decision" "KEEP"))))
+    (if (or (not (pair? xs)) (null? xs))
+      #f
+      (let ((ev (hash-ref (car xs) "evidence" #f)))
+        (if (and (hash? ev)
+                 (string=? (hash-ref ev "old" "") old)
+                 (string=? (hash-ref ev "new" "") new)
+                 (string=? (hash-ref ev "why" "") why)
+                 (string=? (hash-ref (car xs) "reason" "") why)
+                 (string=? (hash-ref (car xs) "new" "") new))
+          #t
+          (loop (cdr xs)))))))
+
+(expect "log-forgive" (logged? "forgive" "0.12" "0.14" "hits"))
+(expect "log-coyote" (logged? "coyote" "0.12" "0.14" "hits"))
+(expect "log-jump" (logged? "jump-buffer" "0.14" "0.16" "hits"))
+(expect "log-slide" (logged? "slide-buffer" "0.14" "0.16" "hits"))
+(expect "log-back" (logged? "forgive" "0.13" "0.12" "clears"))
+
+; The note! queue landed a row too. Its evidence is the arm, not the pair.
+(define (noted? name)
+  (let loop ((xs (evo:trace (hash "target" name "decision" "KEEP"))))
+    (if (or (not (pair? xs)) (null? xs))
+      #f
+      (let ((ev (hash-ref (car xs) "evidence" #f)))
+        (if (and (hash? ev) (string=? (hash-ref ev "arm" "") name))
+          #t
+          (loop (cdr xs)))))))
+
+(expect "note-forgive" (noted? "forgive"))
+
+; Kind 9 moves, so it is not a pass. The 12 m window is the piece end.
+(expect "kind-gap" (ease-obstacle-kind? 2.0))
+(expect "kind-hurdle" (ease-obstacle-kind? 3.0))
+(expect "kind-gate" (ease-obstacle-kind? 4.0))
+(expect "kind-block" (ease-obstacle-kind? 7.0))
+(expect "kind-popper" (not (ease-obstacle-kind? 9.0)))
+(expect "kind-flyer" (not (ease-obstacle-kind? 8.0)))
+(expect "kind-spring" (not (ease-obstacle-kind? 6.0)))
+(expect "passed" (ease-passed? 20.0 10.0 1.0))
+(expect "just-passed" (ease-passed? 11.0 10.0 1.0))
+(expect "still-on" (not (ease-passed? 10.5 10.0 1.0)))
+(expect "too-far" (not (ease-passed? 30.0 10.0 1.0)))
+(expect "edge-12" (ease-passed? 23.0 10.0 1.0))
+
+(feel-reset!)
+(expect "table" (= (feel-num "coyote") 0.12))
+(display "ease ok\n")

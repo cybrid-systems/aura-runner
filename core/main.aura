@@ -1764,6 +1764,7 @@
   (set! next-x 0.0)
   (set! sent-id 0)
   (set! run-ms 0.0)
+  (ease-restart!)
   (set! band 0)
   (set! clears 0)
   (set! pace 0)
@@ -2204,6 +2205,7 @@
         (let ((ev (if held "ok" ev0)))
           (watch-level! ev)
           (note-play! ev held)
+          (ease-watch! ev)
           ev)))))
 
 ; Drop coins that were picked up and pieces that have fallen behind.
@@ -5719,6 +5721,7 @@
       (let ((m (hash-ref snap "mood" "")))
         (if (mood-name? m) (set! mood-now m) #f))
       (if (hash? edsl-spec) #f (sky-advance! #f))
+      (ease-adopt!)
       (and (scene-install! (hash-ref snap "scene" ""))
            (pals-install! (hash-ref snap "pals" ""))
            (motif-install! (hash-ref snap "motif" ""))))))
@@ -6033,6 +6036,176 @@
       (consider-scene! (list-ref args 0) (list-ref args 1)))
     #f))
 
+; Assist stays off until a tick asks for it. A direct test tick has
+; no assist field, so the step path does not load this or change a cell.
+(define assist-on #f)
+(define ease-ready #f)
+(define ease-st #f)
+(define ease-seen (list))
+(define ease-wait (list))
+
+(define (tick-assist? msg)
+  (let ((v (hash-ref msg "assist" 0)))
+    (or (equal? v #t) (and (number? v) (> v 0.0)))))
+
+(define (ease-boot!)
+  (if ease-ready
+    #t
+    (begin
+      (require "lib/ease")
+      (set! ease-st (ease-arm! forgive-now coyote-now jump-buffer-now slide-buffer-now))
+      (set! ease-ready #t)
+      #t)))
+
+(define (ease-cells! name value)
+  (cond
+    ((string=? name "forgive") (set! forgive-now value))
+    ((string=? name "coyote") (set! coyote-now value))
+    ((string=? name "jump-buffer") (set! jump-buffer-now value))
+    ((string=? name "slide-buffer") (set! slide-buffer-now value))
+    (else #f))
+  (set! tick-rules #f)
+  (set! rules-dirty #t))
+
+(define (ease-line chg)
+  (string-append (hash-ref chg "name" "") " "
+                 (ease-fixed (hash-ref chg "old" 0.0)) " "
+                 (ease-fixed (hash-ref chg "new" 0.0)) " "
+                 (hash-ref chg "why" "")))
+
+(define (ease-tell! chg decision why)
+  (note! decision why "ease" (ease-line chg))
+  (ease-log! chg decision why))
+
+(define (ease-publish-rows! rows)
+  (let loop ((xs rows))
+    (if (or (not (pair? xs)) (null? xs))
+      #t
+      (let ((chg (car xs)))
+        (ease-cells! (hash-ref chg "name") (hash-ref chg "new"))
+        (ease-tell! chg "KEEP" (hash-ref chg "why" "off"))
+        (loop (cdr xs))))))
+
+(define (ease-apply! kind t)
+  (let* ((step (ease-commit! ease-st kind t))
+         (chg (car (cdr step))))
+    (set! ease-st (car step))
+    (if (not chg)
+      #f
+      (if (hash-ref chg "failed" #f)
+        (ease-tell! chg "ROLLBACK" "这次不公平，已回到上一份")
+        (begin
+          (ease-cells! (hash-ref chg "name") (hash-ref chg "new"))
+          (ease-tell! chg "KEEP" (hash-ref chg "why")))))))
+
+(define (ease-defer! kind t)
+  (if (< (length ease-wait) 16)
+    (set! ease-wait (append ease-wait (list (list kind t))))
+    #f))
+
+(define (ease-feed! kind t)
+  (if (or (llm-posting?) (chat-open?))
+    (ease-defer! kind t)
+    (ease-apply! kind t)))
+
+(define (ease-drain!)
+  (if (or (not (pair? ease-wait)) (null? ease-wait) (llm-posting?) (chat-open?))
+    #f
+    (let ((row (car ease-wait)))
+      (set! ease-wait (cdr ease-wait))
+      (ease-apply! (car row) (car (cdr row)))
+      (ease-drain!))))
+
+(define (ease-stop! why)
+  (if (not ease-ready)
+    #f
+    (ease-publish-rows! (ease-home! ease-st why))))
+
+(define (ease-sync! msg)
+  (let ((on (tick-assist? msg)))
+    (if on
+      (if assist-on
+        #t
+        (begin
+          (set! assist-on #t)
+          (ease-boot!)))
+      (if assist-on
+        (begin
+          (ease-stop! "off")
+          (set! assist-on #f)
+          (set! ease-wait (list)))
+        #f))))
+
+(define (ease-seen? key)
+  (let loop ((xs ease-seen))
+    (if (or (not (pair? xs)) (null? xs))
+      #f
+      (if (string=? (car xs) key) #t (loop (cdr xs))))))
+
+(define (ease-key q)
+  (string-append (number->string (floor (piece-k q)))
+                 ":"
+                 (number->string (floor (+ (* (piece-x q) 100.0) 0.5)))
+                 ":"
+                 (number->string (floor (piece-lane q)))))
+
+; Static pieces live in the road vector. Movers are flyers, poppers,
+; and rivals, and none of those kinds count as a pass.
+(define (ease-scan! px t)
+  (let ((vec (live-vec live-st))
+        (n (live-n live-st)))
+    (let loop ((i (live-head live-st)))
+      (if (>= i n)
+        #t
+        (let ((q (vector-ref vec i)))
+          (if (not q)
+            (loop (+ i 1))
+            (if (> (piece-x q) px)
+              #t
+              (begin
+                (if (and (ease-obstacle-kind? (piece-k q))
+                         (ease-passed? px (piece-x q) (piece-w q)))
+                  (let ((key (ease-key q)))
+                    (if (not (ease-seen? key))
+                      (begin
+                        (set! ease-seen (cons key ease-seen))
+                        (if (> (length ease-seen) 48)
+                          (set! ease-seen (take-n ease-seen 48))
+                          #f)
+                        (ease-feed! "clear" t))
+                      #f))
+                  #f)
+                (loop (+ i 1))))))))))
+
+(define (ease-watch! ev)
+  (if (not assist-on)
+    #f
+    (let ((t (/ run-ms 1000.0)))
+      (if (or (string=? ev "bump") (string=? ev "oops"))
+        (ease-feed! "hit" t)
+        (if (player-alive? player)
+          (ease-scan! (player-x player) t)
+          #f)))))
+
+; A new road drops the streak. The widened numbers stay for this session.
+(define (ease-restart!)
+  (if (not (hash? ease-st))
+    #f
+    (begin
+      (hash-set! ease-st "hits" (list))
+      (hash-set! ease-st "clears" 0)
+      (set! ease-seen (list))
+      (set! ease-wait (list)))))
+
+; A rewind put the cells back. The streak follows those cells.
+(define (ease-adopt!)
+  (if (not ease-ready)
+    #f
+    (begin
+      (set! ease-st (ease-arm! forgive-now coyote-now jump-buffer-now slide-buffer-now))
+      (set! ease-seen (list))
+      (set! ease-wait (list)))))
+
 ; The tick's jump key. Missing, #f, and 0 are up. #t and a positive
 ; number are down. This is the shared `held` field. A variable hop
 ; is a later issue and does not read a second name.
@@ -6048,6 +6221,9 @@
   (set! tick-rules #f)
   (set! tick-held (tick-held? msg))
   (record-hold! (or (llm-posting?) (chat-open?)))
+  (record-flush!)
+  (ease-sync! msg)
+  (if assist-on (ease-drain!) #f)
   (record-flush!)
   (note-hearts! msg)
   (absorb-skill! msg)

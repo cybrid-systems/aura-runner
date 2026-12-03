@@ -54,6 +54,7 @@ jobs:
           node --check web/present.mjs
           node --check web/fallback.mjs
           node --check web/input.mjs
+          node --check web/ease.mjs
           node --check web/audio.mjs
           node --check web/cue.mjs
           node --check web/music.mjs
@@ -76,6 +77,7 @@ jobs:
           node --check scripts/check-juice.mjs
           node --check scripts/check-latency.mjs
           node --check scripts/check-input.mjs
+          node --check scripts/check-ease.mjs
           node --check scripts/check-cue.mjs
           node --check scripts/check-interp.mjs
           node --check scripts/check-edsl.mjs
@@ -117,6 +119,8 @@ jobs:
         run: node scripts/check-latency.mjs
       - name: Lane queue, held, gestures, and a gamepad course
         run: node scripts/check-input.mjs
+      - name: Quiet assist steps and an unchanged hop
+        run: node scripts/check-ease.mjs
       - name: Pickup pitch, decorative snap, and hear modes
         run: node scripts/check-cue.mjs
       - name: Fixed step picture stays smooth off 60 Hz

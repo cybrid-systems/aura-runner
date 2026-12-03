@@ -238,6 +238,7 @@ const nearSeen = new Set();
 const toastQ = [];
 let toastUntil = 0;
 const gardenNotes = [];
+const easeNotes = [];
 let worldline = loadWorld(localStorage);
 const saidRows = [];
 let ws;
@@ -476,6 +477,7 @@ function requestRewind(node) {
 
 function paintNotes() {
   paintWorld(noteList, worldline, requestRewind);
+  paintEase();
   const shown = activeGrade();
   const pre = document.getElementById("grade-form");
   const edit = document.getElementById("grade-edit");
@@ -571,10 +573,31 @@ function showMark(word, kind) {
   );
 }
 
+function paintEase() {
+  const list = document.getElementById("ease-list");
+  if (!list) return;
+  list.replaceChildren();
+  for (let i = 0; i < easeNotes.length; i++) {
+    const li = document.createElement("li");
+    li.textContent = easeNotes[i];
+    list.appendChild(li);
+  }
+}
+
 function remember(msg) {
   // The server's stumble is a late sim. The picture toasts only when
   // the body on screen meets a hole or an obstacle.
   if (msg.kind === "BUMP") return;
+  // Assist notes stay in the garden panel. They do not toast or move.
+  if (msg.arm === "ease") {
+    const line = typeof msg.cue === "string" ? msg.cue : "";
+    if (line) {
+      easeNotes.unshift(line);
+      if (easeNotes.length > 8) easeNotes.pop();
+      paintEase();
+    }
+    return;
+  }
   const cue = msg.cue || "";
   if (!cue) return;
   gardenNotes.unshift({ cue, why: msg.why || "", ask: msg.ask || "" });
@@ -1443,6 +1466,7 @@ function sendTick(dtMs) {
     dt,
     x: Number.isFinite(player[0]) ? Math.round(player[0] * 10) / 10 : 0,
     held: jumpHeld ? 1 : 0,
+    assist: params.get("assist") === "0" ? 0 : 1,
   }));
   jumpQ = 0;
   slideQ = 0;
