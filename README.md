@@ -57,6 +57,8 @@ A gamepad uses A to jump, B or down to slide, and the d-pad or stick for lanes. 
 
 `?kids=1` widens a tap from 24 CSS pixels to 32 and a sideways swipe from 36 to 28. Those cuts have not been playtested. The default stays 28 / 36 / 24. The same physical millimetres choose the same gesture when a panel's pixel size and diagonal are known. The page does not guess a diagonal, so a live touch still uses the CSS-pixel thresholds.
 
+`?assist=0` turns the quiet assist off. While it is on, three hits or pit falls inside 60 seconds widen one of forgive, coyote, or a buffer by 0.02, up to 0.20. Eight obstacle passes step that number back by 0.01, and never under the value the run started with. Those counts and steps have not been playtested. The run does not show a new line for it. The garden notes panel lists the old value, the new value, and the reason. Speed and the course stay put.
+
 ## Voice
 
 Hold Space, speak, and release. Built-in lines apply at once and the combo stays. A custom world uses its themed recipe immediately when no LLM key is set. The lines in this table are examples, not a whitelist. A sentence that names a place can become that place.

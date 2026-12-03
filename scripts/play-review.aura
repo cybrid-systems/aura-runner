@@ -31,10 +31,27 @@
     (and (string? raw)
          (or (string=? raw "1") (string=? raw "true") (string=? raw "yes")))))
 
+; PLAY_REVIEW_EASE=1 widens the four tolerances to the assist cap.
+; The default walk does not. The cap has not been playtested.
+(define (ease-review?)
+  (let ((raw (try (getenv "PLAY_REVIEW_EASE") (catch (e) ""))))
+    (and (string? raw)
+         (or (string=? raw "1") (string=? raw "true") (string=? raw "yes")))))
+
+(define (with-ease rules)
+  (if (not (ease-review?))
+    rules
+    (begin
+      (hash-set! rules "forgive" 0.20)
+      (hash-set! rules "coyote" 0.20)
+      (hash-set! rules "jump-buffer" 0.20)
+      (hash-set! rules "slide-buffer" 0.20)
+      rules)))
+
 (define (show-row band i specs rules)
   (let ((text (string-append "(seq" (specs-src specs) ")")))
     (let ((t0 (monotonic-ms)))
-      (let ((r (review-play text rules)))
+      (let ((r (review-play text (with-ease rules))))
         (let ((ms (floor (- (monotonic-ms) t0))))
           (display "band ")
           (display band)

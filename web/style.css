@@ -575,6 +575,16 @@ html, body {
   gap: 8px;
 }
 #note-list li { display: grid; gap: 1px; }
+#ease-list {
+  margin: 8px 0 0;
+  padding: 0;
+  list-style: none;
+  display: grid;
+  gap: 4px;
+  font: 12px/1.35 ui-monospace, monospace;
+  color: #8a5a32;
+}
+#ease-list:empty { display: none; }
 #note-list li.now { box-shadow: inset 3px 0 0 #e07a3d; }
 #note-list strong { font-size: 16px; }
 #note-list span {
