@@ -126,9 +126,11 @@ export function snapOk(snap) {
     && numIn(snap.slide, 0.2, 1)
     && numIn(speed, 6, 16)
     && numIn(snap.hue, 0, 8)
-    && numIn(snap.coyote, 0, 0.5)
+    && numIn(snap.coyote, 0.1, 0.2)
     && numIn(snap.forgive, 0, 0.5)
     && numIn(snap["pickup-pad"] === undefined ? 0.1 : snap["pickup-pad"], 0, 0.5)
+    && numIn(snap["jump-buffer"] === undefined ? 0.14 : snap["jump-buffer"], 0.1, 0.2)
+    && numIn(snap["slide-buffer"] === undefined ? 0.14 : snap["slide-buffer"], 0.1, 0.2)
     && numIn(snap.air, 0, 1)
     && numIn(snap.magnet, 0, 3)
     && (deck.includes("double") ? near(snap.air, 1) : near(snap.air, 0))
@@ -174,6 +176,8 @@ export function cleanSnap(snap) {
     coyote: snap.coyote,
     forgive: snap.forgive,
     "pickup-pad": snap["pickup-pad"] === undefined ? 0.1 : snap["pickup-pad"],
+    "jump-buffer": snap["jump-buffer"] === undefined ? 0.14 : snap["jump-buffer"],
+    "slide-buffer": snap["slide-buffer"] === undefined ? 0.14 : snap["slide-buffer"],
     motif: snap.motif || "",
     scene: snap.scene || "",
     pals: snap.pals || "",

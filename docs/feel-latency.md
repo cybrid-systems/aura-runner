@@ -49,3 +49,13 @@ Hurt and pickup are different boxes. Hurt stays the visual box inset by `rule-fo
 `tests/phys_test.aura` stands the runner at x = 1 and calls `collide` with no step. The rules omit the pad, so the stored default has to be 0.10. The printed lines were `pad-rule 1`, `slide-top 340.0`, `slide-hurt 220.0`, `slide-gate 1`, `pad-hit coin`, `pad-miss ok`, `pad-up coin`, `pad-above ok`, `hurt-in bump`, `hurt-out ok`, `spring-in spring`, `spring-out ok`. The collected coin overlaps the pad by 1 mm. The missed coin starts 0.01 m outside it. The same lines are what `node scripts/check-sim.mjs` checks.
 
 Slide hurt top is 0.340 m above the feet. The prompt's lowest gate bottom is 0.58 m, so that top clears it by 0.240 m and forgive stayed 0.12. The slide hurt height is 0.220 m. The phrase parser still accepts a gate bottom of 0.3 m. That range is older than this box and was left as it is.
+
+## Jump buffer and coyote
+
+`rule-jump-buffer-s` and `rule-slide-buffer-s` start at 0.14 s. `rule-coyote-s` stays 0.12 s. The snapshot accepts coyote and both buffers from 0.10 s through 0.20 s. 0.09, 0.21, and 0 are refused. A snap that omits a buffer key keeps 0.14 s. That band is a derived children's window. It has not been playtested.
+
+The tick carries one `held` field, shared with a later variable jump that this change does not implement. `held` is true while the jump key is down. A tap is still an edge. Holding the key on the ground does not hop every frame. The step after a landing jumps when `held` is still true. A release does not. Keyboard clears it on keyup. A touch holds from the jump commit until the finger lifts. A swipe that becomes a slide or a lane change does not leave the jump key down.
+
+`tests/phys_test.aura` is a fixed pose. It is not a recorded replay. `N` is `round(seconds · 60)`. The printed lines were `buf-n 8`, `buf-hit 1`, `buf-late 1`, `slide-hit 1`, `slide-late 1`, `coy-n 7`, `coy-delay 6`, `coy-ok 1`, `hold-land 6`, `hold-jump 7`, `hold-next 1`, `hold-rel 1`, `hold-chain 1`, `hold-stand 1`. A press 8 frames before the landing step jumps. The 9th frame does not. The slide buffer uses that same 8-frame window. The first step that already starts over the gap is frame 0 of the coyote count. A press on frame 6 of that count still jumps. Frame 7 does not. `round(0.12 · 60)` is 7, so the measured delay is one frame inside that count. The held key lands on frame 6 and jumps on frame 7. Releasing before that frame does not jump. Eight held steps on the ground do not hop. A second hop comes only after another landing.
+
+`node scripts/check-sim.mjs` matches those lines. The open-ground lines above them are unchanged. No browser recording of this window has been made.

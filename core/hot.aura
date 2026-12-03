@@ -11,6 +11,11 @@
 ; Metres outside the visual box, each side. The snapshot band is 0 to
 ; 0.5, the same window as rule-forgive. 0.10 has not been playtested.
 (define (rule-pickup-pad) 0.10)
+; Seconds. The snapshot band is 0.10 to 0.20, the same window as
+; rule-coyote-s. 0.14 is the starting value. It has not been playtested,
+; and this issue does not change it.
+(define (rule-jump-buffer-s) 0.14)
+(define (rule-slide-buffer-s) 0.14)
 (define (rule-hue) 0.0)
 (define (rule-double-jump) 0.0)
 (define (rule-magnet) 0.0)

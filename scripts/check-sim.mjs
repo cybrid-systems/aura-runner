@@ -268,6 +268,119 @@ const boxLines = [
   `spring-out ${boxEvent(6, hurtRight + 0.001, 0, 1.2)}`,
 ];
 
+// Fixed pose, same counts as tests/phys_test.aura. N is round(seconds * 60).
+function roundFrames(secs) {
+  const n = Math.floor(secs * 60 + 0.5);
+  if (n > 7.5 && n < 8.5) return 8;
+  if (n > 6.5 && n < 7.5) return 7;
+  return 0;
+}
+function nearSecs(n, k) {
+  return n > k - 0.001 && n < k + 0.001;
+}
+const bufSecs = rules["jump-buffer"];
+const sldSecs = rules["slide-buffer"];
+const coySecs = rules.coyote;
+const bufFrames = roundFrames(bufSecs);
+const coyFrames = roundFrames(coySecs);
+const poseFlat = [[1, 0, 80, 0.45, 0]];
+function decayBuffer(p, k) {
+  for (let i = 0; i < k; i++) step(p, poseFlat, rules, DT);
+  return p;
+}
+function bufferJump(k) {
+  const p = makePlayer(1);
+  p[4] = 0;
+  pressJump(p, bufSecs);
+  p[1] = 8;
+  p[2] = 0;
+  decayBuffer(p, k - 1);
+  p[1] = 0;
+  p[2] = 0;
+  step(p, poseFlat, rules, DT);
+  return p[14] > 0 || p[1] > 0.02;
+}
+function bufferSlide(k) {
+  const p = makePlayer(1);
+  p[4] = 0;
+  pressSlide(p, sldSecs);
+  p[1] = 8;
+  p[2] = 0;
+  decayBuffer(p, k - 1);
+  p[1] = 0;
+  p[2] = 0;
+  step(p, poseFlat, rules, DT);
+  return p[3] > 0;
+}
+const poseLip = [[1, 0, 10, 0.45, 0], [2, 10, 40, 1.2, -1.2], [1, 50, 30, 0.45, 0]];
+function coyoteAt(at) {
+  const p = makePlayer(9.8);
+  let seen = -1;
+  for (let i = 0; i < 80; i++) {
+    const x0 = p[0];
+    const over = x0 >= 10 && x0 < 50;
+    if (over && seen < 0) seen = i;
+    const since = seen < 0 ? -1 : i - seen;
+    if (since === at) pressJump(p, bufSecs);
+    const ev = step(p, poseLip, rules, DT);
+    const started = p[14] > 0;
+    if (since === at) return started;
+    if (ev === "oops" || ev === "dead" || p[5] <= 0) return false;
+  }
+  return false;
+}
+function coyoteDelay() {
+  let best = -1;
+  for (let at = 0; at <= 12; at++) if (coyoteAt(at)) best = at;
+  return best;
+}
+const coyDelay = coyoteDelay();
+function holdTrace(release) {
+  const p = makePlayer(1);
+  p[1] = 0.2;
+  let landed = -1;
+  let jumped = -1;
+  let second = -1;
+  for (let i = 0; i < 80; i++) {
+    const y0 = p[1];
+    const thrust0 = p[14];
+    const held = release ? !(landed >= 0 && i > landed) : true;
+    step(p, poseFlat, rules, DT, Infinity, held);
+    if (landed < 0 && y0 > 0.0001 && p[1] <= 0.0001) landed = i;
+    const started = thrust0 <= 1e-7 && p[14] > 0;
+    if (started && jumped < 0) jumped = i;
+    else if (started && jumped >= 0 && second < 0) second = i;
+  }
+  return { landed, jumped, second };
+}
+const heldRun = holdTrace(false);
+const relRun = holdTrace(true);
+let standHop = false;
+{
+  const p = makePlayer(1);
+  for (let i = 0; i < 8; i++) {
+    step(p, poseFlat, rules, DT, Infinity, true);
+    if (p[14] > 0) standHop = true;
+  }
+}
+const poseLines = [
+  `buf-rule ${nearSecs(bufSecs, 0.14) && nearSecs(sldSecs, 0.14) ? 1 : 0}`,
+  `buf-n ${bufFrames}`,
+  `coy-n ${coyFrames}`,
+  `buf-hit ${bufferJump(bufFrames) ? 1 : 0}`,
+  `buf-late ${bufferJump(bufFrames + 1) ? 0 : 1}`,
+  `slide-hit ${bufferSlide(bufFrames) ? 1 : 0}`,
+  `slide-late ${bufferSlide(bufFrames + 1) ? 0 : 1}`,
+  `coy-delay ${coyDelay}`,
+  `coy-ok ${coyDelay >= coyFrames - 1 && coyDelay <= coyFrames + 1 ? 1 : 0}`,
+  `hold-land ${heldRun.landed}`,
+  `hold-jump ${heldRun.jumped}`,
+  `hold-next ${heldRun.jumped === heldRun.landed + 1 ? 1 : 0}`,
+  `hold-rel ${relRun.jumped < 0 ? 1 : 0}`,
+  `hold-chain ${heldRun.second >= 0 && heldRun.second > heldRun.jumped + 1 ? 1 : 0}`,
+  `hold-stand ${standHop ? 0 : 1}`,
+];
+
 const golden = readFileSync(new URL("../tests/phys_test.golden", import.meta.url), "utf8").trim().split("\n");
 const got = [
   ...lines,
@@ -309,6 +422,7 @@ const got = [
   `rich ${richScore}`,
   `mag-worth ${magWorth}`,
   ...boxLines,
+  ...poseLines,
 ];
 // apex/air are analytic and already in the golden; compare the sim lines.
 const simGolden = golden.filter((l) => !l.startsWith("apex ") && !l.startsWith("air "));
