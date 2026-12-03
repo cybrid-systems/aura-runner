@@ -71,3 +71,17 @@ Space and Enter are ignored for 400 ms after the over screen appears. The jump k
 When a stored best is ahead, the card says how far short the run was, in points, meters, or level. Meters are the best distance saved at the end of an earlier run. A record from before this change has no distance until a run ends. A run with no stored best leaves the line hidden.
 
 "From this level" is a setting, stored as `lumen-restart-here`. It is off unless that value is `1`. Off, a restart is still level 1, score 0, the cue "From the start", and the message has no resume row. On, a death past level 1 starts that level over at score 0, on a new road, and the core receives a resume row. Level 1 with the switch on matches the default. This has not been playtested. The default was left on level 1.
+
+## Cues
+
+The pickup pitch has one counter, on the cue. The core does not keep a second one. The first pickup of a chain is the base pitch. Each later pickup inside 0.7 s climbs one semitone, `2^(n/12)`, and n stops at 12. The 13th pickup is still 12 semitones. A gap of 0.7 s returns to the base. 0.7 s is the middle of 0.6–0.8 s. It has not been playtested.
+
+Jump, land, pickup, and hit start at `AudioContext.currentTime`. They are not moved onto a beat. `node scripts/check-cue.mjs` measured that schedule offset at 0.000 ms. The block on that line is 10 ms. `?stats` prints `sfx` p50/p95 of the same offset, and the block.
+
+A combo chord or a level stinger waits for the next eighth only when that eighth is within 45 ms. Otherwise it starts immediately. 45 ms is the value chosen inside 40–50 ms. It has not been playtested. The script rendered the scheduled sine and read the first sample whose absolute value passed 0.05. The snapped onset was 0.021 ms from the beat. The immediate onset was 0.021 ms from its start. This Node has no `OfflineAudioContext`, so that buffer is the measurement. The script uses `OfflineAudioContext` when the runtime has one.
+
+Action cues duck the music to 0.85. That used to be 0.72. 0.85 has not been playtested. The soft voice still ducks to 0.84.
+
+The hear control cycles all, music only, and mute. It is stored as `lumen-hear` and defaults to all. Mute sets both buses to 0. Music only sets the cue bus to 0 and leaves the music bus up. No speaker was measured.
+
+The context is constructed with `latencyHint: "interactive"`. `?stats` still prints `audio out` from `outputLatency`.

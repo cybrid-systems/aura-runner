@@ -52,6 +52,7 @@ jobs:
           node --check web/fallback.mjs
           node --check web/input.mjs
           node --check web/audio.mjs
+          node --check web/cue.mjs
           node --check web/music.mjs
           node --check web/main.mjs
           node --check web/hearts.mjs
@@ -68,6 +69,7 @@ jobs:
           node --check scripts/check-shake.mjs
           node --check scripts/check-juice.mjs
           node --check scripts/check-latency.mjs
+          node --check scripts/check-cue.mjs
           node --check scripts/check-interp.mjs
           node --check scripts/check-edsl.mjs
           node --check scripts/check-edsl-e2e.mjs
@@ -100,6 +102,8 @@ jobs:
         run: node scripts/check-juice.mjs
       - name: Input lag software segment and touch commit
         run: node scripts/check-latency.mjs
+      - name: Pickup pitch, decorative snap, and hear modes
+        run: node scripts/check-cue.mjs
       - name: Fixed step picture stays smooth off 60 Hz
         run: node scripts/check-interp.mjs
       - name: Biome EDSL view gate

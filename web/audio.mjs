@@ -19,6 +19,9 @@ import {
   acceptPhrase, advancePlaylist, atBar, check, chooseBed, chordRoot, createBook, effectFor,
   freshPlaylist, hzFor, layersFor, liftKey, offerKeep, offerRollback, rolesAt, stepTime, tempoFor,
 } from "./music.mjs";
+import {
+  ACTION_DUCK, SFX_BLOCK_S, actionWhen, comboRatio, comboStep, decorateWhen, hearBus, percentile,
+} from "./cue.mjs";
 
 export const SESSION_VOICE = Object.freeze({
   name: "lumen-soft",
@@ -45,7 +48,10 @@ const NOTE_GAIN = {
 
 export function createAudio() {
   let ctx = null;
+  let hear = "all";
   let muted = false;
+  let pitch = null;
+  const sfxLagMs = [];
   let userVolume = DEFAULT_VOLUME;
   let master = null;
   let song = null;
@@ -99,6 +105,7 @@ export function createAudio() {
     root.dataset.musicLayers = String(layers);
     root.dataset.musicPending = book.pending ? book.pending.op : "";
     root.dataset.musicEffect = fxKind;
+    root.dataset.hear = hear;
   }
 
   function musicState() {
@@ -131,15 +138,16 @@ export function createAudio() {
     } catch {
       ctx = new AC();
     }
+    const bus = hearBus(hear, userVolume);
     master = ctx.createGain();
-    master.gain.value = muted ? 0 : CUE_BUS * userVolume;
+    master.gain.value = bus.sfx ? CUE_BUS * bus.sfx : 0;
     master.connect(ctx.destination);
     busFilter = ctx.createBiquadFilter();
     busFilter.type = "lowpass";
     busFilter.frequency.value = 1200;
     busFilter.Q.value = 0.7;
     bedGain = ctx.createGain();
-    bedGain.gain.value = muted ? 0 : userVolume;
+    bedGain.gain.value = bus.music ? userVolume : 0;
     duckGain = ctx.createGain();
     duckGain.gain.value = 1;
     busFilter.connect(bedGain);
@@ -149,19 +157,20 @@ export function createAudio() {
   }
 
   function applyGains() {
-    const hear = muted ? 0 : userVolume;
-    if (master) master.gain.value = hear ? CUE_BUS * hear : 0;
-    if (song) song.volume = hear ? SONG_VOL * hear : 0;
+    const bus = hearBus(hear, userVolume);
+    if (master) master.gain.value = bus.sfx ? CUE_BUS * bus.sfx : 0;
+    if (song) song.volume = bus.music ? SONG_VOL * bus.music : 0;
     if (bedGain && ctx) {
-      const target = hear ? (bed === "file" ? 0.55 : 1) * hear : 0;
+      const target = bus.music ? (bed === "file" ? 0.55 : 1) * bus.music : 0;
       bedGain.gain.cancelScheduledValues(ctx.currentTime);
       bedGain.gain.setValueAtTime(target, ctx.currentTime);
     }
   }
 
   function bedTarget() {
-    if (muted) return 0;
-    return (bed === "file" ? 0.55 : 1) * userVolume;
+    const bus = hearBus(hear, userVolume);
+    if (!bus.music) return 0;
+    return (bed === "file" ? 0.55 : 1) * bus.music;
   }
 
   function crossfade() {
@@ -441,9 +450,17 @@ export function createAudio() {
     }
   }
 
+  function rememberSfx(lagMs) {
+    sfxLagMs.push(lagMs);
+    if (sfxLagMs.length > 120) sfxLagMs.shift();
+  }
+
   function tone(freq, dur, type, gain, opt) {
-    if (muted || !ctx) return;
-    const t = ctx.currentTime;
+    const voice = !!(opt && opt.duck === "voice");
+    if (hear === "mute" || (hear !== "all" && !voice) || !ctx) return;
+    const now = ctx.currentTime;
+    const t = actionWhen(now);
+    if (!voice) rememberSfx(Math.max(0, (t - now) * 1000));
     const o = ctx.createOscillator();
     const g = ctx.createGain();
     o.type = type;
@@ -454,27 +471,36 @@ export function createAudio() {
     g.connect(master);
     o.start(t);
     o.stop(t + dur + 0.02);
-    duck(opt && opt.duck === "voice" ? 0.84 : 0.72);
+    duck(opt && opt.duck === "voice" ? 0.84 : ACTION_DUCK);
   }
 
   function jump() { tone(520, 0.12, "triangle", 0.5); }
   function slide() { tone(180, 0.14, "sine", 0.35); }
   function coin() { tone(880, 0.08, "sine", 0.4); tone(1320, 0.12, "sine", 0.25); }
+  function clockS() {
+    return (typeof performance !== "undefined" ? performance.now() : Date.now()) / 1000;
+  }
+
   function pickup(kind) {
+    pitch = comboStep(pitch, clockS());
+    const ratio = comboRatio(pitch.n);
     if (kind === "gem") {
-      tone(660, 0.08, "sine", 0.36);
-      tone(880, 0.1, "triangle", 0.4);
-      tone(1320, 0.16, "sine", 0.32);
+      tone(660 * ratio, 0.08, "sine", 0.36);
+      tone(880 * ratio, 0.1, "triangle", 0.4);
+      tone(1320 * ratio, 0.16, "sine", 0.32);
     } else if (kind === "star") {
-      tone(784, 0.08, "sine", 0.38);
-      tone(1176, 0.14, "triangle", 0.32);
+      tone(784 * ratio, 0.08, "sine", 0.38);
+      tone(1176 * ratio, 0.14, "triangle", 0.32);
     } else if (kind === "apple") {
-      tone(620, 0.08, "sine", 0.36);
-      tone(880, 0.12, "triangle", 0.26);
+      tone(620 * ratio, 0.08, "sine", 0.36);
+      tone(880 * ratio, 0.12, "triangle", 0.26);
     } else if (kind === "blossom") {
-      tone(740, 0.08, "sine", 0.34);
-      tone(988, 0.12, "sine", 0.24);
-    } else coin();
+      tone(740 * ratio, 0.08, "sine", 0.34);
+      tone(988 * ratio, 0.12, "sine", 0.24);
+    } else {
+      tone(880 * ratio, 0.08, "sine", 0.4);
+      tone(1320 * ratio, 0.12, "sine", 0.25);
+    }
   }
   function cheer() {
     tone(523, 0.1, "triangle", 0.4);
@@ -535,7 +561,7 @@ export function createAudio() {
     const combo = snap.combo | 0;
     if (combo >= 3 && combo !== lastCombo) {
       lastCombo = combo;
-      pushWant("combo");
+      playDecor("combo");
     } else if (combo < 3) lastCombo = 0;
     if (snap.near) pushWant("near");
     if (snap.hit) pushWant("hit");
@@ -544,8 +570,25 @@ export function createAudio() {
     if (seenLevel < 0) seenLevel = level || 1;
     else if (level > seenLevel) {
       seenLevel = level;
-      pushWant("level");
+      playDecor("level");
     } else seenLevel = level;
+  }
+
+  // Combo chords and level stingers are the decorative cues. They sit
+  // on the beat only when it is already close. The count for the pickup
+  // pitch lives here, not in the core.
+  function playDecor(kind) {
+    const spec = effectFor(kind);
+    if (!spec) return null;
+    if (spec.lift) levelQueued = true;
+    if (hear !== "all" || !ctx) return null;
+    const now = ctx.currentTime;
+    const spot = decorateWhen(now, bpm, swing);
+    applyEffect(kind, spot.when);
+    const phrase = book.current;
+    if (spec.fill) scheduleRole(phrase, "fill", spot.when, kind, step);
+    if (spec.stinger) scheduleRole(phrase, "stinger", spot.when, kind, step);
+    return spot;
   }
 
   function tuneKeep(spec) {
@@ -585,6 +628,7 @@ export function createAudio() {
     swing = book.current.swing;
     seenLevel = -1;
     lastCombo = 0;
+    pitch = null;
     want.length = 0;
     levelQueued = false;
     fxKind = "";
@@ -764,9 +808,13 @@ export function createAudio() {
     timer = setInterval(pump, 25);
   }
 
-  function setMuted(v) {
-    muted = !!v;
+  function setHear(mode) {
+    const next = mode === "music" || mode === "mute" ? mode : "all";
+    const was = hear;
+    hear = next;
+    muted = hear === "mute";
     applyGains();
+    publish();
     if (muted) {
       if (timer) {
         clearInterval(timer);
@@ -776,7 +824,11 @@ export function createAudio() {
       mark("mute", song ? song.currentTime : 0);
       return;
     }
-    begin(true);
+    if (was === "mute") begin(true);
+  }
+
+  function setMuted(v) {
+    setHear(v ? "mute" : "all");
   }
 
   function setVolume(v) {
@@ -805,9 +857,18 @@ export function createAudio() {
 
   return {
     unlock, jump, slide, coin, pickup, cheer, rise, nice, spring, die, keep, land, near, pop, ward,
-    music, setMuted, setVolume, follow, tuneKeep, tuneRollback, tuneHear: tuneKeep, resetTune, skip,
+    music, setMuted, setHear, setVolume, follow, tuneKeep, tuneRollback, tuneHear: tuneKeep, resetTune, skip,
     get muted() { return muted; },
+    get hear() { return hear; },
     get volume() { return userVolume; },
+    sfxTiming() {
+      return {
+        n: sfxLagMs.length,
+        p50: percentile(sfxLagMs, 0.5),
+        p95: percentile(sfxLagMs, 0.95),
+        blockMs: SFX_BLOCK_S * 1000,
+      };
+    },
     get outputLatency() {
       const v = ctx && ctx.outputLatency;
       return typeof v === "number" && Number.isFinite(v) ? v : null;
