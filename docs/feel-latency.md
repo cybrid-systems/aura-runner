@@ -31,3 +31,13 @@ At 60 Hz the accumulator is empty after the step, so alpha is 0 and the picture 
 On the same script, the coefficient of variation of frame-to-frame displacement at 75, 90, 120, 144, and 165 Hz was 1.04e-14 at its widest. CI fails above 0.05. A 0.25 s frame does not rewind the shown position, and the shown value stays inside the previous and current samples.
 
 A restart, a level change, a gap rescue, a hit, a takeoff, and a landing copy the current pose over the previous one, so that frame is not a smear. The script checks the snap on the present object, and it checks that `web/main.mjs` calls it. It does not open a browser. `__lumenPump` only pumps the socket. A headless recording would read `window.__lumenShown` after `window.__lumenFrames`. No browser recording and no device recording of this lag has been made.
+
+## Hit stop
+
+A bump freezes the browser's prediction for four physics steps, 66.7 ms. A second bump in that window does not add time. Input pressed during the freeze is queued with a timestamp and replayed on the catch-up steps. The socket tick still goes out, so the Aura core keeps stepping. Music is not paused.
+
+`node scripts/check-juice.mjs` runs a client twin and a server twin into the same hurdle. During the freeze the client's position does not change. On the frame the freeze ends, both x and y match the server twin that kept stepping. The printed error was 0.00e+0 m. A jump pressed halfway through the freeze is still taken on the catch-up, and the horizontal error stays within 0.05 m. The script does not open a browser and does not call `__lumenPump`. The pose is published on `window.__lumenFreeze`. No live socket was measured.
+
+A jump still leaves the ground on the same physics step as before. The takeoff puff and the one-frame squash are drawn on that step. They do not insert a windup.
+
+Squash follows vertical speed, and the width is the inverse square root so the volume stays put. The twin's spring landing is 13.40 m/s, and that is the reference. A flat jump lands at 11.20 m/s. The scale stays inside ±15%. At the top of a jump it is within 0.02 of 1. Low tier and reduced motion keep a colour flash and the pickup mark, and they do not shake or punch the field of view. A colour flash fires at most three times in any one second. The 15% cap has not been playtested. The optional 0.03 s pause on a gem or a star stays off.

@@ -834,8 +834,9 @@ html, body {
 }
 @media (prefers-reduced-motion: reduce) {
   #score, #toast, #gain, #grade, #pace, #mult, #evo { animation: none; }
-  .plus-one { animation: none; }
+  .plus-one { animation: none; opacity: 1; transform: translate(-50%, -50%); }
 }
+html[data-motion="reduce"] .plus-one { animation: none; opacity: 1; transform: translate(-50%, -50%); }
 
 /* The left readout is one column. A hot combo used to be pinned on top
    of Level, Best, and Try because each line had its own fixed top. */

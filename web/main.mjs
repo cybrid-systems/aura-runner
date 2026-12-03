@@ -11,6 +11,7 @@ import { readQualityMode, writeQualityMode } from "./quality.mjs";
 import { createInput } from "./input.mjs";
 import { createLatency, LATENCY_BUDGET_MS } from "./latency.mjs";
 import { clampAlpha, createPresent, poseFrom } from "./present.mjs";
+import { CATCH_CAP, JUICE_ON, armFreeze, noteFlash, planCatchup, takeDue, tickFreeze } from "./feel.mjs";
 import { createAudio } from "./audio.mjs";
 import { volumeFromStore } from "./music.mjs";
 import { installWish, mentionsSong } from "./wish.mjs";
@@ -60,6 +61,7 @@ const playAgainBtn = document.getElementById("play-again");
 const params = new URLSearchParams(location.search);
 const reducedPref = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 let reduced = localStorage.getItem("lumen-motion") === "reduce" || (localStorage.getItem("lumen-motion") !== "full" && reducedPref);
+document.documentElement.dataset.motion = reduced ? "reduce" : "full";
 let showStats = params.has("stats");
 const benchMode = params.has("bench");
 
@@ -171,6 +173,14 @@ let frameN = 0;
 let lastNow = performance.now();
 let lastPump = performance.now();
 let acc = 0;
+let freezeLeft = 0;
+let freezeOwed = 0;
+let freezeMark = 0;
+let heldInput = [];
+let catching = false;
+let takeoffFrame = false;
+let flashAmt = 0;
+let flashStamps = [];
 let sendAcc = 0;
 let jumpQ = 0;
 let slideQ = 0;
@@ -576,6 +586,13 @@ function resetLocal() {
   thingChunks = [];
   alive = true;
   acc = 0;
+  freezeLeft = 0;
+  freezeOwed = 0;
+  heldInput = [];
+  catching = false;
+  takeoffFrame = false;
+  flashAmt = 0;
+  flashStamps = [];
   combo = 0;
   comboUntil = 0;
   grade = 1;
@@ -1600,6 +1617,28 @@ function publishProbe() {
 
 let stepping = false;
 
+function holdFreeze(kind, now) {
+  const next = armFreeze(freezeLeft, kind);
+  if (!(next > freezeLeft)) return;
+  freezeLeft = next;
+  freezeMark = now;
+  freezeOwed = 0;
+  heldInput = [];
+  catching = false;
+}
+
+function paintHitFlash() {
+  if (!flashEl) return;
+  if (flashAmt > 0.02) {
+    flashEl.hidden = false;
+    flashEl.classList.remove("on");
+    flashEl.style.background = "rgba(255, 236, 190, " + (0.4 * flashAmt).toFixed(3) + ")";
+  } else {
+    flashEl.hidden = true;
+    flashEl.style.background = "";
+  }
+}
+
 function frame(now) {
   if (!stepping) requestAnimationFrame(frame);
   // A backwards stamp (a stepped probe, a hidden tab) must not dig a
@@ -1622,18 +1661,44 @@ function frame(now) {
     restart();
     latency.markSim("restart", now);
   } else if (alive && !runOver && !poseHold) {
-    if (inp.jump) { pressJump(player); jumpQ = 1; audio.jump(); }
-    if (inp.slide) { pressSlide(player); slideQ = 1; audio.slide(); latency.markSim("slide", now); }
-    if (inp.lane) { pressLane(player, inp.lane); laneQ = inp.lane; latency.markSim("lane", now); }
-    acc = Math.min(0.25, Math.max(0, acc + dt));
+    // A hit freezes the prediction. Input waits with a timestamp and the
+    // server tick below still goes out, so the core keeps its own clock.
+    if (freezeLeft > 0) {
+      freezeOwed += dt;
+      if (inp.jump) { heldInput.push({ kind: "jump", at: freezeOwed }); audio.jump(); }
+      if (inp.slide) { heldInput.push({ kind: "slide", at: freezeOwed }); audio.slide(); }
+      if (inp.lane) { heldInput.push({ kind: "lane", at: freezeOwed, lane: inp.lane }); }
+      freezeLeft = tickFreeze(freezeLeft, dt);
+      if (freezeLeft === 0) {
+        acc = planCatchup(acc, freezeOwed, DT).acc;
+        freezeOwed = 0;
+        catching = true;
+      }
+    } else {
+      if (inp.jump) { pressJump(player); jumpQ = 1; audio.jump(); }
+      if (inp.slide) { pressSlide(player); slideQ = 1; audio.slide(); latency.markSim("slide", now); }
+      if (inp.lane) { pressLane(player, inp.lane); laneQ = inp.lane; latency.markSim("lane", now); }
+      acc = Math.min(0.25, Math.max(0, acc + dt));
+    }
     let guard = 0;
+    let replayed = 0;
     // Stay on the road that has been sent. Stepping past it draws an
     // empty track, and once past the end the picture would not come back.
     const roadStop = roadEnd > 24 ? roadEnd - 10 : Infinity;
     // Stopping the whole step at the end of the sent road froze a jump
     // in the air until the next chunk arrived. Keep falling, and do not
     // run past the road that has actually been sent.
-    while (acc >= DT && guard < 4) {
+    while (!(freezeLeft > 0) && acc >= DT && guard < (catching ? CATCH_CAP : 4)) {
+      if (catching) {
+        const queued = takeDue(heldInput, replayed, DT);
+        heldInput = queued.rest;
+        for (let qi = 0; qi < queued.due.length; qi++) {
+          const evq = queued.due[qi];
+          if (evq.kind === "jump") { pressJump(player); jumpQ = 1; }
+          else if (evq.kind === "slide") { pressSlide(player); slideQ = 1; latency.markSim("slide", now); }
+          else if (evq.kind === "lane") { pressLane(player, evq.lane); laneQ = evq.lane; latency.markSim("lane", now); }
+        }
+      }
       const before = player[2];
       const wasY = player[1];
       const scoreBefore = player[6];
@@ -1664,8 +1729,12 @@ function frame(now) {
       } else if (!wasWard && wardReady) {
         showCue("Shield ready");
       }
-      if (before <= 0 && player[2] > 0) latency.markSim("jump", now);
+      if (before <= 0 && player[2] > 0) {
+        latency.markSim("jump", now);
+        takeoffFrame = true;
+      }
       if (ev === "coin") {
+        if (loot === "gem" || loot === "star") holdFreeze("rare", now);
         audio.pickup(loot);
         spark = "coin";
         const worth = takeCoinWorth(pieces) || rules.worth;
@@ -1707,6 +1776,10 @@ function frame(now) {
         audio.near();
         musicHit = true;
         if (ev === "bump") {
+          holdFreeze("hit", now);
+          const flashed = noteFlash(flashStamps, now);
+          flashStamps = flashed.stamps;
+          if (flashed.fire) flashAmt = 1;
           const next = heartsHit(hearts, false);
           const lost = next.heart;
           hearts = next;
@@ -1742,7 +1815,10 @@ function frame(now) {
       player[5] = 1;
       acc -= DT;
       guard++;
+      replayed += DT;
+      if (freezeLeft > 0) break;
     }
+    catching = false;
     prune();
   }
   sendAcc += dt;
@@ -1752,15 +1828,13 @@ function frame(now) {
     sendTick(sent * 1000);
     lastPump = now;
   }
-  stumble = Math.max(0, stumble - dt * 1000);
+  if (freezeLeft === 0) stumble = Math.max(0, stumble - dt * 1000);
+  if (freezeLeft === 0) flashAmt = Math.max(0, flashAmt - dt / 0.22);
+  paintHitFlash();
   if (rewardUntil && now > rewardUntil) {
     rewardUntil = 0;
     document.documentElement.dataset.reward = "0";
     if (wardEl) wardEl.classList.remove("boost");
-  }
-  if (!flashEl.hidden) {
-    flashEl.hidden = true;
-    flashEl.classList.remove("on");
   }
   if (window.__forceSpec) {
     const forced = acceptSpec(window.__forceSpec);
@@ -1769,7 +1843,7 @@ function frame(now) {
       biomeName = forced.id;
     }
   }
-  lerpScene(dt);
+  lerpScene(freezeLeft > 0 ? 0 : dt);
   publishProbe();
   audio.follow({
     speed: rules.speed,
@@ -1786,22 +1860,26 @@ function frame(now) {
   markRivalMoments();
   paintHearts();
   paintRace();
+  window.__lumenFreeze = { left: freezeLeft, x: player[0] };
   if (renderer) {
     try {
       renderer.resize();
       const shown = present.frame(clampAlpha(acc, DT));
       window.__lumenShown = shown.pose;
+      const drawNow = freezeLeft > 0 ? freezeMark : now;
       const drawPieces = present.pieces(pieces, shown.alpha);
       renderer.frame({
         x: shown.pose.x, y: shown.pose.y, vy: player[2], lx: shown.pose.lx,
-        slide: player[3], hue, time: now / 1000, now, reduced,
-        gapMs: dt * 1000,
+        slide: player[3], hue, time: drawNow / 1000, now: drawNow, reduced,
+        gapMs: freezeLeft > 0 ? 0 : dt * 1000,
         visible: document.visibilityState !== "hidden",
         event: spark, alive: true, speed: rules.speed, g: rules.g, pieces: drawPieces,
         near: nearSpark || !!window.__lumenForceNearCue,
         nearCue: window.__lumenForceNearCue || null,
         reject: rejectSpark, evo: evoCue, combo,
-        blink: now < hurtUntil ? 1 : 0,
+        blink: 0,
+        takeoff: takeoffFrame,
+        pop: JUICE_ON.pop,
         duel,
         scene: sceneView, stumble: stumble / 1500, pals, hero, bend, loot,
         goal: levelGoal,
@@ -1900,6 +1978,7 @@ function frame(now) {
   if (showStats && frameN % 20 === 0) paintStats();
   if (frameN % 30 === 0) paintQuality();
   if (benchMode && frameN === 180) finishBench();
+  takeoffFrame = false;
 }
 
 function snapshotBest() {
@@ -2201,6 +2280,7 @@ motionBtn.setAttribute("aria-pressed", reduced ? "true" : "false");
 motionBtn.addEventListener("click", () => {
   reduced = !reduced;
   localStorage.setItem("lumen-motion", reduced ? "reduce" : "full");
+  document.documentElement.dataset.motion = reduced ? "reduce" : "full";
   motionBtn.setAttribute("aria-pressed", reduced ? "true" : "false");
   if (renderer && renderer.setReduced) renderer.setReduced(reduced);
 });

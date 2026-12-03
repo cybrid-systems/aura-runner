@@ -19,7 +19,7 @@ import { roadGrade, roadHeight } from "./road.mjs";
 import { drawThing, growOf, animOf, showBox } from "./thing.mjs";
 import { DEPTH_FS, highFragment, highSky, litFragment, litSky } from "./lit.mjs";
 import { POST_SOURCES, createPost, probeFloat, shaderCompiler } from "./post.mjs";
-import { absorbTrauma, applyViewShake, approachExp, blurAmount, decayLinear, decayTrauma, fovKick, glossFor, groundId, heroShape, laneEase, PRESENT, sceneGrade, SHAKE, shakeAngles, sunScreen, whooshNudge } from "./feel.mjs";
+import { absorbTrauma, applyViewShake, approachExp, blurAmount, decayLinear, decayTrauma, feedbackMask, fovKick, glossFor, groundId, heroShape, JUICE, JUICE_ON, laneEase, PRESENT, sceneGrade, SHAKE, shakeAngles, sunScreen, whooshNudge } from "./feel.mjs";
 import { skimmed } from "./score.mjs";
 import {
   DEFAULT_POLICY, bindContextLoss, contextPlan, createQuality, noteFbo,
@@ -2751,12 +2751,16 @@ export function createRenderer(canvas, hooks) {
       camLat = eased.lat;
       camLatVel = eased.vel;
       const struck = (st.stumble || 0) > 0.92;
-      const absorbed = absorbTrauma(trauma, { near: !!st.near, hit: struck, held: heldHit });
+      const absorbed = absorbTrauma(trauma, {
+        near: !!st.near && JUICE_ON.shake,
+        hit: struck && JUICE_ON.shake,
+        held: heldHit,
+      });
       trauma = absorbed.trauma;
       const sparked = st.near || (struck && !heldHit);
       heldHit = absorbed.held;
-      if (sparked) {
-        hitStop = 0.07;
+      if (sparked && JUICE_ON.fov) {
+        hitStop = JUICE.hitStop;
         if (activeProfile.tier === "high" && (st.near || st.nearCue)) {
           const cue = st.nearCue;
           const lane = px < -0.9 ? 0 : px > 0.9 ? 2 : 1;
@@ -2845,7 +2849,7 @@ export function createRenderer(canvas, hooks) {
       eye[2] += right.rz * away * nudge;
       eye[1] += nudge * (whooshSide === 0 ? 0.7 : 0.28);
     }
-    drawFov = camFov - (hitStop > 0 ? (activeProfile.shake || 0.04) * (hitStop / 0.07) * 1.4 : 0);
+    drawFov = camFov - (hitStop > 0 ? (activeProfile.shake || 0.04) * (hitStop / JUICE.hitStop) * 1.4 : 0);
     // Chest height, several metres ahead: a short downward gaze, not a
     // view onto the road. The eye is CAM_BACK behind, and a bend still
     // rebases only past 8 m. The look height is the road there, so an
@@ -4154,7 +4158,7 @@ export function createRenderer(canvas, hooks) {
         : kind === "blossom" ? [10, 0.07, 1]
         : [8, 0.05, 0];
       burst(rx, py + 0.9, rz, pal.coin, rich[0], rich[1], rich[2], heading);
-      if (!reduced) {
+      if (st.pop !== false) {
         const plus = mulMatPoint(proj, mulMatPoint(view, [rx, py + 0.9, rz, 1]));
         if (plus[3] > 0.05) flyPlus(plus[0] / plus[3] * 0.5 + 0.5, plus[1] / plus[3] * 0.5 + 0.5);
       }
@@ -4166,6 +4170,8 @@ export function createRenderer(canvas, hooks) {
       burst(rx + ax.tx * (passed ? 1.1 : -0.4), py + 0.8, rz + ax.tz * (passed ? 1.1 : -0.4),
         passed ? [1, 0.84, 0.35] : [1, 0.45, 0.38], 10, 0.08, passed ? 3 : 2, heading);
     }
+    const mask = feedbackMask({ tier: activeProfile.tier, reduced });
+    if (st.takeoff && mask.dust) puffDust(rx, floorDraw + 0.06, rz, heading, 3, 0.45);
     if (land > 0.85) burst(rx, floorDraw + 0.15, rz, pal.path, 4, 0.01, 0, heading);
     if (st.reject) burst(rx + ax.tx * 2, 1.6, rz + ax.tz * 2, pal.flower, 10, 0.06, 0, heading);
     if (!reduced && alive && rel <= 0.06) {
@@ -4189,7 +4195,7 @@ export function createRenderer(canvas, hooks) {
     const freq = reduced || !alive ? 0 : (9.2 + speed * 0.35);
     const swing = Math.sin((st.time || 0) * freq);
     const stride = Math.cos((st.time || 0) * freq);
-    const shaped = heroShape(air, land, reduced ? 0 : lean, activeProfile.tier);
+    const shaped = heroShape(air, land, reduced ? 0 : lean, activeProfile.tier, st.vy, !!st.takeoff);
     const squash = !alive ? 1 : shaped.squash;
     const widen = !alive ? 1 : shaped.widen;
     const leanLat = reduced ? 0 : shaped.lean;
@@ -4201,7 +4207,7 @@ export function createRenderer(canvas, hooks) {
     const heroPlan = hero.plan || "keeper";
     const dressed = !drawsKeeper(hero);
     spin = feet.psi;
-    const blinkOff = !!(st.blink && Math.floor((st.time || 0) * 8) % 2 === 0);
+    const blinkOff = !!(st.blink && Math.floor((st.time || 0) * 3) % 2 === 0);
     if (alive) {
       if (!wantShadow) {
         const shadow = spot(0, 0);
