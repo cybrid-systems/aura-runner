@@ -1,4 +1,4 @@
-import { DT, bodyLane, makePlayer, praiseClear, pressJump, pressLane, pressSlide, rulesOf, step } from "./sim.mjs";
+import { DT, bodyLane, clearVarJump, makePlayer, praiseClear, pressJump, pressLane, pressSlide, rulesOf, step } from "./sim.mjs";
 import { awardPickup, challengeFor, challengeMet, dropGrade, gradeLabel, lootWorth, nearMiss, overtake, praise, skimmed, trackOvertake } from "./score.mjs";
 import { clampMult } from "./runstate.mjs";
 import { COMBO_HEART, HEART_IFRAME, HEARTS_MAX, heartsBlank, heartsHit, heartsRecover, heartsTick } from "./hearts.mjs";
@@ -429,7 +429,31 @@ function applyLook(msg) {
   rules.worth = typeof msg.worth === "number" && msg.worth > 0 ? msg.worth : named;
 }
 
+function applyVar(msg, prev) {
+  if (Object.prototype.hasOwnProperty.call(msg, "var-jump")) {
+    const v = msg["var-jump"];
+    rules.varJump = v === true || Number(v) === 1 ? 1 : 0;
+  } else if (prev && Object.prototype.hasOwnProperty.call(prev, "varJump")) {
+    rules.varJump = prev.varJump;
+  }
+  const rows = [
+    ["var-cut", "varCut"],
+    ["var-fall", "varFall"],
+    ["var-half", "varHalf"],
+    ["var-min", "varMin"],
+  ];
+  for (const [wire, prop] of rows) {
+    if (Object.prototype.hasOwnProperty.call(msg, wire) && typeof msg[wire] === "number") {
+      rules[prop] = msg[wire];
+    } else if (prev && Object.prototype.hasOwnProperty.call(prev, prop)) {
+      rules[prop] = prev[prop];
+    }
+  }
+  if (!(rules.varJump === 1 || rules.varJump === true)) clearVarJump(player);
+}
+
 function applyRules(msg) {
+  const prev = rules;
   const slide = typeof msg["slide-dur"] === "number" ? msg["slide-dur"] : msg.slide;
   rules = rulesOf(
     num(msg.g, rules.g),
@@ -444,6 +468,7 @@ function applyRules(msg) {
   );
   rules.air = num(msg.air, rules.air || 0);
   rules.magnet = num(msg.magnet, rules.magnet || 0);
+  applyVar(msg, prev);
   if (typeof msg.hue === "number") hue = msg.hue;
   applyScene(msg);
   if (typeof msg.grade === "string" && msg.grade.startsWith("(grade")) setActiveGrade(msg.grade);
@@ -1467,6 +1492,7 @@ function sendTick(dtMs) {
     x: Number.isFinite(player[0]) ? Math.round(player[0] * 10) / 10 : 0,
     held: jumpHeld ? 1 : 0,
     assist: params.get("assist") === "0" ? 0 : 1,
+    varjump: params.get("varjump") === "1" ? 1 : 0,
   }));
   jumpQ = 0;
   slideQ = 0;

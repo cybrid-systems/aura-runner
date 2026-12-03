@@ -59,6 +59,8 @@ A gamepad uses A to jump, B or down to slide, and the d-pad or stick for lanes. 
 
 `?assist=0` turns the quiet assist off. While it is on, three hits or pit falls inside 60 seconds widen one of forgive, coyote, or a buffer by 0.02, up to 0.20. Eight obstacle passes step that number back by 0.01, and never under the value the run started with. Those counts and steps have not been playtested. The run does not show a new line for it. The garden notes panel lists the old value, the new value, and the reason. Speed and the course stay put.
 
+`?varjump=1` asks the server for a variable jump. Releasing the key raises gravity after 0.06 s, a held key keeps half gravity near the top, and the fall is a little faster. The defaults are a cut of 3 and a fall of 1.45. Those multipliers have not been playtested. The switch stays off unless the page asks, so a normal hop does not move.
+
 ## Voice
 
 Hold Space, speak, and release. Built-in lines apply at once and the combo stays. A custom world uses its themed recipe immediately when no LLM key is set. The lines in this table are examples, not a whitelist. A sentence that names a place can become that place.

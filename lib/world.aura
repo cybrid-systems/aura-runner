@@ -195,6 +195,8 @@
            (world-num-in? (hash-ref snap "pickup-pad" 0.10) 0.0 0.5)
            (world-num-in? (hash-ref snap "jump-buffer" 0.14) 0.10 0.20)
            (world-num-in? (hash-ref snap "slide-buffer" 0.14) 0.10 0.20)
+           ; Missing on an older snap. 0 is the single gravity.
+           (world-var-ok? snap)
            (world-num-in? air 0.0 1.0)
            (world-num-in? magnet 0.0 3.0)
            ; Gravity may be any legal band number. A primer edit of the
@@ -227,6 +229,32 @@
         (exact->inexact (car (cdr v)))
         (exact->inexact (car (cdr (cdr v))))))
 
+; A missing variable-jump key is off. #t counts as on. Anything that is
+; not 0 or 1 refuses the snap. The multipliers have the same defaults
+; the server starts with, so an older snap stays valid.
+(define (world-var-ok? snap)
+  (let ((j (hash-ref snap "var-jump" 0.0))
+        (half (hash-ref snap "var-half" 1.0)))
+    (and (or (equal? j #t)
+             (and (number? j) (or (world-near? j 0.0) (world-near? j 1.0))))
+         (world-num-in? (hash-ref snap "var-cut" 3.0) 1.0 8.0)
+         (world-num-in? (hash-ref snap "var-fall" 1.45) 1.0 4.0)
+         (or (equal? half #t)
+             (and (number? half) (or (world-near? half 0.0) (world-near? half 1.0))))
+         (world-num-in? (hash-ref snap "var-min" 0.06) 0.01 0.5))))
+
+(define (world-var-jump snap)
+  (let ((j (hash-ref snap "var-jump" 0.0)))
+    (if (or (equal? j #t) (and (number? j) (world-near? j 1.0))) 1.0 0.0)))
+
+(define (world-var-half snap)
+  (let ((n (hash-ref snap "var-half" 1.0)))
+    (if (and (number? n) (world-near? n 0.0)) 0.0 1.0)))
+
+(define (world-var-num snap key fallback)
+  (let ((n (hash-ref snap key fallback)))
+    (if (number? n) (exact->inexact n) fallback)))
+
 (define (world-clean snap)
   (let ((deck (world-deck snap)))
     (hash "seed" (exact->inexact (hash-ref snap "seed" 1))
@@ -246,6 +274,11 @@
           "pickup-pad" (exact->inexact (hash-ref snap "pickup-pad" 0.10))
           "jump-buffer" (exact->inexact (hash-ref snap "jump-buffer" 0.14))
           "slide-buffer" (exact->inexact (hash-ref snap "slide-buffer" 0.14))
+          "var-jump" (world-var-jump snap)
+          "var-cut" (world-var-num snap "var-cut" 3.0)
+          "var-fall" (world-var-num snap "var-fall" 1.45)
+          "var-half" (world-var-half snap)
+          "var-min" (world-var-num snap "var-min" 0.06)
           "motif" (world-str snap "motif")
           "scene" (world-str snap "scene")
           "pals" (world-str snap "pals")

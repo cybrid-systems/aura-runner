@@ -121,6 +121,18 @@
 (define speed-now (feel-speed opening-feel))
 (define coyote-now FEEL-COYOTE)
 (define forgive-now FEEL-FORGIVE)
+; Variable hop. 0 is the single gravity, so a tick that omits the field
+; stays on the golden hop. The multipliers have not been playtested.
+; var-snap is not a cell: the default release raises gravity.
+(define var-jump-now 0.0)
+(define var-cut-now 3.0)
+(define var-fall-now 1.45)
+(define var-half-now 1.0)
+(define var-min-now 0.06)
+(define var-live-now 0.0)
+(define var-t-now 0.0)
+(define var-released-now 0.0)
+(define var-snapped-now 0.0)
 (define pad-now FEEL-PICKUP-PAD)
 (define jump-buffer-now FEEL-JUMP-BUFFER)
 (define slide-buffer-now FEEL-SLIDE-BUFFER)
@@ -287,10 +299,51 @@
     ((string=? name "gem") 120.0)
     (else 25.0)))
 
+; The latch cannot live on the player. The next tick builds a fresh
+; hash, so the cells above are copied on only while the flag is on.
+; Off, this is the old hash and nothing is written.
+(define (rules-stamp! h)
+  (if (not (var-flag? var-jump-now))
+    h
+    (begin
+      (hash-set! h "var-jump" 1.0)
+      (hash-set! h "var-cut" var-cut-now)
+      (hash-set! h "var-fall" var-fall-now)
+      (hash-set! h "var-half" var-half-now)
+      (hash-set! h "var-min" var-min-now)
+      (hash-set! h "var-live" var-live-now)
+      (hash-set! h "var-t" var-t-now)
+      (hash-set! h "var-released" var-released-now)
+      (hash-set! h "var-snapped" var-snapped-now)
+      h)))
+
 (define (rules-hash)
-  (rules-of g-now jump-now speed-now slide-now coyote-now forgive-now
-            (loot-worth loot-now) air-now magnet-now pad-now
-            jump-buffer-now slide-buffer-now))
+  (rules-stamp!
+    (rules-of g-now jump-now speed-now slide-now coyote-now forgive-now
+              (loot-worth loot-now) air-now magnet-now pad-now
+              jump-buffer-now slide-buffer-now)))
+
+(define (var-clear-latch!)
+  (set! var-live-now 0.0)
+  (set! var-t-now 0.0)
+  (set! var-released-now 0.0)
+  (set! var-snapped-now 0.0)
+  (set! tick-rules #f))
+
+(define (var-latch-take! rules)
+  (if (not (and (hash? rules) (var-on? rules)))
+    #f
+    (begin
+      (set! var-live-now (hash-ref rules "var-live" 0.0))
+      (set! var-t-now (hash-ref rules "var-t" 0.0))
+      (set! var-released-now (hash-ref rules "var-released" 0.0))
+      (set! var-snapped-now (hash-ref rules "var-snapped" 0.0)))))
+
+(define (var-num n fallback)
+  (if (and (number? n) (> n 0.0)) (exact->inexact n) fallback))
+
+(define (var-half-bit n)
+  (if (and (number? n) (= (exact->inexact n) 0.0)) 0.0 1.0))
 
 (define thing-src-now "")
 ; The thing is a cosmetic string. Read the live cell instead of
@@ -301,7 +354,7 @@
 (define (full-src)
   (string-append
     "(define (thing-form) thing-src-now)\n"
-    (hot-source g-now jump-now slide-now speed-now coyote-now forgive-now hue-now motif-now scene-now pals-now air-now magnet-now pad-now jump-buffer-now slide-buffer-now)))
+    (hot-source g-now jump-now slide-now speed-now coyote-now forgive-now hue-now motif-now scene-now pals-now air-now magnet-now pad-now jump-buffer-now slide-buffer-now var-jump-now)))
 
 ; Play keeps go through the cell readers. Building and scanning the whole
 ; hot source on that path was a visible slice of the publish. The set-code
@@ -332,6 +385,7 @@
       (rebind-name! "rule-hue" "(lambda () hue-now)")
       (rebind-name! "rule-double-jump" "(lambda () air-now)")
       (rebind-name! "rule-magnet" "(lambda () magnet-now)")
+      (rebind-name! "rule-var-jump" "(lambda () var-jump-now)")
       (rebind-name! "motif-form" "(lambda () motif-now)")
       (rebind-name! "scene-form" "(lambda () scene-now)")
       (rebind-name! "pals-form" "(lambda () pals-now)")
@@ -486,6 +540,11 @@
         "pickup-pad" pad-now
         "jump-buffer" jump-buffer-now
         "slide-buffer" slide-buffer-now
+        "var-jump" var-jump-now
+        "var-cut" var-cut-now
+        "var-fall" var-fall-now
+        "var-half" var-half-now
+        "var-min" var-min-now
         "motif" motif-now
         "scene" scene-now
         "pals" pals-now
@@ -1764,6 +1823,7 @@
   (set! next-x 0.0)
   (set! sent-id 0)
   (set! run-ms 0.0)
+  (var-clear-latch!)
   (ease-restart!)
   (set! band 0)
   (set! clears 0)
@@ -1894,6 +1954,11 @@
         "pickup-pad" pad-now
         "jump-buffer" jump-buffer-now
         "slide-buffer" slide-buffer-now
+        "var-jump" var-jump-now
+        "var-cut" var-cut-now
+        "var-fall" var-fall-now
+        "var-half" var-half-now
+        "var-min" var-min-now
         "hue" hue-now "ph" (feel-num "ph") "pw" (feel-num "pw") "sh" (feel-num "sh")
         "via" publish-via
         "sky" (list sky-r sky-g sky-b)
@@ -1944,6 +2009,11 @@
         "pickup-pad" pad-now
         "jump-buffer" jump-buffer-now
         "slide-buffer" slide-buffer-now
+        "var-jump" var-jump-now
+        "var-cut" var-cut-now
+        "var-fall" var-fall-now
+        "var-half" var-half-now
+        "var-min" var-min-now
         "hue" hue-now "ph" (feel-num "ph") "pw" (feel-num "pw") "sh" (feel-num "sh")
         "sky" (list sky-r sky-g sky-b)
         "ground" (list ground-r ground-g ground-b)
@@ -1996,6 +2066,11 @@
         "jump" jump-now
         "air" air-now
         "magnet" magnet-now
+        "var-jump" var-jump-now
+        "var-cut" var-cut-now
+        "var-fall" var-fall-now
+        "var-half" var-half-now
+        "var-min" var-min-now
         "speed" speed-now
         "worth" (loot-worth loot-now)
         "pace" pace
@@ -2048,6 +2123,11 @@
         "jump" jump-now
         "air" air-now
         "magnet" magnet-now
+        "var-jump" var-jump-now
+        "var-cut" var-cut-now
+        "var-fall" var-fall-now
+        "var-half" var-half-now
+        "var-min" var-min-now
         "speed" speed-now
         "worth" (loot-worth loot-now)
         "pace" pace
@@ -2188,6 +2268,7 @@
     (let ((r (step-live player live-st (rules-now) PHYS-DT tick-held)))
       (set! player (car r))
       (set! live-st (car (cdr r)))
+      (var-latch-take! tick-rules)
       (set! chunks (prune-chunks-fast chunks (player-x player)))
       (if (> (length cleared) 32)
         (set! cleared (take-n cleared 32))
@@ -5485,6 +5566,10 @@
         "air" air-now "magnet" magnet-now "hue" hue-now
         "coyote" coyote-now "forgive" forgive-now "pickup-pad" pad-now
         "jump-buffer" jump-buffer-now "slide-buffer" slide-buffer-now
+        "var-jump" var-jump-now "var-cut" var-cut-now "var-fall" var-fall-now
+        "var-half" var-half-now "var-min" var-min-now
+        "var-live" var-live-now "var-t" var-t-now
+        "var-released" var-released-now "var-snapped" var-snapped-now
         "motif" motif-now "pieces" motif-pieces "span" motif-span
         "scene" scene-now
         "sky-r" sky-r "sky-g" sky-g "sky-b" sky-b
@@ -5521,6 +5606,16 @@
   (set! pad-now (exact->inexact (hash-ref saved "pickup-pad" FEEL-PICKUP-PAD)))
   (set! jump-buffer-now (exact->inexact (hash-ref saved "jump-buffer" FEEL-JUMP-BUFFER)))
   (set! slide-buffer-now (exact->inexact (hash-ref saved "slide-buffer" FEEL-SLIDE-BUFFER)))
+  (set! var-jump-now (if (var-flag? (hash-ref saved "var-jump" 0.0)) 1.0 0.0))
+  (set! var-cut-now (var-num (hash-ref saved "var-cut" 3.0) 3.0))
+  (set! var-fall-now (var-num (hash-ref saved "var-fall" 1.45) 1.45))
+  (set! var-half-now (var-half-bit (hash-ref saved "var-half" 1.0)))
+  (set! var-min-now (var-num (hash-ref saved "var-min" 0.06) 0.06))
+  (set! var-live-now (let ((n (hash-ref saved "var-live" 0.0))) (if (number? n) (exact->inexact n) 0.0)))
+  (set! var-t-now (let ((n (hash-ref saved "var-t" 0.0))) (if (number? n) (exact->inexact n) 0.0)))
+  (set! var-released-now (let ((n (hash-ref saved "var-released" 0.0))) (if (number? n) (exact->inexact n) 0.0)))
+  (set! var-snapped-now (let ((n (hash-ref saved "var-snapped" 0.0))) (if (number? n) (exact->inexact n) 0.0)))
+  (set! tick-rules #f)
   (set! motif-now (hash-ref saved "motif"))
   (set! motif-pieces (hash-ref saved "pieces"))
   (set! motif-span (hash-ref saved "span"))
@@ -5688,6 +5783,12 @@
       (set! pad-now (exact->inexact (hash-ref snap "pickup-pad" FEEL-PICKUP-PAD)))
       (set! jump-buffer-now (exact->inexact (hash-ref snap "jump-buffer" FEEL-JUMP-BUFFER)))
       (set! slide-buffer-now (exact->inexact (hash-ref snap "slide-buffer" FEEL-SLIDE-BUFFER)))
+      (set! var-jump-now (if (var-flag? (hash-ref snap "var-jump" 0.0)) 1.0 0.0))
+      (set! var-cut-now (var-num (hash-ref snap "var-cut" 3.0) 3.0))
+      (set! var-fall-now (var-num (hash-ref snap "var-fall" 1.45) 1.45))
+      (set! var-half-now (var-half-bit (hash-ref snap "var-half" 1.0)))
+      (set! var-min-now (var-num (hash-ref snap "var-min" 0.06) 0.06))
+      (var-clear-latch!)
       (set! loot-now (hash-ref snap "loot"))
       (set! bend-now (exact->inexact (hash-ref snap "bend")))
       (set! seed (exact->inexact (hash-ref snap "seed")))
@@ -6207,11 +6308,31 @@
       (set! ease-wait (list)))))
 
 ; The tick's jump key. Missing, #f, and 0 are up. #t and a positive
-; number are down. This is the shared `held` field. A variable hop
-; is a later issue and does not read a second name.
+; number are down. This is the shared `held` field. The variable hop
+; reads `varjump`, not a second name for the key.
 (define (tick-held? msg)
   (let ((v (hash-ref msg "held" 0)))
     (or (equal? v #t) (and (number? v) (> v 0.0)))))
+
+; Missing varjump is off, so a test tick that omits the field stays on
+; the single gravity. 1 and #t are on. Any other number is off.
+(define (tick-var? msg)
+  (var-flag? (hash-ref msg "varjump" 0.0)))
+
+(define (var-sync! msg)
+  (if (tick-var? msg)
+    (if (var-flag? var-jump-now)
+      #f
+      (begin
+        (set! var-jump-now 1.0)
+        (set! tick-rules #f)
+        (set! rules-dirty #t)))
+    (if (not (var-flag? var-jump-now))
+      #f
+      (begin
+        (set! var-jump-now 0.0)
+        (var-clear-latch!)
+        (set! rules-dirty #t)))))
 
 (define (on-tick c msg)
   (proxy-expire!)
@@ -6220,6 +6341,7 @@
   (set! tick-built #f)
   (set! tick-rules #f)
   (set! tick-held (tick-held? msg))
+  (var-sync! msg)
   (record-hold! (or (llm-posting?) (chat-open?)))
   (record-flush!)
   (ease-sync! msg)

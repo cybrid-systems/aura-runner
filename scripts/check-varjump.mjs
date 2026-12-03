@@ -1,9 +1,8 @@
-// JS-twin spike for a variable jump (#82). Off unless rules.varJump is 1.
-// Aura has no rule-var-jump, and the default step does not read these
-// fields. The heights below are this twin's run. Nobody has playtested
-// the multipliers. A one-frame vy halving is rules.varSnap === 1, kept
-// for the comparison. It is not the default, and it does not pass the
-// air-phase bound.
+// JS twin for a variable jump. Off unless rules.varJump is 1.
+// Aura step reads the same fields. The heights below are this twin's
+// run. Nobody has playtested the multipliers. A one-frame vy halving
+// is rules.varSnap === 1, kept for the comparison. It is not the
+// default, and it does not pass the air-phase bound.
 import { DT, makePlayer, pressJump, rulesOf, step } from "../web/sim.mjs";
 import { feelNum } from "../web/feel-table.mjs";
 

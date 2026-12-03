@@ -88,7 +88,8 @@
 (define (press-slide p . rest) (pset p 8 (press-secs rest (feel-num "slide-buffer"))))
 
 ; The tick's jump key. Absent, #f, and 0 are up. #t and a positive
-; number are down. This is the shared `held` field, not a variable hop.
+; number are down. This is the shared `held` field. The variable hop
+; is a separate rules flag, and it stays off when that flag is absent.
 (define (rest-held? rest)
   (and (pair? rest) (not (null? rest))
        (let ((v (car rest)))
@@ -656,6 +657,90 @@
               (loop (cdr ps) (cons (step-one-pop q px dt pieces) acc))
               (loop (cdr ps) (cons q acc)))))))))
 
+; Variable hop. Off unless the rules hash says var-jump is 1 or #t.
+; The player list has no free field, so the timer lives on that hash.
+; A missing flag returns the same g and vy and does not write the hash,
+; which keeps a shared rules value and the golden trace put.
+; Release raises gravity after var-min. It does not write vy. var-snap
+; of 1 is the one-frame halving kept for comparison, not the default.
+(define (var-flag? v)
+  (or (equal? v #t)
+      (and (number? v) (= (exact->inexact v) 1.0))))
+
+(define (var-on? rules)
+  (var-flag? (hash-ref rules "var-jump" 0.0)))
+
+(define (var-live? rules)
+  (var-flag? (hash-ref rules "var-live" 0.0)))
+
+(define (var-snap? rules)
+  (var-flag? (hash-ref rules "var-snap" 0.0)))
+
+(define (var-pos rules key fallback)
+  (let ((n (hash-ref rules key #f)))
+    (if (and (number? n) (> n 0.0)) (exact->inexact n) fallback)))
+
+; Missing var-half stays on. Only a numeric 0 turns the apex ease off.
+(define (var-half-off? rules)
+  (let ((n (hash-ref rules "var-half" 1.0)))
+    (and (number? n) (= (exact->inexact n) 0.0))))
+
+(define (var-arm! rules jumping grounded)
+  (if (not (var-on? rules))
+    #f
+    (if jumping
+      (begin
+        (hash-set! rules "var-live" 1.0)
+        (hash-set! rules "var-t" 0.0)
+        (hash-set! rules "var-released" 0.0)
+        (hash-set! rules "var-snapped" 0.0)
+        #t)
+      (if (and grounded (var-live? rules))
+        (begin
+          (hash-set! rules "var-live" 0.0)
+          (hash-set! rules "var-t" 0.0)
+          (hash-set! rules "var-released" 0.0)
+          (hash-set! rules "var-snapped" 0.0)
+          #t)
+        #f))))
+
+; (list g-use vy). Boost ticks the timer and leaves vy alone. Coast may
+; halve vy once, then picks the gravity for this frame. The boost's
+; leftover slice still uses the plain g, outside this function.
+(define (var-gravity rules g jump vy dt held boosting)
+  (if (not (and (var-on? rules) (var-live? rules)))
+    (list g vy)
+    (let* ((t (+ (hash-ref rules "var-t" 0.0) dt))
+           (min-t (var-pos rules "var-min" 0.06))
+           (was (var-flag? (hash-ref rules "var-released" 0.0)))
+           (released (or was (and (not held) (>= (+ t 0.000000000001) min-t)))))
+      (hash-set! rules "var-t" t)
+      (hash-set! rules "var-released" (if released 1.0 0.0))
+      (if boosting
+        (list g vy)
+        (let* ((snap (var-snap? rules))
+               (already (var-flag? (hash-ref rules "var-snapped" 0.0)))
+               (do-snap (and snap released (not already) (> vy 0.0)))
+               (vy1 (if do-snap (* vy 0.5) vy))
+               (fall (var-pos rules "var-fall" 1.45))
+               (cut (var-pos rules "var-cut" 3.0))
+               (thresh (* 0.38 jump))
+               (g-use (cond
+                        ((< vy1 -0.02) (* g fall))
+                        ((and (not (var-half-off? rules))
+                              held
+                              (< vy1 thresh)
+                              (> vy1 (- 0.0 thresh)))
+                         (* g 0.5))
+                        ((and (not snap) released (> vy1 0.0)) (* g cut))
+                        (else g))))
+          (if do-snap (hash-set! rules "var-snapped" 1.0) #f)
+          (list g-use vy1))))))
+
+(define (var-motion rules g jump vy dt held boosting jumping grounded)
+  (var-arm! rules jumping grounded)
+  (var-gravity rules g jump vy dt held boosting))
+
 ; Returns (list player pieces event).
 ; event is "ok" "coin" "spring" "bump" "oops" "dead".
 ; "dead" happens only under strict rules. A playing run stumbles:
@@ -709,12 +794,18 @@
                  p5))
            ; A leftover smaller than a frame must not buy another full boost.
            ; Three steps of dt consume (takeoff-s); dust snaps to zero.
+           ; The variable hop arms on the launch and clears on a grounded
+           ; step that is not a launch. Off, this is the old single g.
            (thrust (pxs p6 14))
            (boosting (> thrust 0.0000001))
            (slice (if boosting (min thrust dt) 0.0))
+           (moved (var-motion rules g jump (player-vy p6) dt held boosting
+                              (or ground-jump air-jump) grounded))
+           (g-use (car moved))
+           (vy-base (car (cdr moved)))
            (vy1 (if boosting
-                  (+ (player-vy p6) (* (/ jump (takeoff-s)) slice))
-                  (- (player-vy p6) (* g dt))))
+                  (+ vy-base (* (/ jump (takeoff-s)) slice))
+                  (- vy-base (* g-use dt))))
            (rest (if boosting (- dt slice) 0.0))
            (vy (if (and boosting (> rest 0.0000001))
                  (- vy1 (* g rest))
@@ -895,8 +986,9 @@
 ; Live tick. Static pieces stay in a vector sorted by x. Flyers, poppers
 ; and rivals stay in a short list, so moving one does not walk or copy
 ; the road. Road height, grade and gaps come from packed tables built
-; only when that vector changes. `step` is unchanged: the fairness
-; autopilot and the golden trace still use it.
+; only when that vector changes. The fairness autopilot and the golden
+; trace still call `step`. A rules hash without var-jump leaves that
+; trace alone. The live integrator below uses the same gravity.
 (define (mover-kind? k)
   (or (= k 8.0) (= k 9.0) (= k 10.0)))
 
@@ -1246,9 +1338,13 @@
              (thrust (pxs p6 14))
              (boosting (> thrust 0.0000001))
              (slice (if boosting (min thrust dt) 0.0))
+             (moved (var-motion rules g jump (player-vy p6) dt held boosting
+                                (or ground-jump air-jump) grounded))
+             (g-use (car moved))
+             (vy-base (car (cdr moved)))
              (vy1 (if boosting
-                    (+ (player-vy p6) (* (/ jump (takeoff-s)) slice))
-                    (- (player-vy p6) (* g dt))))
+                    (+ vy-base (* (/ jump (takeoff-s)) slice))
+                    (- vy-base (* g-use dt))))
              (rest (if boosting (- dt slice) 0.0))
              (vy (if (and boosting (> rest 0.0000001))
                    (- vy1 (* g rest))
