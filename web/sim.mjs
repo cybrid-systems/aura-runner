@@ -340,6 +340,49 @@ function stepPoppers(pieces, p, dt) {
   }
 }
 
+// Spike for a variable jump (#82). Off unless rules.varJump is 1.
+// Aura still has no rule-var-jump, and the default step does not read
+// these fields. Release raises gravity after varMin seconds instead of
+// writing vy, so the hop stays continuous. A one-frame vy halving is
+// rules.varSnap === 1, kept for the comparison, not the default.
+const varJumpState = new WeakMap();
+
+function varJumpOn(rules) {
+  return !!rules && (rules.varJump === 1 || rules.varJump === true);
+}
+
+function varJumpMin(rules) {
+  const n = Number(rules.varMin);
+  return n > 0 ? n : 0.06;
+}
+
+function varJumpTick(p, rules, dt, held) {
+  const st = varJumpState.get(p);
+  if (!st) return null;
+  st.t += dt;
+  if (!held && st.t + 1e-12 >= varJumpMin(rules)) st.released = true;
+  return st;
+}
+
+function varJumpG(p, rules, g, dt, held) {
+  const st = varJumpTick(p, rules, dt, held);
+  if (!st) return g;
+  const fallN = Number(rules.varFall);
+  const cutN = Number(rules.varCut);
+  const fall = fallN > 0 ? fallN : 1.45;
+  const cut = cutN > 0 ? cutN : 3;
+  const half = rules.varHalf === 0 ? false : true;
+  const thresh = 0.38 * rules.jump;
+  if (rules.varSnap === 1 && st.released && !st.snapped && p[2] > 0) {
+    p[2] *= 0.5;
+    st.snapped = true;
+  }
+  if (p[2] < -0.02) return g * fall;
+  if (half && held && p[2] < thresh && p[2] > -thresh) return g * 0.5;
+  if (rules.varSnap !== 1 && st.released && p[2] > 0) return g * cut;
+  return g;
+}
+
 // held is the jump key still down. It arms one ground hop on the step
 // that starts grounded after a landing. It does not refresh the buffer
 // in the air. A missing or false held leaves the old step unchanged.
@@ -383,9 +426,11 @@ export function step(p, pieces, rules, dt, maxX = Infinity, held = false) {
     p[14] = takeoffS();
     if (p[1] < floor0) p[1] = floor0;
     p[15] = groundJump && air >= 1 ? 1 : 0;
+    if (varJumpOn(rules)) varJumpState.set(p, { t: 0, released: false, snapped: false });
   } else if (air >= 1 && grounded) {
     p[15] = 1;
   }
+  if (varJumpOn(rules) && grounded && !groundJump && !airJump) varJumpState.delete(p);
   if (p[8] > 0 && grounded && !groundJump && !airJump) {
     p[3] = slideDur;
     p[8] = 0;
@@ -399,9 +444,11 @@ export function step(p, pieces, rules, dt, maxX = Infinity, held = false) {
     if (rest > 1e-7) p[2] = p[2] - g * rest;
     const left = p[14] - slice;
     p[14] = left >= 1e-7 ? left : 0;
+    if (varJumpOn(rules)) varJumpTick(p, rules, dt, held);
   } else {
     p[14] = 0;
-    p[2] = p[2] - g * dt;
+    const gUse = varJumpOn(rules) ? varJumpG(p, rules, g, dt, held) : g;
+    p[2] = p[2] - gUse * dt;
   }
   p[1] = p[1] + p[2] * dt;
   // A stop past the sent road used to rewind x after the landing, so the
