@@ -2,11 +2,20 @@
 // agree on the jump trace to the millimetre and on the pass/fail cases.
 import { readFileSync } from "node:fs";
 import { DT, bodyLane, collide, makePlayer, mm, praiseClear, pressJump, pressLane, pressSlide, rulesOf, step } from "../web/sim.mjs";
+import { feelNum } from "../web/feel-table.mjs";
 import { NEAR_POINTS, NICE_POINTS, OVERTAKE_POINTS, challengeFor, challengeMet, nearMiss, overtake, skimmed, trackOvertake } from "../web/score.mjs";
 import { COMBO_HEART, HEART_IFRAME, HEARTS_MAX, heartsBlank, heartsHit, heartsRecover, heartsTick } from "../web/hearts.mjs";
 import { gateLine, raceGate, raceRead } from "../web/race.mjs";
 
 const rules = rulesOf(32, 11.2, 5, 0.48, 0.12, 0.12);
+if (feelNum("takeoff") !== 1 / 20 || feelNum("grace") !== 1.5 || feelNum("drag") !== 1.15 || feelNum("drag-scale") !== 0.45) {
+  console.error("feel motion defaults moved");
+  process.exit(1);
+}
+if (rules.ph !== 1.05 || rules.pw !== 0.56 || rules.sh !== 0.46 || rules["jump-buffer"] !== 0.14 || rules["slide-buffer"] !== 0.14 || rules["pickup-pad"] !== 0.1) {
+  console.error("feel box or buffer defaults moved");
+  process.exit(1);
+}
 const lines = [];
 function show(tag, p) {
   lines.push(`${tag} ${mm(p[0])}.0 ${mm(p[1])}.0 ${mm(p[2])}.0 ${p[5] > 0 ? 1 : 0}`);

@@ -46,6 +46,9 @@ jobs:
           node --check web/lit.mjs
           node --check web/post.mjs
           node --check web/feel.mjs
+          node --check web/feel.sexpr.mjs
+          node --check web/feel-table.mjs
+          node --check web/tune.mjs
           node --check web/latency.mjs
           node --check web/over.mjs
           node --check web/present.mjs
@@ -61,6 +64,7 @@ jobs:
           node --check bridge/musiclib.mjs
           node --check scripts/smoke.mjs
           node --check scripts/check-sim.mjs
+          node --check scripts/check-feel.mjs
           node --check scripts/check-lanes.mjs
           node --check scripts/mock-llm-e2e.mjs
           node --check scripts/check-contrast.mjs
@@ -88,6 +92,8 @@ jobs:
           node --check scripts/check-sky.mjs
       - name: Physics parity with the Aura golden
         run: node scripts/check-sim.mjs
+      - name: Feel table, tune rollback, and the twin trace
+        run: node scripts/check-feel.mjs
       - name: Left moves toward screen-left
         run: node scripts/check-lanes.mjs
       - name: Pink garden keeps obstacle contrast

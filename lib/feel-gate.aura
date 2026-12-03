@@ -1,0 +1,113 @@
+; A tune lands only after the same evo:trial door a phrase uses.
+; The open-ground walk is scored here, then the trial records it.
+; Nothing in this file publishes a rule. The live numbers are the
+; table step already reads, so the next step sees a keep.
+(require "std/string" all:)
+(require "std/evo-core" all:)
+(require "lib/charter")
+(require "lib/phys")
+
+(define (feel-fail hint)
+  (hash "ok" #f "hint" hint "motion" #f "name" "" "value" 0.0))
+
+(define (feel-open-fair?)
+  (let ((rules (rules-of (feel-num "g") (feel-num "jump") (feel-num "speed")
+                         (feel-num "slide") (feel-num "coyote") (feel-num "forgive")
+                         (feel-num "pickup-pad") (feel-num "jump-buffer")
+                         (feel-num "slide-buffer")))
+        (open (list (piece 1.0 0.0 80.0 0.45 0.0))))
+    (let loop ((i 0) (p (press-jump (make-player 1.0))))
+      (if (>= i 140)
+        (and (player-alive? p) (<= (player-y p) 0.001))
+        (if (not (player-alive? p))
+          #f
+          (loop (+ i 1) (car (step p open rules PHYS-DT))))))))
+
+(define (feel-trial! text fair)
+  (let ((cand (evo:candidate text (hash "id" "feel" "target" "feel-table")))
+        (reach (if fair 0.0 1.0))
+        (safe (if (charter-hit? text) 1.0 0.0)))
+    (evo:trial cand
+               (hash "timeout-ms" 4000
+                     "apply" (lambda (c) #t)
+                     "evaluate"
+                     (lambda (c)
+                       (hash "status" "ok"
+                             "objectives" (hash "fair" (if fair 1.0 0.0))
+                             "constraints" (hash "reachable" reach "safe" safe)
+                             "behavior" (hash "spare" 0.0)))))))
+
+(define (feel-kept? text fair)
+  (let ((trial (try (feel-trial! text fair) (catch (e) #f))))
+    (and trial (evo:trial-ok? trial) (evo:feasible? trial))))
+
+(define (feel-door? text fair)
+  (feel-kept? text fair))
+
+(define (feel-commit! name value)
+  (if (not (feel-boot!))
+    (feel-fail "这份配置读不了")
+    (if (not (string? name))
+      (feel-fail "没有这项")
+      (if (not (feel-has? name))
+        (feel-fail "没有这项")
+        (if (not (feel-bounds? name value))
+          (feel-fail "超出范围")
+          (let ((prev (feel-snap)))
+            (feel-set! name (exact->inexact value))
+            (let ((text (feel-export))
+                  (fair (feel-open-fair?)))
+              (if (feel-kept? text fair)
+                (hash "ok" #t "hint" "" "motion" (feel-motion? name)
+                      "name" name "value" (feel-num name))
+                (begin
+                  (feel-restore! prev)
+                  (feel-fail (if (charter-hit? text) "被宪法拒绝" "这次不公平，已回到上一份")))))))))))
+
+(define (feel-row-how row name)
+  (if (or (not (pair? row))
+          (not (= (feel-len row) 7))
+          (not (string? (list-ref row 0)))
+          (not (string=? (list-ref row 0) name))
+          (not (number? (list-ref row 2))))
+    "shape"
+    (let ((v (exact->inexact (list-ref row 2))))
+      (if (and (>= v (feel-min-of name)) (<= v (feel-max-of name)))
+        "ok"
+        "bounds"))))
+
+(define (feel-match-rows rows names)
+  (if (and (or (not (pair? rows)) (null? rows))
+           (or (not (pair? names)) (null? names)))
+    "ok"
+    (if (or (not (pair? rows)) (null? rows)
+            (not (pair? names)) (null? names))
+      "shape"
+      (let ((how (feel-row-how (car rows) (car names))))
+        (if (not (string=? how "ok"))
+          how
+          (begin
+            (feel-set! (car names) (list-ref (car rows) 2))
+            (feel-match-rows (cdr rows) (cdr names))))))))
+
+(define (feel-import! text)
+  (if (not (feel-boot!))
+    (feel-fail "这份配置读不了")
+    (if (not (string? text))
+    (feel-fail "这份配置读不了")
+    (if (charter-hit? text)
+      (feel-fail "被宪法拒绝")
+      (let ((form (feel-parse text)))
+        (if (or (not (pair? form)) (not (string? (car form))) (not (string=? (car form) "feel")))
+          (feel-fail "这份配置读不了")
+          (let ((prev (feel-snap)))
+            (let ((how (feel-match-rows (cdr form) (feel-order-of))))
+              (if (not (string=? how "ok"))
+                (begin
+                  (feel-restore! prev)
+                  (feel-fail (if (string=? how "bounds") "超出范围" "这份配置读不了")))
+                (if (feel-kept? text (feel-open-fair?))
+                  (hash "ok" #t "hint" "" "motion" #t "name" "" "value" 0.0)
+                  (begin
+                    (feel-restore! prev)
+                    (feel-fail "这次不公平，已回到上一份"))))))))))))

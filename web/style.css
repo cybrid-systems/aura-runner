@@ -845,6 +845,36 @@ html, body {
 #stats.late {
   background: rgba(140, 32, 24, 0.9);
 }
+#tune {
+  position: fixed;
+  z-index: 7;
+  top: max(120px, calc(env(safe-area-inset-top) + 108px));
+  right: max(12px, env(safe-area-inset-right));
+  width: min(280px, calc(100vw - 24px));
+  max-height: min(62vh, calc(100vh - 190px));
+  overflow: auto;
+  margin: 0;
+  padding: 10px 12px 12px;
+  background: rgba(255, 246, 232, 0.94);
+  color: var(--ink, #3a2414);
+  border-radius: 12px;
+  box-shadow: 0 8px 22px rgba(92, 52, 20, 0.16);
+  font: 13px/1.35 ui-rounded, "Segoe UI", system-ui, sans-serif;
+}
+#tune[hidden] { display: none; }
+#tune h2 { margin: 0 0 4px; font-size: 15px; }
+#tune .tune-layer { margin: 10px 0 2px; font-weight: 800; }
+#tune label { display: grid; grid-template-columns: 1fr auto; gap: 0 8px; margin: 6px 0 0; }
+#tune input[type="range"] { grid-column: 1 / -1; width: 100%; margin: 0; }
+#tune textarea {
+  width: 100%;
+  box-sizing: border-box;
+  margin: 8px 0 0;
+  font: 11px/1.3 ui-monospace, monospace;
+}
+#tune .tune-hint { min-height: 1.2em; margin: 0; color: #8a3a22; }
+#tune .tune-bar { margin: 8px 0 0; }
+#tune button { margin: 0 6px 0 0; }
 #bench { position: fixed; left: 8px; top: 40%; color: white; }
 .plus-one {
   position: fixed;

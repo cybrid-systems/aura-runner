@@ -1,0 +1,285 @@
+; The feel table. The text is web/feel.sexpr.mjs, which the page
+; imports too. Numbers stay in that file. This reader does not eval,
+; and it does not publish a rule.
+(require "std/string" all:)
+
+(define feel-tick "`")
+(define feel-ready #f)
+(define feel-order (list))
+(define feel-vals (hash))
+(define feel-min (hash))
+(define feel-max (hash))
+(define feel-layer (hash))
+(define feel-unit (hash))
+(define feel-source (hash))
+(define feel-factory #f)
+
+(define (feel-len xs)
+  (if (or (not (pair? xs)) (null? xs))
+    0
+    (+ 1 (feel-len (cdr xs)))))
+
+(define (feel-snoc xs item)
+  (if (or (not (pair? xs)) (null? xs))
+    (list item)
+    (cons (car xs) (feel-snoc (cdr xs) item))))
+
+(define (feel-has? name)
+  (let loop ((xs feel-order))
+    (if (or (not (pair? xs)) (null? xs))
+      #f
+      (if (string=? (car xs) name) #t (loop (cdr xs))))))
+
+(define (feel-skip s i n)
+  (let loop ((k i))
+    (if (>= k n)
+      k
+      (let ((c (string-ref s k)))
+        (if (or (= c 32) (= c 9) (= c 10) (= c 13))
+          (loop (+ k 1))
+          k)))))
+
+(define (feel-sym-char? c)
+  (or (and (>= c 65) (<= c 90))
+      (and (>= c 97) (<= c 122))
+      (and (>= c 48) (<= c 57))
+      (= c 45)
+      (= c 33)))
+
+(define (feel-sym s i n)
+  (let loop ((k i))
+    (if (or (>= k n) (not (feel-sym-char? (string-ref s k))))
+      (if (= k i) #f (list (substring s i k) k))
+      (loop (+ k 1)))))
+
+(define (feel-finish-num s i k digits)
+  (if (or (= digits 0) (<= k i))
+    #f
+    (let ((v (string->number (substring s i k))))
+      (if (number? v) (list (exact->inexact v) k) #f))))
+
+(define (feel-num-at s i n)
+  (let loop ((k (if (= (string-ref s i) 45) (+ i 1) i)) (dot #f) (digits 0))
+    (if (>= k n)
+      (feel-finish-num s i k digits)
+      (let ((c (string-ref s k)))
+        (cond
+          ((and (>= c 48) (<= c 57)) (loop (+ k 1) dot (+ digits 1)))
+          ((and (= c 46) (not dot)) (loop (+ k 1) #t digits))
+          (else (feel-finish-num s i k digits)))))))
+
+(define (feel-list s i n)
+  (let loop ((k i) (acc (list)))
+    (let ((j (feel-skip s k n)))
+      (if (>= j n)
+        #f
+        (if (= (string-ref s j) 41)
+          (list (reverse acc) (+ j 1))
+          (let ((one (feel-one s j n)))
+            (if (not one)
+              #f
+              (loop (car (cdr one)) (cons (car one) acc)))))))))
+
+(define (feel-one s i n)
+  (if (>= i n)
+    #f
+    (let ((c (string-ref s i)))
+      (cond
+        ((= c 40) (feel-list s (+ i 1) n))
+        ((or (and (>= c 48) (<= c 57))
+             (and (= c 45) (< (+ i 1) n)
+                  (>= (string-ref s (+ i 1)) 48)
+                  (<= (string-ref s (+ i 1)) 57)))
+         (feel-num-at s i n))
+        ((or (and (>= c 65) (<= c 90)) (and (>= c 97) (<= c 122)))
+         (feel-sym s i n))
+        (else #f)))))
+
+(define (feel-parse s)
+  (if (not (string? s))
+    #f
+    (let ((n (string-length s)))
+      (if (or (= n 0) (> n 12000))
+        #f
+        (let ((one (feel-one s (feel-skip s 0 n) n)))
+          (if (not one)
+            #f
+            (if (< (feel-skip s (car (cdr one)) n) n)
+              #f
+              (car one))))))))
+
+(define (feel-extract raw)
+  (if (not (string? raw))
+    ""
+    (let ((i (string-find raw feel-tick)))
+      (if (< i 0)
+        ""
+        (let ((rest (substring raw (+ i 1) (string-length raw))))
+          (let ((j (string-find rest feel-tick)))
+            (if (< j 0) "" (substring rest 0 j))))))))
+
+(define (feel-file)
+  (let ((raw (try (read-file "web/feel.sexpr.mjs") (catch (e) ""))))
+    (if (string? raw) raw "")))
+
+(define (feel-row? row)
+  (and (pair? row)
+       (= (feel-len row) 7)
+       (string? (list-ref row 0))
+       (string? (list-ref row 1))
+       (or (string=? (list-ref row 1) "design")
+           (string=? (list-ref row 1) "derived")
+           (string=? (list-ref row 1) "present"))
+       (number? (list-ref row 2))
+       (number? (list-ref row 3))
+       (number? (list-ref row 4))
+       (string? (list-ref row 5))
+       (string? (list-ref row 6))
+       (<= (list-ref row 3) (list-ref row 2))
+       (<= (list-ref row 2) (list-ref row 4))
+       (not (feel-has? (list-ref row 0)))))
+
+(define (feel-keep-row! row)
+  (let ((name (list-ref row 0)))
+    (set! feel-order (feel-snoc feel-order name))
+    (hash-set! feel-vals name (exact->inexact (list-ref row 2)))
+    (hash-set! feel-min name (exact->inexact (list-ref row 3)))
+    (hash-set! feel-max name (exact->inexact (list-ref row 4)))
+    (hash-set! feel-layer name (list-ref row 1))
+    (hash-set! feel-unit name (list-ref row 5))
+    (hash-set! feel-source name (list-ref row 6))
+    #t))
+
+(define (feel-load! rows)
+  (if (or (not (pair? rows)) (null? rows))
+    #t
+    (if (not (feel-row? (car rows)))
+      #f
+      (begin
+        (feel-keep-row! (car rows))
+        (feel-load! (cdr rows))))))
+
+(define (feel-snap)
+  (let ((h (hash)))
+    (let loop ((xs feel-order))
+      (if (or (not (pair? xs)) (null? xs))
+        h
+        (begin
+          (hash-set! h (car xs) (hash-ref feel-vals (car xs) 0.0))
+          (loop (cdr xs)))))))
+
+(define (feel-restore! h)
+  (let loop ((xs feel-order))
+    (if (or (not (pair? xs)) (null? xs))
+      #t
+      (begin
+        (hash-set! feel-vals (car xs) (hash-ref h (car xs) 0.0))
+        (loop (cdr xs))))))
+
+(define (feel-boot!)
+  (if feel-ready
+    #t
+    (let ((form (feel-parse (feel-extract (feel-file)))))
+      (if (or (not (pair? form)) (not (string? (car form))) (not (string=? (car form) "feel")))
+        #f
+        (begin
+          (set! feel-order (list))
+          (set! feel-vals (hash))
+          (set! feel-min (hash))
+          (set! feel-max (hash))
+          (set! feel-layer (hash))
+          (set! feel-unit (hash))
+          (set! feel-source (hash))
+          (if (and (pair? (cdr form)) (feel-load! (cdr form)))
+            (begin
+              (set! feel-factory (feel-snap))
+              (set! feel-ready #t)
+              #t)
+            #f))))))
+
+(define (feel-num name)
+  (if (feel-boot!)
+    (hash-ref feel-vals name 0.0)
+    (error "feel table")))
+
+(define (feel-set! name value)
+  (feel-boot!)
+  (hash-set! feel-vals name (exact->inexact value))
+  value)
+
+(define (feel-bounds? name value)
+  (and (feel-boot!)
+       (number? value)
+       (feel-has? name)
+       (>= (exact->inexact value) (hash-ref feel-min name 0.0))
+       (<= (exact->inexact value) (hash-ref feel-max name 0.0))))
+
+(define (feel-order-of) feel-order)
+
+(define (feel-layer-of name) (hash-ref feel-layer name ""))
+(define (feel-unit-of name) (hash-ref feel-unit name ""))
+(define (feel-source-of name) (hash-ref feel-source name ""))
+(define (feel-min-of name) (hash-ref feel-min name 0.0))
+(define (feel-max-of name) (hash-ref feel-max name 0.0))
+
+(define (feel-reset!)
+  (if (and feel-ready (hash? feel-factory))
+    (feel-restore! feel-factory)
+    #f))
+
+(define (feel-export)
+  (feel-boot!)
+  (let loop ((xs feel-order) (acc "(feel\n"))
+    (if (or (not (pair? xs)) (null? xs))
+      (string-append acc ")")
+      (let ((name (car xs)))
+        (loop (cdr xs)
+              (string-append acc "(" name " "
+                             (feel-layer-of name) " "
+                             (number->string (feel-num name)) " "
+                             (number->string (feel-min-of name)) " "
+                             (number->string (feel-max-of name)) " "
+                             (feel-unit-of name) " "
+                             (feel-source-of name) ")\n"))))))
+
+(define (feel-motion? name)
+  (or (string=? name "takeoff")
+      (string=? name "coyote")
+      (string=? name "forgive")
+      (string=? name "jump-buffer")
+      (string=? name "slide-buffer")
+      (string=? name "pickup-pad")
+      (string=? name "grace")
+      (string=? name "drag")
+      (string=? name "drag-scale")
+      (string=? name "ph")
+      (string=? name "pw")
+      (string=? name "sh")
+      (string=? name "g")
+      (string=? name "jump")
+      (string=? name "slide")
+      (string=? name "speed")))
+
+(define (feel-close? a b)
+  (let ((d (- a b)))
+    (< (if (< d 0.0) (- 0.0 d) d) 0.0000001)))
+
+(define (feel-factory-num name)
+  (if (and (feel-boot!) (hash? feel-factory))
+    (hash-ref feel-factory name 0.0)
+    0.0))
+
+(define (feel-at-factory? name)
+  (feel-close? (feel-num name) (feel-factory-num name)))
+
+; True when a motion row has left the shipped default. Picture rows
+; do not count, so a camera tune does not pin the pace.
+(define (feel-drift?)
+  (if (not (feel-boot!))
+    #f
+    (let loop ((xs feel-order))
+      (if (or (not (pair? xs)) (null? xs))
+        #f
+        (if (and (feel-motion? (car xs)) (not (feel-at-factory? (car xs))))
+          #t
+          (loop (cdr xs)))))))

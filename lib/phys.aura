@@ -19,7 +19,7 @@
 ;   A run does not end. strict rules (the fairness autopilot) still
 ;   treat a hit or a gap as dead, so an unfair phrase stays unfair.
 ;   lane is 0 left, 1 centre, 2 right. lx accelerates toward that lane
-;   (lvx), and a jump accelerates up for TAKEOFF-S before gravity.
+;   (lvx), and a jump accelerates up for (takeoff-s) before gravity.
 ;   Forward x is arc length along the road (rendered as the road tangent).
 ;   y is absolute height. Flat ground is 0. A slope's floor comes from
 ;   kind 1: field 4 is the height where the slab starts, field 6 is the
@@ -38,20 +38,24 @@
 ;   Field 10 is the pause between lane steps. Field 11 is the commit
 ;   distance. Missing numbers keep RIVAL-COOL and RIVAL-COMMIT.
 
+(require "lib/feel")
+
 (define PHYS-DT (/ 1.0 60.0))
 (define LANE-W 1.8)
 ; Three frames at 60 Hz. Exit speed is still rule-jump-v; the first
-; frames climb instead of appearing at full speed.
-(define TAKEOFF-S (/ 1.0 20.0))
+; frames climb instead of appearing at full speed. The duration lives
+; in the feel table (1/20 s). A tune writes that cell, and the next
+; step reads it. This file does not publish the rule.
+(define (takeoff-s) (feel-num "takeoff"))
 (define LANE-A 160.0)
 (define LANE-V 16.0)
 
 (define (make-player x)
-  (list x 0.0 0.0 0.0 0.12 1.0 0.0 0.0 0.0 1.0 0.0 0.0 0.0 0.0 0.0 0.0))
+  (list x 0.0 0.0 0.0 (feel-num "coyote") 1.0 0.0 0.0 0.0 1.0 0.0 0.0 0.0 0.0 0.0 0.0))
 
-(define GRACE-S 1.5)
-(define DRAG-S 1.15)
-(define DRAG-SCALE 0.45)
+(define (grace-s) (feel-num "grace"))
+(define (drag-s) (feel-num "drag"))
+(define (drag-scale) (feel-num "drag-scale"))
 (define BUMP-COST 15.0)
 
 ; Field 15 is the extra jump. A normal run leaves it at 0, so the
@@ -80,8 +84,8 @@
     (exact->inexact (car rest))
     fallback))
 
-(define (press-jump p . rest) (pset p 7 (press-secs rest 0.14)))
-(define (press-slide p . rest) (pset p 8 (press-secs rest 0.14)))
+(define (press-jump p . rest) (pset p 7 (press-secs rest (feel-num "jump-buffer"))))
+(define (press-slide p . rest) (pset p 8 (press-secs rest (feel-num "slide-buffer"))))
 
 ; The tick's jump key. Absent, #f, and 0 are up. #t and a positive
 ; number are down. This is the shared `held` field, not a variable hop.
@@ -112,11 +116,11 @@
         12 (max 0.0 (- (player-drag p) dt))))
 
 (define (pay-bump p)
-  (pset (pset (pset p 11 GRACE-S) 12 DRAG-S)
+  (pset (pset (pset p 11 (grace-s)) 12 (drag-s))
         6 (max 0.0 (- (player-score p) BUMP-COST))))
 
 (define (run-speed speed p)
-  (if (> (player-drag p) 0.0) (* speed DRAG-SCALE) speed))
+  (if (> (player-drag p) 0.0) (* speed (drag-scale)) speed))
 
 (define (strict? rules)
   (equal? (hash-ref rules "strict" #f) #t))
@@ -299,12 +303,12 @@
   (let ((worth (rest-nth rest 0 25.0))
         (air (rest-nth rest 1 0.0))
         (magnet (rest-nth rest 2 0.0))
-        (pad (rest-nth rest 3 0.10))
-        (jbuf (rest-nth rest 4 0.14))
-        (sbuf (rest-nth rest 5 0.14)))
+        (pad (rest-nth rest 3 (feel-num "pickup-pad")))
+        (jbuf (rest-nth rest 4 (feel-num "jump-buffer")))
+        (sbuf (rest-nth rest 5 (feel-num "slide-buffer"))))
     (hash "g" g "jump" jump "speed" speed "slide" slide
           "coyote" coyote "forgive" forgive
-          "ph" 1.05 "pw" 0.56 "sh" 0.46
+          "ph" (feel-num "ph") "pw" (feel-num "pw") "sh" (feel-num "sh")
           "worth" (if (> worth 0.0) worth 25.0)
           "air" (if (>= air 1.0) 1.0 0.0)
           "magnet" (if (> magnet 0.0) magnet 0.0)
@@ -324,8 +328,8 @@
 ; the starting pad. Zero is a real value: the pickup box then matches
 ; the visual box. Forgive does not apply here.
 (define (rules-pad rules)
-  (let ((n (hash-ref rules "pickup-pad" 0.10)))
-    (if (number? n) (exact->inexact n) 0.10)))
+  (let ((n (hash-ref rules "pickup-pad" (feel-num "pickup-pad"))))
+    (if (number? n) (exact->inexact n) (feel-num "pickup-pad"))))
 
 ; One jump from the ground or from the air. left is the extra jump
 ; still banked after this launch: 1 after the ground jump, 0 after the
@@ -333,7 +337,7 @@
 ; floor is the road under the launch. A flat course passes 0, so a
 ; negative y still snaps to the same ground the golden trace lands on.
 (define (launch-jump p left floor)
-  (let ((launched (pset (pset (pset (pset (pset p 2 0.0) 4 0.0) 7 0.0) 3 0.0) 14 TAKEOFF-S)))
+  (let ((launched (pset (pset (pset (pset (pset p 2 0.0) 4 0.0) 7 0.0) 3 0.0) 14 (takeoff-s))))
     (let ((up (if (< (player-y launched) floor) (pset launched 1 floor) launched)))
       (pset up 15 left))))
 
@@ -704,12 +708,12 @@
                  (pset p5 3 (max 0.0 (- (pxs p5 3) dt)))
                  p5))
            ; A leftover smaller than a frame must not buy another full boost.
-           ; Three steps of dt consume TAKEOFF-S; dust snaps to zero.
+           ; Three steps of dt consume (takeoff-s); dust snaps to zero.
            (thrust (pxs p6 14))
            (boosting (> thrust 0.0000001))
            (slice (if boosting (min thrust dt) 0.0))
            (vy1 (if boosting
-                  (+ (player-vy p6) (* (/ jump TAKEOFF-S) slice))
+                  (+ (player-vy p6) (* (/ jump (takeoff-s)) slice))
                   (- (player-vy p6) (* g dt))))
            (rest (if boosting (- dt slice) 0.0))
            (vy (if (and boosting (> rest 0.0000001))
@@ -1243,7 +1247,7 @@
              (boosting (> thrust 0.0000001))
              (slice (if boosting (min thrust dt) 0.0))
              (vy1 (if boosting
-                    (+ (player-vy p6) (* (/ jump TAKEOFF-S) slice))
+                    (+ (player-vy p6) (* (/ jump (takeoff-s)) slice))
                     (- (player-vy p6) (* g dt))))
              (rest (if boosting (- dt slice) 0.0))
              (vy (if (and boosting (> rest 0.0000001))

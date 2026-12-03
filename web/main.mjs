@@ -20,6 +20,8 @@ import { installThingHud } from "./thinghud.mjs";
 import { adoptDecision, loadWorld, paintWorld, saveWorld } from "./world.mjs";
 import { gapLine, overKeyAction, overKeyKind, overReady, restartPlan } from "./over.mjs";
 import { nextHear } from "./cue.mjs";
+import { mountTune } from "./tune.mjs";
+import { MOTION_KEYS, feelDefaults, feelNum, feelValues } from "./feel-table.mjs";
 
 const canvas = document.getElementById("view");
 const scoreEl = document.getElementById("score");
@@ -238,6 +240,63 @@ let worldline = loadWorld(localStorage);
 const saidRows = [];
 let ws;
 let connected = false;
+const FEEL_CELLS = ["g", "jump", "slide", "speed", "coyote", "forgive", "pickup-pad", "jump-buffer", "slide-buffer", "ph", "pw", "sh"];
+function feelDrift() {
+  const values = feelValues();
+  const defaults = feelDefaults();
+  return MOTION_KEYS.some((k) => Math.abs(values[k] - defaults[k]) > 1e-9);
+}
+function writeFeelCell(k) {
+  const n = feelNum(k);
+  if (FEEL_CELLS.includes(k) && typeof n === "number") rules[k] = n;
+}
+function stampFeelRules(name, imported) {
+  const drift = feelDrift();
+  if (drift) {
+    if (imported) FEEL_CELLS.forEach(writeFeelCell);
+    else writeFeelCell(name);
+    writeFeelCell("ph");
+    writeFeelCell("pw");
+    writeFeelCell("sh");
+    return;
+  }
+  if (imported || MOTION_KEYS.includes(name)) FEEL_CELLS.forEach(writeFeelCell);
+}
+function snapFeelRules() {
+  const s = {};
+  for (const k of FEEL_CELLS) s[k] = rules[k];
+  return s;
+}
+function restoreFeelRules(s) {
+  if (!s) return;
+  for (const k of FEEL_CELLS) if (typeof s[k] === "number") rules[k] = s[k];
+}
+function echoFeelRules(msg) {
+  if (!msg) return;
+  for (const k of FEEL_CELLS) {
+    if (k === "ph" || k === "pw" || k === "sh") continue;
+    if (typeof msg[k] === "number") rules[k] = msg[k];
+  }
+  writeFeelCell("ph");
+  writeFeelCell("pw");
+  writeFeelCell("sh");
+}
+const tuneRoot = document.getElementById("tune");
+let tunePort = null;
+if (params.has("tune") && tuneRoot) {
+  tunePort = mountTune(tuneRoot, {
+    send(msg) {
+      if (!ws || ws.readyState !== 1) return false;
+      ws.send(JSON.stringify(msg));
+      return true;
+    },
+    apply: stampFeelRules,
+    snapshot: snapFeelRules,
+    restore: restoreFeelRules,
+    echo: echoFeelRules,
+  });
+  tuneRoot.hidden = false;
+}
 const thingHud = installThingHud();
 let booted = false;
 
@@ -1347,6 +1406,8 @@ function connect() {
       endPrimerWait();
     } else if (msg.op === "err" && msg.why === "rewind") {
       showCue("Still this world");
+    } else if (msg.op === "feel") {
+      if (tunePort) tunePort.hear(msg);
     }
   };
   ws.onclose = () => {
