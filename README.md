@@ -47,11 +47,15 @@ An old `.env` that still names MiniMax prints one line and keeps going. A saved 
 | A / ← | Lane toward screen-left |
 | S / ↓ | Slide |
 | D / → | Lane right |
-| Hold Space, then release | Speak |
+| Hold Space, then release | Speak. A tap of Space does not jump. |
 | R, or Restart | Start this run over |
-| Space or Enter | Start over after the run settles (0 hearts) |
+| Space or Enter | Start over after the run settles (0 hearts). This is not a jump. |
 
-A gamepad uses A to jump, B or down to slide, and the d-pad or stick for lanes. A left swipe matches A.
+Space stays the talk key during a run, and the settled restart on the over screen. A 250 ms tap-to-jump was not adopted. That cut has not been playtested, and Space is already the voice key. The over screen still ignores Space and Enter for 400 ms, then one Space starts the next run. That guard does not take Space away while the run is live.
+
+A gamepad uses A to jump, B or down to slide, and the d-pad or stick for lanes. Two lane changes in one frame both apply, in order. A left swipe matches A.
+
+`?kids=1` widens a tap from 24 CSS pixels to 32 and a sideways swipe from 36 to 28. Those cuts have not been playtested. The default stays 28 / 36 / 24. The same physical millimetres choose the same gesture when a panel's pixel size and diagonal are known. The page does not guess a diagonal, so a live touch still uses the CSS-pixel thresholds.
 
 ## Voice
 

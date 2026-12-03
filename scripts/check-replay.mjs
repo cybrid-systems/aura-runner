@@ -25,6 +25,7 @@ const FILES = [
   "tests/replays/pickup-edge.replay",
   "tests/replays/slide-gate.replay",
   "tests/replays/catchup-4.replay",
+  "tests/replays/held-seq.replay",
 ];
 const REQUIRED = [
   "buffer-edge", "coyote-edge", "pit-edge", "two-jumps",
@@ -74,7 +75,7 @@ export function parseReplay(text, file) {
       cur = {
         id: tok[1], speed: 8, air: 0, pieces: [],
         start: { x: 1, y: 0, vy: 0, coyote: feelNum("coyote") },
-        ats: new Map(), poses: new Map(), expects: [],
+        ats: new Map(), held: new Map(), poses: new Map(), expects: [],
         acc: null, cap: 4, expectSteps: null, expectRest: null,
       };
       runs.push(cur);
@@ -89,6 +90,7 @@ export function parseReplay(text, file) {
         vy: Number(tok[3]), coyote: Number(tok[4]),
       };
     } else if (op === "at") need().ats.set(Number(tok[1]), tok[2]);
+    else if (op === "held") need().held.set(Number(tok[1]), Number(tok[2]) > 0 ? 1 : 0);
     else if (op === "pose") need().poses.set(Number(tok[1]), { y: Number(tok[2]), vy: Number(tok[3]) });
     else if (op === "acc") need().acc = Number(tok[1]);
     else if (op === "cap") need().cap = Number(tok[1]);
@@ -143,7 +145,8 @@ export function roll(run, count) {
     const act = run.ats.get(i);
     if (act === "jump") pressJump(p, rules["jump-buffer"]);
     else if (act === "slide") pressSlide(p, rules["slide-buffer"]);
-    const event = step(p, pieces, rules, DT, Infinity, false);
+    const held = run.held && run.held.get(i) ? 1 : 0;
+    const event = step(p, pieces, rules, DT, Infinity, held);
     frames.push({ x: p[0], y: p[1], vy: p[2], event });
   }
   return { frames, steps, rest };

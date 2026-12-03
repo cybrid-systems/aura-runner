@@ -75,6 +75,7 @@ jobs:
           node --check scripts/check-shake.mjs
           node --check scripts/check-juice.mjs
           node --check scripts/check-latency.mjs
+          node --check scripts/check-input.mjs
           node --check scripts/check-cue.mjs
           node --check scripts/check-interp.mjs
           node --check scripts/check-edsl.mjs
@@ -114,6 +115,8 @@ jobs:
         run: node scripts/check-juice.mjs
       - name: Input lag software segment and touch commit
         run: node scripts/check-latency.mjs
+      - name: Lane queue, held, gestures, and a gamepad course
+        run: node scripts/check-input.mjs
       - name: Pickup pitch, decorative snap, and hear modes
         run: node scripts/check-cue.mjs
       - name: Fixed step picture stays smooth off 60 Hz

@@ -17,7 +17,8 @@
     "tests/replays/grace-window.replay"
     "tests/replays/pickup-edge.replay"
     "tests/replays/slide-gate.replay"
-    "tests/replays/catchup-4.replay"))
+    "tests/replays/catchup-4.replay"
+    "tests/replays/held-seq.replay"))
 
 (define REQUIRED
   (list "buffer-edge" "coyote-edge" "pit-edge" "two-jumps"
@@ -59,6 +60,7 @@
         "start-vy" 0.0
         "start-coy" (feel-num "coyote")
         "at" (list)
+        "held" (list)
         "pose" (list)
         "expects" (list)
         "acc" #f
@@ -95,6 +97,8 @@
          (hash-set! cur "start-coy" (cell (list-ref tok 4)))))
       ((string=? op "at")
        (push cur "at" (list (cell (list-ref tok 1)) (list-ref tok 2))))
+      ((string=? op "held")
+       (push cur "held" (list (cell (list-ref tok 1)) (cell (list-ref tok 2)))))
       ((string=? op "pose")
        (push cur "pose" (list (cell (list-ref tok 1))
                               (cell (list-ref tok 2))
@@ -136,6 +140,10 @@
     (if row
       (pset (pset p 1 (list-ref row 1)) 2 (list-ref row 2))
       p)))
+
+(define (held-at run frame)
+  (let ((row (find-row (hash-ref run "held") frame)))
+    (if row (list-ref row 1) 0.0)))
 
 (define (apply-at p frame rows)
   (let ((row (find-row rows frame)))
@@ -183,7 +191,7 @@
         #t
         (let* ((posed (apply-pose p i (hash-ref run "pose")))
                (armed (apply-at posed i (hash-ref run "at")))
-               (r (step armed ps rules PHYS-DT))
+               (r (step armed ps rules PHYS-DT (held-at run i)))
                (q (car r))
                (ev (car (cdr (cdr r)))))
           (check-frame file (hash-ref run "id") i q ev (list-ref (hash-ref run "expects") i))
