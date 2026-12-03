@@ -811,6 +811,10 @@ html, body {
   color: white;
   font: 13px/1.3 ui-monospace, monospace;
   border-radius: 8px;
+  white-space: pre-line;
+}
+#stats.late {
+  background: rgba(140, 32, 24, 0.9);
 }
 #bench { position: fixed; left: 8px; top: 40%; color: white; }
 .plus-one {

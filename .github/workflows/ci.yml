@@ -46,6 +46,7 @@ jobs:
           node --check web/lit.mjs
           node --check web/post.mjs
           node --check web/feel.mjs
+          node --check web/latency.mjs
           node --check web/fallback.mjs
           node --check web/input.mjs
           node --check web/audio.mjs
@@ -61,6 +62,9 @@ jobs:
           node --check scripts/mock-llm-e2e.mjs
           node --check scripts/check-contrast.mjs
           node --check scripts/check-quality.mjs
+          node --check scripts/check-decay.mjs
+          node --check scripts/check-shake.mjs
+          node --check scripts/check-latency.mjs
           node --check scripts/check-edsl.mjs
           node --check scripts/check-edsl-e2e.mjs
           node --check scripts/check-run.mjs
@@ -84,6 +88,12 @@ jobs:
         run: node scripts/check-contrast.mjs
       - name: Quality tiers and sim step
         run: node scripts/check-quality.mjs
+      - name: Camera ease is the same at 30, 60, 120, and 144 Hz
+        run: node scripts/check-decay.mjs
+      - name: Trauma shake length and angle cap
+        run: node scripts/check-shake.mjs
+      - name: Input lag software segment and touch commit
+        run: node scripts/check-latency.mjs
       - name: Biome EDSL view gate
         run: node scripts/check-edsl.mjs
       - name: Multiplier, venues, and voice state

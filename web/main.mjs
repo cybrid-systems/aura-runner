@@ -9,6 +9,7 @@ import { acceptSpec, createRenderer, takeVenue } from "./render.mjs";
 import { createFallback } from "./fallback.mjs";
 import { readQualityMode, writeQualityMode } from "./quality.mjs";
 import { createInput } from "./input.mjs";
+import { createLatency, LATENCY_BUDGET_MS } from "./latency.mjs";
 import { createAudio } from "./audio.mjs";
 import { volumeFromStore } from "./music.mjs";
 import { installWish, mentionsSong } from "./wish.mjs";
@@ -171,8 +172,7 @@ let sendAcc = 0;
 let jumpQ = 0;
 let slideQ = 0;
 let laneQ = 0;
-let inputAt = 0;
-let latency = 0;
+const latency = createLatency();
 let lastShown = "0";
 let spark = "";
 let nearSpark = false;
@@ -1603,18 +1603,20 @@ function frame(now) {
   if (renderer && frameN > 48 && frameN % 20 === 0) {
     renderer.noteFrameTime(frames, Math.min(frameN, frames.length));
   }
+  latency.closePaint(now);
   const inp = input.consume();
-  if (inp.jump || inp.slide || inp.lane) {
-    audio.unlock();
-    inputAt = now;
-  }
+  if (inp.jump || inp.slide || inp.lane || inp.restart) audio.unlock();
+  if (inp.jump) latency.arm("jump", inp.jumpAt, now);
+  if (inp.slide) latency.arm("slide", inp.slideAt, now);
+  if (inp.lane) latency.arm("lane", inp.laneAt, now);
+  if (inp.restart) latency.arm("restart", inp.restartAt, now);
   if (inp.restart) {
-    audio.unlock();
     restart();
+    latency.markSim("restart", now);
   } else if (alive && !runOver && !poseHold) {
     if (inp.jump) { pressJump(player); jumpQ = 1; audio.jump(); }
-    if (inp.slide) { pressSlide(player); slideQ = 1; audio.slide(); }
-    if (inp.lane) { pressLane(player, inp.lane); laneQ = inp.lane; }
+    if (inp.slide) { pressSlide(player); slideQ = 1; audio.slide(); latency.markSim("slide", now); }
+    if (inp.lane) { pressLane(player, inp.lane); laneQ = inp.lane; latency.markSim("lane", now); }
     acc = Math.min(0.25, Math.max(0, acc + dt));
     let guard = 0;
     // Stay on the road that has been sent. Stepping past it draws an
@@ -1647,10 +1649,7 @@ function frame(now) {
       } else if (!wasWard && wardReady) {
         showCue("Shield ready");
       }
-      if (inputAt && before <= 0 && player[2] > 0) {
-        latency = now - inputAt;
-        inputAt = 0;
-      }
+      if (before <= 0 && player[2] > 0) latency.markSim("jump", now);
       if (ev === "coin") {
         audio.pickup(loot);
         spark = "coin";
@@ -2147,8 +2146,24 @@ function paintStats() {
   const n = Math.min(frameN, frames.length);
   const copy = Array.from(frames.subarray(0, n)).sort((a, b) => a - b);
   const p = (q) => copy[Math.min(n - 1, Math.floor(q * (n - 1)))] || 0;
+  const lag = latency.summary();
+  window.__lumenLatency = lag;
+  const line = (kind) => {
+    const row = lag[kind];
+    if (!row || !row.n) return kind + " —";
+    return `${kind} p50 ${row.p50.toFixed(0)} p95 ${row.p95.toFixed(0)} (raf ${row.consumeP95.toFixed(0)} sim ${row.simP95.toFixed(0)} paint ${row.paintP95.toFixed(0)})`;
+  };
+  const audioMs = audio.outputLatency == null ? "n/a" : (audio.outputLatency * 1000).toFixed(0) + " ms";
   statsEl.hidden = false;
-  statsEl.textContent = `${(1000 / (p(0.5) || 16)).toFixed(0)} fps  p50 ${p(0.5).toFixed(2)} ms  p95 ${p(0.95).toFixed(2)} ms  input ${latency.toFixed(1)} ms  lane ${bodyLane(player)}`;
+  statsEl.classList.toggle("late", !!lag.late);
+  statsEl.textContent = [
+    `${(1000 / (p(0.5) || 16)).toFixed(0)} fps  frame p50 ${p(0.5).toFixed(2)} ms  p95 ${p(0.95).toFixed(2)} ms  lane ${bodyLane(player)}`,
+    line("jump"),
+    line("slide"),
+    line("lane"),
+    line("restart"),
+    `audio out ${audioMs}  budget ${LATENCY_BUDGET_MS} ms`,
+  ].join("\n");
 }
 
 function finishBench() {

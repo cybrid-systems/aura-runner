@@ -126,7 +126,11 @@ export function createAudio() {
     if (ctx) return ctx;
     const AC = window.AudioContext || window.webkitAudioContext;
     if (!AC) return null;
-    ctx = new AC();
+    try {
+      ctx = new AC({ latencyHint: "interactive" });
+    } catch {
+      ctx = new AC();
+    }
     master = ctx.createGain();
     master.gain.value = muted ? 0 : CUE_BUS * userVolume;
     master.connect(ctx.destination);
@@ -804,5 +808,9 @@ export function createAudio() {
     music, setMuted, setVolume, follow, tuneKeep, tuneRollback, tuneHear: tuneKeep, resetTune, skip,
     get muted() { return muted; },
     get volume() { return userVolume; },
+    get outputLatency() {
+      const v = ctx && ctx.outputLatency;
+      return typeof v === "number" && Number.isFinite(v) ? v : null;
+    },
   };
 }
