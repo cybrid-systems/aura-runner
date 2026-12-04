@@ -14,10 +14,11 @@
 (define feel-source (hash))
 (define feel-factory #f)
 
+; Builtin length. On nightly 55686b4 a recursive walk reports 1 for a
+; 7-field row once a few rows are stored, and the table then refuses
+; to boot. length still counts the row.
 (define (feel-len xs)
-  (if (or (not (pair? xs)) (null? xs))
-    0
-    (+ 1 (feel-len (cdr xs)))))
+  (length xs))
 
 (define (feel-snoc xs item)
   (if (or (not (pair? xs)) (null? xs))
