@@ -153,6 +153,7 @@ html, body {
   letter-spacing: 0.08em;
   text-transform: uppercase;
   text-shadow: 0 2px 0 rgba(92, 52, 20, 0.28);
+  white-space: nowrap;
   pointer-events: none;
 }
 #ward.down { opacity: 0.4; }
