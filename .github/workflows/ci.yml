@@ -30,7 +30,7 @@ jobs:
         env:
           AURA_SANDBOX: "off"
         run: aura --quiet --preset dev scripts/play-review.aura
-      - name: Core boots with the sandbox on
+      - name: Core boots and answers ticks with the sandbox on
         run: bash scripts/check-boot.sh
 
   frontend:
