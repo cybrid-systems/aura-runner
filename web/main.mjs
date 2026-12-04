@@ -20,6 +20,7 @@ import { installThingHud } from "./thinghud.mjs";
 import { adoptDecision, loadWorld, paintWorld, saveWorld } from "./world.mjs";
 import { gapLine, overKeyAction, overKeyKind, overReady, restartPlan } from "./over.mjs";
 import { nextHear } from "./cue.mjs";
+import { pickLang, readyNeeded, readyStep, readyText } from "./ready.mjs";
 import { mountTune } from "./tune.mjs";
 import { MOTION_KEYS, feelDefaults, feelNum, feelValues } from "./feel-table.mjs";
 
@@ -233,6 +234,36 @@ let winStreak = 0;
 let lastPlace = 0;
 let duel = "";
 let poseHold = false;
+// The first run waits for the child's first move (web/ready.mjs).
+let waitStart = readyNeeded(params);
+let readyClicked = false;
+const readyEl = document.getElementById("ready");
+function paintReady() {
+  if (!readyEl) return;
+  const touch = typeof matchMedia === "function" && matchMedia("(pointer: coarse)").matches;
+  const lang = pickLang(params, navigator.language);
+  const t = readyText(lang, touch);
+  readyEl.lang = lang === "zh" ? "zh-CN" : "en";
+  document.getElementById("ready-title").textContent = t.title;
+  const list = document.getElementById("ready-rows");
+  list.textContent = "";
+  for (const [k, v] of t.rows) {
+    const li = document.createElement("li");
+    const kb = document.createElement("kbd");
+    kb.textContent = k;
+    const sp = document.createElement("span");
+    sp.textContent = v;
+    li.append(kb, sp);
+    list.append(li);
+  }
+  const go = document.getElementById("ready-go");
+  go.textContent = t.go;
+  go.onclick = () => { readyClicked = true; };
+  document.getElementById("ready-hint").textContent = t.hint;
+  readyEl.hidden = !waitStart;
+  document.documentElement.dataset.ready = waitStart ? "wait" : "go";
+}
+paintReady();
 let bestAtStart = { points: 0, level: 1, combo: 0, meters: 0 };
 const nearSeen = new Set();
 const toastQ = [];
@@ -1493,6 +1524,7 @@ function sendTick(dtMs) {
     held: jumpHeld ? 1 : 0,
     assist: params.get("assist") === "0" ? 0 : 1,
     varjump: params.get("varjump") === "1" ? 1 : 0,
+    wait: waitStart ? 1 : 0,
   }));
   jumpQ = 0;
   slideQ = 0;
@@ -1825,6 +1857,21 @@ function frame(now) {
   }
   latency.closePaint(now);
   const inp = input.consume();
+  if (waitStart && alive) {
+    const r = readyStep(waitStart, inp, readyClicked);
+    readyClicked = false;
+    if (r.start) {
+      waitStart = false;
+      audio.unlock();
+      if (readyEl) readyEl.hidden = true;
+      document.documentElement.dataset.ready = "go";
+      // The first move only starts the run.
+      inp.jump = 0;
+      inp.slide = 0;
+      inp.lanes = [];
+      inp.held = 0;
+    }
+  }
   const laneEvents = Array.isArray(inp.lanes) ? inp.lanes : [];
   jumpHeld = inp.held ? 1 : 0;
   if (inp.jump || inp.slide || laneEvents.length || inp.restart) audio.unlock();
@@ -1839,7 +1886,7 @@ function frame(now) {
     restart();
     jumpHeld = 0;
     latency.markSim("restart", now);
-  } else if (alive && !runOver && !poseHold) {
+  } else if (alive && !runOver && !poseHold && !waitStart) {
     // A hit freezes the prediction. Input waits with a timestamp and the
     // server tick below still goes out, so the core keeps its own clock.
     if (freezeLeft > 0) {
@@ -2094,7 +2141,7 @@ function frame(now) {
     evoCue = "";
     duel = "";
   }
-  if (toastQ.length && now >= toastUntil) {
+  if (toastQ.length && now >= toastUntil && !waitStart) {
     toastEl.hidden = false;
     toastEl.textContent = toastQ.shift();
     toastEl.classList.remove("show");

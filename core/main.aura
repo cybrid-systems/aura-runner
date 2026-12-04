@@ -6334,6 +6334,9 @@
         (var-clear-latch!)
         (set! rules-dirty #t)))))
 
+(define (tick-wait? msg)
+  (and (hash? msg) (number? (hash-ref msg "wait" 0)) (> (hash-ref msg "wait" 0) 0)))
+
 (define (on-tick c msg)
   (proxy-expire!)
   (set! gate-tick #f)
@@ -6368,7 +6371,9 @@
   (if (or scene-busy motif-busy pals-busy edsl-busy)
     (try (fiber:yield) (catch (e) #f))
     #f)
-  (let ((ev (pump! (tick-slice msg))))
+  ; A page that is still waiting for the child's first move (web/ready.mjs)
+  ; keeps the socket and the workers going but does not move the run.
+  (let ((ev (pump! (if (tick-wait? msg) 0.0 (tick-slice msg)))))
     (if (or (string=? ev "bump") (string=? ev "oops"))
       (note! "BUMP" ev "run"
              (if (string=? ev "oops") "Back on the path" "Oops! Keep going"))
