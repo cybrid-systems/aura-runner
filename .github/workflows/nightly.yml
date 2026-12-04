@@ -69,6 +69,11 @@ jobs:
           export PATH="$bin:$PATH"
           aura test || hold "aura test failed"
           aura --quiet --preset dev scripts/play-review.aura || hold "the seeded play review failed"
+          # ./run.sh starts the core with the sandbox on. 588e2fde8 passed
+          # both lines above but did not boot that way (cybrid-systems/aura#5781),
+          # and from 87cc41a83 on every tick came back as an error
+          # (cybrid-systems/aura#5786). The check boots and plays ten ticks.
+          bash scripts/check-boot.sh || hold "the core did not boot with the sandbox on"
 
       - name: Commit the pin
         id: commit
@@ -93,7 +98,7 @@ jobs:
           fi
           git add "${paths[@]}"
           git commit -m "chore(ci): follow the Aura nightly to ${short}" \
-            -m "Moved by .github/workflows/nightly.yml after aura test and the seeded play review passed. baseline/aura-baseline.json holds the asset digests."
+            -m "Moved by .github/workflows/nightly.yml after aura test, the seeded play review, and a sandbox-on core boot passed. baseline/aura-baseline.json holds the asset digests."
           git push origin HEAD:main
           echo "moved=1" >> "$GITHUB_OUTPUT"
           echo "Pushed the pin for ${short}." >> "$GITHUB_STEP_SUMMARY"

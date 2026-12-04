@@ -30,6 +30,8 @@ jobs:
         env:
           AURA_SANDBOX: "off"
         run: aura --quiet --preset dev scripts/play-review.aura
+      - name: Core boots and answers ticks with the sandbox on
+        run: bash scripts/check-boot.sh
 
   frontend:
     runs-on: ubuntu-latest
@@ -95,6 +97,8 @@ jobs:
           node --check scripts/check-config.mjs
           node --check scripts/check-voice.mjs
           node --check scripts/check-sky.mjs
+          bash -n scripts/aura-path.sh
+          bash -n scripts/check-boot.sh
       - name: Physics parity with the Aura golden
         run: node scripts/check-sim.mjs
       - name: Feel table, tune rollback, and the twin trace
