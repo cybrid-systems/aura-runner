@@ -997,3 +997,66 @@ html[data-motion="reduce"] .plus-one { animation: none; opacity: 1; transform: t
   #hud #mult { font-size: 14px; padding: 1px 7px; }
   #evo { width: auto; max-width: min(220px, 48vw); font-size: 15px; white-space: normal; }
 }
+
+/* First run: wait for the first move (web/ready.mjs). The scene stays
+   visible above the card, so the child sees the runner and the road. */
+#ready {
+  position: fixed;
+  inset: auto 0 0 0;
+  z-index: 29;
+  display: grid;
+  place-items: center;
+  padding: 0 16px max(16px, env(safe-area-inset-bottom));
+  pointer-events: none;
+}
+#ready[hidden] { display: none; }
+.ready-card {
+  pointer-events: auto;
+  width: min(520px, 94vw);
+  padding: 12px 18px 10px;
+  border-radius: 26px;
+  background: rgba(255, 246, 232, 0.94);
+  color: var(--ink);
+  text-align: center;
+  box-shadow: 0 14px 40px rgba(92, 52, 20, 0.26);
+}
+#ready-title { margin: 0; font-size: 26px; line-height: 1.1; }
+#ready-rows {
+  list-style: none;
+  margin: 10px 0 0;
+  padding: 0;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 6px 14px;
+  font-size: 16px;
+  font-weight: 800;
+}
+#ready-rows li { display: flex; align-items: center; gap: 6px; white-space: nowrap; }
+#ready-rows kbd {
+  font: inherit;
+  font-size: 15px;
+  padding: 2px 8px;
+  border-radius: 8px;
+  background: #ffe08a;
+  white-space: nowrap;
+}
+#ready-go {
+  margin-top: 10px;
+  min-width: min(100%, 220px);
+  height: 56px;
+  border: 0;
+  border-radius: 999px;
+  background: #f0a04b;
+  color: #4a2a10;
+  font: inherit;
+  font-size: 28px;
+  font-weight: 900;
+  cursor: pointer;
+  animation: ready-pulse 1.2s ease-in-out infinite;
+}
+#ready-hint { margin: 4px 0 0; font-size: 13px; font-weight: 700; opacity: 0.7; }
+@media (max-height: 520px) { #ready-hint { display: none; } }
+@keyframes ready-pulse { 50% { transform: scale(1.04); } }
+@media (prefers-reduced-motion: reduce) { #ready-go { animation: none; } }
+html[data-ready="wait"] #again, html[data-ready="wait"] #race { visibility: hidden; }
