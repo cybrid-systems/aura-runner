@@ -4,7 +4,7 @@
 import { readFileSync } from "node:fs";
 import { GESTURE, gestureSample, gestureStart, holdJump } from "../web/input.mjs";
 import { LATENCY_BUDGET_MS, SOFTWARE_FRAME_MS, createLatency, percentile } from "../web/latency.mjs";
-import { OVER_GUARD_MS, applyOverKeys, gapLine, overKeyAction, overKeyKind, overReady, restartPlan } from "../web/over.mjs";
+import { OVER_GUARD_MS, applyOverKeys, gapLine, overKeyAction, overKeyKind, overReady, overShows, restartPlan } from "../web/over.mjs";
 import { DT, makePlayer, pressJump, rulesOf, step } from "../web/sim.mjs";
 
 function fail(msg) {
@@ -329,3 +329,12 @@ assert(againClick.includes("requestRestart") && !againClick.includes("overKeyAct
 assert(!main.includes('if (inp.restart) {\n    restart();'), "R is not a second unmeasured restart");
 
 console.log("latency ok  keyboard software p95 " + p95.toFixed(3) + " ms  restart software p95 " + restartSoftP95.toFixed(3) + " ms  restart shown p95 " + restartShownP95.toFixed(3) + " ms");
+
+// The end-of-run card drops lines that say nothing: level 1, ×1, and a
+// 0 · 0 race that never happened.
+{
+  const first = overShows({ level: 1, bestMult: 1, you: 0, rival: 0 });
+  if (first.level || first.mult || first.race) throw new Error("first run card shows empty lines " + JSON.stringify(first));
+  const later = overShows({ level: 3, bestMult: 4, you: 0, rival: 1 });
+  if (!later.level || !later.mult || !later.race) throw new Error("later card hides real lines " + JSON.stringify(later));
+}

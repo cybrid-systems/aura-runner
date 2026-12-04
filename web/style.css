@@ -260,6 +260,7 @@ html, body {
   font-weight: 800;
 }
 #over-score { font-size: 28px; margin-top: 16px; }
+#over-level[hidden], #over-mult[hidden], #over-race[hidden] { display: none; }
 #over-best {
   display: inline-block;
   margin: 12px 0 0;

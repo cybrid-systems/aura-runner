@@ -52,6 +52,19 @@ export function applyOverKeys(overAt, keys) {
   return { over, restarts, dropped, jumps, restartAt };
 }
 
+// Which optional lines the end-of-run card shows. A first run used to
+// read seven lines, including "Level 1", "Best ×1" and "You 0 · Rival 0"
+// for a race that never happened. Now the score and the record gap carry
+// the card, and a line shows only when it says something.
+export function overShows(s) {
+  const v = s || {};
+  return {
+    level: (v.level | 0) > 1,
+    mult: (v.bestMult | 0) >= 2,
+    race: (v.you | 0) + (v.rival | 0) > 0,
+  };
+}
+
 // Shortfall against the record from the start of the run. Empty when
 // nothing was stored, and when this run is ahead on every stored field.
 export function gapLine(best, run, lang) {
