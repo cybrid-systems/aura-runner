@@ -1,15 +1,12 @@
-// The first run of a page load waits for the child's first move.
+// A page load starts the run at once. `?ready=1` is the only wait.
 //
-// Before this, the run started the moment the core answered. The first
-// gate sits 10.4 m in (1.3 s at the opening pace), so a child who was
-// still looking at the screen lost two hearts in the first six seconds.
-// Chrome's offline dino waits for the first jump; touch runners wait for
-// the first tap. Here the first jump, slide, lane, tap, or a press of the
-// card's button starts the run. That first move only starts the run: it
-// does not also jump, so the opening gate is met from a standing start.
+// The first gate sits 10.4 m in (1.3 s at the opening pace). A child who
+// was still looking lost two hearts in the first six seconds, so an
+// explicit wait holds until a jump, slide, lane, tap, or the card's
+// button. That first move only starts the run: it does not also jump.
 //
-// A restart, a resume, and a test that draws stills (shot, bench, pose)
-// do not wait. `?go=1` turns the wait off.
+// Stills (shot, bench, pose) and `?go=1` do not wait, even with
+// `?ready=1`. A restart does not wait.
 
 const SKIP = ["shot", "bench", "pose"];
 
@@ -17,7 +14,7 @@ export function readyNeeded(params) {
   const get = (k) => (params && typeof params.get === "function" ? params.get(k) : null);
   if (get("go") === "1") return false;
   for (const k of SKIP) if (get(k)) return false;
-  return true;
+  return get("ready") === "1";
 }
 
 // inp is one frame of input.consume(). clicked is the card's button.
