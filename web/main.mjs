@@ -18,7 +18,7 @@ import { installWish, mentionsSong } from "./wish.mjs";
 import { validThing } from "./thing.mjs";
 import { installThingHud } from "./thinghud.mjs";
 import { adoptDecision, loadWorld, paintWorld, saveWorld } from "./world.mjs";
-import { gapLine, overKeyAction, overKeyKind, overReady, restartPlan } from "./over.mjs";
+import { gapLine, overKeyAction, overKeyKind, overReady, overShows, restartPlan } from "./over.mjs";
 import { nextHear } from "./cue.mjs";
 import { pickLang, readyNeeded, readyStep, readyText } from "./ready.mjs";
 import { challengeText, cueText, gradeName, zh } from "./i18n.mjs";
@@ -2371,6 +2371,10 @@ function paintOver(best) {
   if (overScoreEl) overScoreEl.textContent = zh(LANG, "overScore", "Score " + score, score);
   if (overLevelEl) overLevelEl.textContent = zh(LANG, "overLevel", "Level " + levelN, levelN);
   if (overMultEl) overMultEl.textContent = zh(LANG, "overMult", "Best ×" + bestMult, bestMult);
+  const shows = overShows({ level: levelN, bestMult, you: playerWins, rival: rivalWins });
+  if (overLevelEl) overLevelEl.hidden = !shows.level;
+  if (overMultEl) overMultEl.hidden = !shows.mult;
+  if (overRaceEl) overRaceEl.hidden = !shows.race;
   if (overRaceEl) {
     let line = zh(LANG, "overRace", "You " + playerWins + " · Rival " + rivalWins, playerWins, rivalWins);
     if (winStreak >= 2) line += zh(LANG, "overStreak", " · streak " + winStreak, winStreak);
