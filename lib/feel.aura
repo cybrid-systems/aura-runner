@@ -170,12 +170,13 @@
           (loop (cdr xs)))))))
 
 (define (feel-restore! h)
-  (let loop ((xs feel-order))
-    (if (or (not (pair? xs)) (null? xs))
-      #t
-      (begin
-        (hash-set! feel-vals (car xs) (hash-ref h (car xs) 0.0))
-        (loop (cdr xs))))))
+  (let ((box (hash-copy feel-vals)))
+    (let loop ((xs feel-order))
+      (if (or (not (pair? xs)) (null? xs))
+        (begin (set! feel-vals box) #t)
+        (begin
+          (hash-set! box (car xs) (hash-ref h (car xs) 0.0))
+          (loop (cdr xs)))))))
 
 (define (feel-boot!)
   (if feel-ready
@@ -205,7 +206,9 @@
 
 (define (feel-set! name value)
   (feel-boot!)
-  (hash-set! feel-vals name (exact->inexact value))
+  (let ((out (hash-copy feel-vals)))
+    (hash-set! out name (exact->inexact value))
+    (set! feel-vals out))
   value)
 
 (define (feel-bounds? name value)
