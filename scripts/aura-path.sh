@@ -311,9 +311,28 @@ use_container() {
   return 0
 }
 
+# Tag of the prebuilt Aura image. The default is the pinned commit, which
+# the release also publishes as an image tag; the rolling :nightly image can
+# be a build that does not start the game (cybrid-systems/aura#5781).
+aura_image_tag() {
+  local baseline short=""
+  if [[ -z "${AURA_VERSION:-}" && -z "${AURA_DOWNLOAD_BASE:-}" ]]; then
+    baseline="${AURA_BASELINE:-$AURA_PATH_SH_DIR/../baseline/aura-baseline.json}"
+    if [[ -f "$baseline" ]]; then
+      short="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["aura"]["commit_sha"][:9])' "$baseline" 2>/dev/null || true)"
+    fi
+  fi
+  if [[ "$short" =~ ^[0-9a-f]{9}$ ]]; then
+    printf '%s\n' "$short"
+  else
+    aura_version_slug
+  fi
+}
+
 write_container_wrapper() {
-  local dest slug
+  local dest slug image
   slug="$(aura_version_slug)"
+  image="$(aura_image_tag)"
   dest="$(aura_cache_root)/aura/$slug/container/aura"
   mkdir -p "$(dirname "$dest")"
   cat > "$dest" << EOF
@@ -328,7 +347,7 @@ exec docker run --rm \\
   -e AURA_RUNNER_BIND=0.0.0.0 \\
   -e LLM_API_KEY -e LLM_BASE_URL -e LLM_MODEL -e LLM_TIMEOUT -e LUMEN_LLM \\
   -e LUMEN_DEEPSEEK_KEY -e LUMEN_DEEPSEEK_URL -e LUMEN_DEEPSEEK_MODEL \\
-  "ghcr.io/cybrid-systems/aura:${slug}" \\
+  "ghcr.io/cybrid-systems/aura:${image}" \\
   "\$@"
 EOF
   chmod +x "$dest"
@@ -345,7 +364,7 @@ explain_no_native() {
     echo "This release publishes Linux x86_64 and Linux arm64." >&2
   fi
   echo "On a Mac, install OrbStack (https://orbstack.dev) or Docker Desktop, then run ./run.sh again." >&2
-  echo "When docker is available, ./run.sh runs the prebuilt image ghcr.io/cybrid-systems/aura:$(aura_version_slug)." >&2
+  echo "When docker is available, ./run.sh runs the prebuilt image ghcr.io/cybrid-systems/aura:$(aura_image_tag)." >&2
   echo "It does not compile Aura. You can also set AURA_BIN to a native binary." >&2
 }
 
@@ -592,7 +611,7 @@ ensure_bundle() {
       echo "Could not prepare the Aura docker wrapper." >&2
       return 1
     fi
-    echo "Aura image ghcr.io/cybrid-systems/aura:$(aura_version_slug)  docker" >&2
+    echo "Aura image ghcr.io/cybrid-systems/aura:$(aura_image_tag)  docker" >&2
     if ! verify_running_version "$AURA_CONTAINER_BIN"; then
       return 1
     fi
