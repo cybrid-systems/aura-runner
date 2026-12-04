@@ -264,7 +264,7 @@ let winStreak = 0;
 let lastPlace = 0;
 let duel = "";
 let poseHold = false;
-// The first run waits for the child's first move (web/ready.mjs).
+// A normal load starts at once. `?ready=1` waits for the first move (web/ready.mjs).
 let waitStart = readyNeeded(params);
 let readyClicked = false;
 const readyEl = document.getElementById("ready");

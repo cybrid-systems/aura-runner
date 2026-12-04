@@ -1000,8 +1000,8 @@ html[data-motion="reduce"] .plus-one { animation: none; opacity: 1; transform: t
   #evo { width: auto; max-width: min(220px, 48vw); font-size: 15px; white-space: normal; }
 }
 
-/* First run: wait for the first move (web/ready.mjs). The scene stays
-   visible above the card, so the child sees the runner and the road. */
+/* Optional wait (`?ready=1`, web/ready.mjs). The scene stays visible
+   above the card, so the child sees the runner and the road. */
 #ready {
   position: fixed;
   inset: auto 0 0 0;
