@@ -147,7 +147,7 @@ jobs:
         run: node scripts/check-voice.mjs
       - name: Sky body, disc, and venue props step per level
         run: node scripts/check-sky.mjs
-      - name: First run waits for the first move
+      - name: A page load starts the run
         run: node scripts/check-ready.mjs
 
   smoke:

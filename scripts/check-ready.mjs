@@ -1,6 +1,6 @@
-// The first run waits for the first move, and that move only starts it.
-// Stills, a bench, a pose, and ?go=1 do not wait. The page and the core
-// both read the wait flag on the tick.
+// A page load starts the run. ?ready=1 waits for the first move, and that
+// move only starts it. Stills, a bench, a pose, and ?go=1 do not wait.
+// The page and the core both read the wait flag on the tick.
 import { readFileSync } from "node:fs";
 import { pickLang, readyNeeded, readyStep, readyText } from "../web/ready.mjs";
 
@@ -9,12 +9,14 @@ function assert(cond, msg) {
 }
 const q = (s) => new URLSearchParams(s);
 
-assert(readyNeeded(q("seed=42")) === true, "a plain load waits");
-assert(readyNeeded(q("")) === true, "an empty query waits");
-for (const s of ["shot=1", "bench=1", "pose=1", "go=1", "seed=42&shot=1&quality=low"]) {
+assert(readyNeeded(q("seed=42")) === false, "a plain load starts");
+assert(readyNeeded(q("")) === false, "an empty query starts");
+for (const s of ["shot=1", "bench=1", "pose=1", "go=1", "seed=42&shot=1&quality=low", "go=0", "ready=0"]) {
   assert(readyNeeded(q(s)) === false, s + " does not wait");
 }
-assert(readyNeeded(q("go=0")) === true, "go=0 still waits");
+assert(readyNeeded(q("ready=1")) === true, "ready=1 waits");
+assert(readyNeeded(q("ready=1&go=1")) === false, "go=1 skips a ready card");
+assert(readyNeeded(q("ready=1&shot=1")) === false, "a still skips a ready card");
 
 const none = { jump: 0, slide: 0, lanes: [] };
 assert(readyStep(true, none, false).waiting === true, "no move keeps waiting");
@@ -52,4 +54,4 @@ assert(/\(pump! \(if \(tick-wait\? msg\) 0\.0 \(tick-slice msg\)\)\)/.test(core)
 const html = readFileSync(new URL("../web/index.html", import.meta.url), "utf8");
 assert(html.includes('id="ready"') && html.includes('id="ready-go"'), "the card is on the page");
 
-console.log("ready gate ok: plain load waits, stills skip, first move only starts, zh/en text");
+console.log("ready gate ok: plain load starts, ready=1 waits, stills skip, first move only starts, zh/en text");
