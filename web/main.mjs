@@ -1163,7 +1163,9 @@ function syncRecord() {
 
 function paintWard() {
   if (!wardEl) return;
-  wardEl.textContent = zh(LANG, "shield", "Shield");
+  // Every frame: write only on a change, so the label is not laid out again.
+  const label = zh(LANG, "shield", "Shield");
+  if (wardEl.textContent !== label) wardEl.textContent = label;
   wardEl.classList.toggle("down", !wardReady);
 }
 
