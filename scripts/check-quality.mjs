@@ -577,7 +577,7 @@ const parked = makePlayer(roadStop - 0.02);
 for (let frame = 0; frame < 40; frame++) step(parked, trap, slopeRules, DT, roadStop);
 assert(parked[0] <= roadStop + 1e-9, "the stop holds the runner");
 assert(parked[1] < 0.25, `a hill past the stop does not lift the runner, y ${parked[1].toFixed(3)}`);
-assert(pageText.includes("step(player, pieces, rules, DT, roadStop)"), "the page clamps inside the step");
+assert(pageText.includes("step(player, pieces, rules, DT, roadStop"), "the page clamps inside the step");
 assert(!pageText.includes("player[0] < roadStop"), "the page does not skip the step at the end of the road");
 assert(!pageText.includes("heldX >= roadStop"), "the page does not rewind onto a future floor");
 

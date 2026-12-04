@@ -209,14 +209,52 @@ network_error() {
   fi
 }
 
+AURA_PATH_SH_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
+# The build baseline/aura-baseline.json pins: "name sha256", or nothing.
+# Only the default (no AURA_VERSION, no mirror) asks for it. The pin is
+# the last nightly that passed the gate in .github/workflows/nightly.yml,
+# including a core boot with the sandbox on. The rolling nightly can be a
+# build that does not start the game, so a child's ./run.sh takes the pin
+# first. AURA_VERSION=nightly follows the rolling build.
+aura_pinned_asset() {
+  local os="$1" arch="$2" baseline
+  [[ -z "${AURA_VERSION:-}" && -z "${AURA_DOWNLOAD_BASE:-}" ]] || return 0
+  [[ "$os" == "linux" ]] || return 0
+  baseline="${AURA_BASELINE:-$AURA_PATH_SH_DIR/../baseline/aura-baseline.json}"
+  [[ -f "$baseline" ]] || return 0
+  python3 - "$baseline" "linux-$arch" << 'PY' 2>/dev/null || true
+import json, sys
+try:
+    a = json.load(open(sys.argv[1]))["aura"]["assets"][sys.argv[2]]
+    if a.get("name") and a.get("sha256"):
+        print(a["name"], a["sha256"])
+except Exception:
+    pass
+PY
+}
+
 # Print the asset file name. Leaves its checksum in $AURA_SHA_FILE.
 resolve_asset() {
   local os="$1" arch="$2"
-  local slug base name rc tmp
+  local slug base name rc tmp pin
   slug="$(aura_version_slug)"
   base="$(aura_release_base)"
   tmp="$(mktemp)"
   AURA_SHA_FILE=""
+  pin="$(aura_pinned_asset "$os" "$arch")"
+  if [[ -n "$pin" ]]; then
+    rc=0
+    fetch_to "$base/${pin%% *}.sha256" "$tmp" || rc=$?
+    # The published checksum has to be the pinned one, or the pin is stale.
+    if [[ "$rc" -eq 0 ]] && grep -q "${pin##* }" "$tmp"; then
+      AURA_SHA_FILE="$(mktemp)"
+      mv "$tmp" "$AURA_SHA_FILE"
+      printf '%s\n' "${pin%% *}"
+      return 0
+    fi
+    tmp="$(mktemp)"
+  fi
   while IFS= read -r name; do
     [[ -z "$name" ]] && continue
     rc=0
@@ -273,9 +311,28 @@ use_container() {
   return 0
 }
 
+# Tag of the prebuilt Aura image. The default is the pinned commit, which
+# the release also publishes as an image tag; the rolling :nightly image can
+# be a build that does not start the game (cybrid-systems/aura#5781).
+aura_image_tag() {
+  local baseline short=""
+  if [[ -z "${AURA_VERSION:-}" && -z "${AURA_DOWNLOAD_BASE:-}" ]]; then
+    baseline="${AURA_BASELINE:-$AURA_PATH_SH_DIR/../baseline/aura-baseline.json}"
+    if [[ -f "$baseline" ]]; then
+      short="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["aura"]["commit_sha"][:9])' "$baseline" 2>/dev/null || true)"
+    fi
+  fi
+  if [[ "$short" =~ ^[0-9a-f]{9}$ ]]; then
+    printf '%s\n' "$short"
+  else
+    aura_version_slug
+  fi
+}
+
 write_container_wrapper() {
-  local dest slug
+  local dest slug image
   slug="$(aura_version_slug)"
+  image="$(aura_image_tag)"
   dest="$(aura_cache_root)/aura/$slug/container/aura"
   mkdir -p "$(dirname "$dest")"
   cat > "$dest" << EOF
@@ -290,7 +347,7 @@ exec docker run --rm \\
   -e AURA_RUNNER_BIND=0.0.0.0 \\
   -e LLM_API_KEY -e LLM_BASE_URL -e LLM_MODEL -e LLM_TIMEOUT -e LUMEN_LLM \\
   -e LUMEN_DEEPSEEK_KEY -e LUMEN_DEEPSEEK_URL -e LUMEN_DEEPSEEK_MODEL \\
-  "ghcr.io/cybrid-systems/aura:${slug}" \\
+  "ghcr.io/cybrid-systems/aura:${image}" \\
   "\$@"
 EOF
   chmod +x "$dest"
@@ -307,7 +364,7 @@ explain_no_native() {
     echo "This release publishes Linux x86_64 and Linux arm64." >&2
   fi
   echo "On a Mac, install OrbStack (https://orbstack.dev) or Docker Desktop, then run ./run.sh again." >&2
-  echo "When docker is available, ./run.sh runs the prebuilt image ghcr.io/cybrid-systems/aura:$(aura_version_slug)." >&2
+  echo "When docker is available, ./run.sh runs the prebuilt image ghcr.io/cybrid-systems/aura:$(aura_image_tag)." >&2
   echo "It does not compile Aura. You can also set AURA_BIN to a native binary." >&2
 }
 
@@ -554,7 +611,7 @@ ensure_bundle() {
       echo "Could not prepare the Aura docker wrapper." >&2
       return 1
     fi
-    echo "Aura image ghcr.io/cybrid-systems/aura:$(aura_version_slug)  docker" >&2
+    echo "Aura image ghcr.io/cybrid-systems/aura:$(aura_image_tag)  docker" >&2
     if ! verify_running_version "$AURA_CONTAINER_BIN"; then
       return 1
     fi

@@ -3,11 +3,12 @@ entry = "core/main.aura"
 preset = "dev"
 out = "out"
 
-# Rolling Aura nightly from main. ./run.sh downloads that prebuilt release.
+# Aura nightly from main. ./run.sh downloads the build pinned below and in
+# baseline/aura-baseline.json; AURA_VERSION=nightly follows the newest one.
 # AURA_VERSION=v0.2.7 pins one tag. CI's aura test job uses the nightly image.
 [dependencies]
 aura = "nightly"
-aura_commit = "588e2fde86f306373653d8ce48bb335738831c80"
-aura_sha256_linux_x86_64 = "deda72a2c5edd93d04077fbe5a1f6f30ffec43071b92e94a61559309318408b9"
-aura_sha256_linux_arm64 = "a02b3237f64d3bb68d77d03448d8e7ea86173fec38af23712829e058ac6734cd"
+aura_commit = "a662e4ada0afd50998c5c12a9a907a8de324f43d"
+aura_sha256_linux_x86_64 = "06a9f6581e715cc334f0ebfef81582eb8144b6d3be1dc6725b514b9b42bbd033"
+aura_sha256_linux_arm64 = "23a3395a4a8d5c6736679d1409bdd818cc0e31c7cd4c783aa23b0efbd9a5fd8d"
 aura_ci_digest = "sha256:66392ce2a5f24668fb923d1c900c545435f6b453f3df585dc4668402c07042d5"
