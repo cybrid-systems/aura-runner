@@ -276,6 +276,40 @@ export function resolutionScale(tier, deviceDpr, baseCap, policy) {
   return Math.min(device, base, raised);
 }
 
+// The page caps a gap at 50 ms. A sample at or above this is that stall,
+// not the cost of the pixels, so it does not vote the buffer down.
+export const DPR_STALL_MS = 49;
+
+// Framebuffer cap. A late window (slower than a 60 Hz refresh) drops 2×
+// to 1×. A window that is back on that refresh may restore 2× once.
+// The second drop stays at 1× so a machine that cannot hold the pixels
+// does not flicker. Quiet used to demand a median under 6 ms, which a
+// 60 Hz or 120 Hz panel never reports, so one hitch left the picture
+// stretched for the rest of the page.
+export function nextDprCap(cap, drops, calm, p50, p95) {
+  const late = p50 > 18 && p95 > 22;
+  const quiet = p50 < 18 && p95 < 22;
+  let nextCap = cap > 1 ? 2 : 1;
+  let nextDrops = drops > 0 ? (drops | 0) : 0;
+  let nextCalm = calm > 0 ? (calm | 0) : 0;
+  if (nextCap > 1) {
+    if (late) {
+      nextCap = 1;
+      nextDrops += 1;
+      nextCalm = 0;
+    }
+    return { cap: nextCap, drops: nextDrops, calm: nextCalm };
+  }
+  if (nextDrops >= 2) return { cap: 1, drops: nextDrops, calm: nextCalm };
+  if (quiet) nextCalm += 1;
+  else nextCalm = 0;
+  if (nextCalm >= 2) {
+    nextCap = 2;
+    nextCalm = 0;
+  }
+  return { cap: nextCap, drops: nextDrops, calm: nextCalm };
+}
+
 function autoCap(state) {
   let cap = (state.caps && state.caps.ceiling) || "high";
   if (state.caps && state.caps.software) cap = clampTier(state.policy.softwareCap || "low", cap);

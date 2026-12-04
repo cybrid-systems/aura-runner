@@ -23,7 +23,7 @@ import { absorbTrauma, applyViewShake, approachExp, blurAmount, decayLinear, dec
 import { feelNum } from "./feel-table.mjs";
 import { skimmed } from "./score.mjs";
 import {
-  DEFAULT_POLICY, bindContextLoss, contextPlan, createQuality, noteFbo,
+  DEFAULT_POLICY, DPR_STALL_MS, bindContextLoss, contextPlan, createQuality, nextDprCap, noteFbo,
   noteReduced, noteRefresh, noteVisibility, observe, probeCaps, resolutionScale, setMode,
   softwareFromRenderer, tierProfile,
 } from "./quality.mjs";
@@ -2138,8 +2138,9 @@ export function createRenderer(canvas, hooks) {
   }
 
   // Same ring the page already keeps for the fps readout. Drop to 1x
-  // only when the typical frame is late, not on one hitch. A quiet 1x
-  // window may give 2x back once; a second drop stays down.
+  // only when the typical frame is late, not on one hitch. A window that
+  // is back on the refresh may give 2x back once; a second drop stays
+  // down. Samples at the 50 ms gap cap are stalls and do not vote.
   function noteFrameTime(buf, count) {
     if (software || !buf) return;
     const n = Math.min(count | 0, buf.length);
@@ -2147,27 +2148,16 @@ export function createRenderer(canvas, hooks) {
     const copy = [];
     for (let i = 0; i < n; i++) {
       const v = buf[i];
-      if (v > 0.4 && v < 250) copy.push(v);
+      if (v > 0.4 && v < DPR_STALL_MS) copy.push(v);
     }
     if (copy.length < 80) return;
     copy.sort((a, b) => a - b);
     const p50 = copy[Math.floor(0.5 * (copy.length - 1))];
     const p95 = copy[Math.min(copy.length - 1, Math.floor(0.95 * (copy.length - 1)))];
-    if (dprCap > 1) {
-      if (p50 > 18 && p95 > 22) {
-        dprCap = 1;
-        dprDrops++;
-        dprCalm = 0;
-      }
-      return;
-    }
-    if (dprDrops >= 2) return;
-    if (p95 < 8 && p50 < 6) dprCalm++;
-    else dprCalm = 0;
-    if (dprCalm >= 2) {
-      dprCap = 2;
-      dprCalm = 0;
-    }
+    const step = nextDprCap(dprCap, dprDrops, dprCalm, p50, p95);
+    dprCap = step.cap;
+    dprDrops = step.drops;
+    dprCalm = step.calm;
   }
 
   let n = 0;
