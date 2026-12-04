@@ -21,6 +21,7 @@ import { adoptDecision, loadWorld, paintWorld, saveWorld } from "./world.mjs";
 import { gapLine, overKeyAction, overKeyKind, overReady, restartPlan } from "./over.mjs";
 import { nextHear } from "./cue.mjs";
 import { pickLang, readyNeeded, readyStep, readyText } from "./ready.mjs";
+import { challengeText, cueText, gradeName, zh } from "./i18n.mjs";
 import { mountTune } from "./tune.mjs";
 import { MOTION_KEYS, feelDefaults, feelNum, feelValues } from "./feel-table.mjs";
 
@@ -66,6 +67,32 @@ const playAgainBtn = document.getElementById("play-again");
 const restartHereBtn = document.getElementById("restart-here");
 
 const params = new URLSearchParams(location.search);
+// zh or en for the words a child reads. See i18n.mjs.
+const LANG = pickLang(params, navigator.language);
+if (LANG === "zh") document.documentElement.lang = "zh-CN";
+// The card's fixed words, for a Chinese page. English stays in index.html.
+if (LANG === "zh") {
+  const put = (sel, key) => {
+    const el = document.querySelector(sel);
+    if (el) el.textContent = zh(LANG, key, el.textContent);
+  };
+  put("#over .over-kicker", "overKicker");
+  put("#over-title", "overTitle");
+  put("#over-soft", "overSoft");
+  put("#over-best", "overBest");
+  put("#restart-here", "fromLevel");
+}
+function gradeShown(g) {
+  const en = gradeLabel(g);
+  const sp = en.indexOf(" ");
+  return gradeName(LANG, en.slice(0, sp), g) + en.slice(sp);
+}
+function paceLevel(n) {
+  return zh(LANG, "overLevel", "Level " + n, n);
+}
+function paceText(n, s) {
+  return zh(LANG, "pace", "Level " + n + " · Speed " + s, n, s);
+}
 const reducedPref = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 let reduced = localStorage.getItem("lumen-motion") === "reduce" || (localStorage.getItem("lumen-motion") !== "full" && reducedPref);
 document.documentElement.dataset.motion = reduced ? "reduce" : "full";
@@ -241,7 +268,7 @@ const readyEl = document.getElementById("ready");
 function paintReady() {
   if (!readyEl) return;
   const touch = typeof matchMedia === "function" && matchMedia("(pointer: coarse)").matches;
-  const lang = pickLang(params, navigator.language);
+  const lang = LANG;
   const t = readyText(lang, touch);
   readyEl.lang = lang === "zh" ? "zh-CN" : "en";
   document.getElementById("ready-title").textContent = t.title;
@@ -605,7 +632,7 @@ function showCue(text) {
   if (text === lastCue && now - lastCueAt < 1200) return;
   lastCue = text;
   lastCueAt = now;
-  toastQ.push(text);
+  toastQ.push(cueText(LANG, text));
 }
 
 window.addEventListener("lumen-music-note", (ev) => {
@@ -791,8 +818,8 @@ function resetLocal() {
   comboEl.hidden = true;
   comboEl.classList.remove("hot");
   if (gainEl) gainEl.hidden = true;
-  if (gradeEl) gradeEl.textContent = gradeLabel(1);
-  if (paceEl) paceEl.textContent = "Level 1 · Speed 8";
+  if (gradeEl) gradeEl.textContent = gradeShown(1);
+  if (paceEl) paceEl.textContent = paceText(1, 8);
   levelN = 1;
   levelGoal = 0;
   levelStart = 0;
@@ -1052,6 +1079,7 @@ function noteGear(prev, next) {
 }
 
 function recordLine(rec) {
+  if (LANG === "zh") return zh(LANG, "record", "", rec);
   let text = "Best L" + rec.bestLevel + " · " + rec.bestPoints;
   if (rec.bestCombo > 1) text += " · ×" + rec.bestCombo;
   if (rec.cleanRuns > 0) text += " · " + rec.cleanRuns + " clean";
@@ -1078,7 +1106,8 @@ function paintChallenge() {
   const missed = ch.id === "clean" && levelBumps > 0 && !challengeDone;
   challengeEl.classList.toggle("done", challengeDone);
   challengeEl.classList.toggle("miss", missed);
-  challengeEl.textContent = (challengeDone ? "Done · " : missed ? "Miss · " : "Try · ") + ch.text;
+  const head = challengeDone ? zh(LANG, "challengeDone", "Done · ") : missed ? zh(LANG, "challengeMiss", "Miss · ") : zh(LANG, "challengeTry", "Try · ");
+  challengeEl.textContent = head + challengeText(LANG, ch);
 }
 
 function specMark(rec) {
@@ -1131,7 +1160,7 @@ function syncRecord() {
 
 function paintWard() {
   if (!wardEl) return;
-  wardEl.textContent = "Shield";
+  wardEl.textContent = zh(LANG, "shield", "Shield");
   wardEl.classList.toggle("down", !wardReady);
 }
 
@@ -1416,7 +1445,7 @@ function connect() {
       if (carry && typeof msg.level === "number" && msg.level === carry.level) {
         grade = carry.grade;
         gradeBank = carry.bank;
-        if (gradeEl) gradeEl.textContent = gradeLabel(grade);
+        if (gradeEl) gradeEl.textContent = gradeShown(grade);
         paintMeter();
       }
       carry = null;
@@ -1706,12 +1735,12 @@ function restart() {
   toastQ.length = 0;
   lastCue = "";
   toastUntil = 0;
-  showCue(fromHere ? "Level " + plan.level : "From the start");
+  showCue(fromHere ? paceLevel(plan.level) : zh(LANG, "fromStart", "From the start"));
   resetLocal();
   if (fromHere) {
     levelN = plan.level;
     formN = plan.form;
-    if (paceEl) paceEl.textContent = "Level " + levelN + " · Speed " + Math.round(rules.speed);
+    if (paceEl) paceEl.textContent = paceText(levelN, Math.round(rules.speed));
   }
   if (input.quiet) input.quiet();
   jumpHeld = 0;
@@ -2186,12 +2215,12 @@ function frame(now) {
     lastShown = String(shown);
   }
   if (gradeEl) {
-    const label = gradeLabel(grade);
+    const label = gradeShown(grade);
     if (gradeEl.textContent !== label) gradeEl.textContent = label;
   }
   if (paceEl) {
     const paceN = Math.round(rules.speed);
-    const paceLabel = "Level " + levelN + " · Speed " + paceN;
+    const paceLabel = paceText(levelN, paceN);
     const span = levelGoal - levelStart;
     const along = span > 1 ? Math.max(0, Math.min(1, (player[0] - levelStart) / span)) : 0;
     if (goalFill) goalFill.style.width = (along * 100).toFixed(1) + "%";
@@ -2333,18 +2362,20 @@ function markRivalMoments() {
 function paintOver(best) {
   if (!overEl) return;
   const score = Math.max(0, Math.floor(player[6]));
-  if (overScoreEl) overScoreEl.textContent = "Score " + score;
-  if (overLevelEl) overLevelEl.textContent = "Level " + levelN;
-  if (overMultEl) overMultEl.textContent = "Best ×" + Math.max(1, runMult | 0, runBestCombo | 0);
+  const bestMult = Math.max(1, runMult | 0, runBestCombo | 0);
+  if (overScoreEl) overScoreEl.textContent = zh(LANG, "overScore", "Score " + score, score);
+  if (overLevelEl) overLevelEl.textContent = zh(LANG, "overLevel", "Level " + levelN, levelN);
+  if (overMultEl) overMultEl.textContent = zh(LANG, "overMult", "Best ×" + bestMult, bestMult);
   if (overRaceEl) {
-    let line = "You " + playerWins + " · Rival " + rivalWins;
-    if (winStreak >= 2) line += " · streak " + winStreak;
+    let line = zh(LANG, "overRace", "You " + playerWins + " · Rival " + rivalWins, playerWins, rivalWins);
+    if (winStreak >= 2) line += zh(LANG, "overStreak", " · streak " + winStreak, winStreak);
     overRaceEl.textContent = line;
   }
   if (overBestEl) overBestEl.hidden = !best;
   const gap = gapLine(
     { points: bestAtStart.points | 0, meters: bestAtStart.meters || 0, level: bestAtStart.level | 0 },
     { points: score, meters: player[0], level: levelN },
+    LANG,
   );
   if (overGapEl) {
     overGapEl.hidden = !gap;
@@ -2357,7 +2388,7 @@ function paintAgainReady(now) {
   if (!playAgainBtn) return;
   const waiting = runOver && !overReady(now, overAt);
   playAgainBtn.classList.toggle("wait", waiting);
-  const label = waiting ? "Not yet" : "Play Again";
+  const label = waiting ? zh(LANG, "notYet", "Not yet") : zh(LANG, "again", "Play Again");
   if (playAgainBtn.textContent !== label) playAgainBtn.textContent = label;
 }
 
@@ -2398,7 +2429,7 @@ function showGain(text, big) {
 }
 
 function celebrateGrade() {
-  showCue(gradeLabel(grade).split(" ")[0] + "!");
+  showCue(gradeShown(grade).split(" ")[0] + (LANG === "zh" ? "！" : "!"));
   audio.cheer();
   if (!gradeEl) return;
   gradeEl.classList.remove("pop");

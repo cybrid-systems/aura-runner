@@ -101,6 +101,8 @@ jobs:
           bash -n scripts/check-boot.sh
           node --check web/ready.mjs
           node --check scripts/check-ready.mjs
+          node --check web/i18n.mjs
+          node --check scripts/check-i18n.mjs
       - name: Physics parity with the Aura golden
         run: node scripts/check-sim.mjs
       - name: Feel table, tune rollback, and the twin trace
@@ -149,6 +151,8 @@ jobs:
         run: node scripts/check-sky.mjs
       - name: First run waits for the first move
         run: node scripts/check-ready.mjs
+      - name: Chinese words for a Chinese page, English unchanged
+        run: node scripts/check-i18n.mjs
 
   smoke:
     runs-on: ubuntu-latest

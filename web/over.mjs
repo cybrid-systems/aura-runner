@@ -54,7 +54,8 @@ export function applyOverKeys(overAt, keys) {
 
 // Shortfall against the record from the start of the run. Empty when
 // nothing was stored, and when this run is ahead on every stored field.
-export function gapLine(best, run) {
+export function gapLine(best, run, lang) {
+  const z = lang === "zh";
   const prev = best || {};
   const now = run || {};
   const points = Math.max(0, Math.round(prev.points) || 0);
@@ -64,15 +65,15 @@ export function gapLine(best, run) {
   if (!has) return "";
   const parts = [];
   const shortPoints = points - Math.max(0, Math.round(now.points) || 0);
-  if (shortPoints > 0) parts.push("Short " + shortPoints + " points");
+  if (shortPoints > 0) parts.push(z ? `还差 ${shortPoints} 分` : "Short " + shortPoints + " points");
   const shortMeters = Math.round(meters - Math.max(0, Number(now.meters) || 0));
-  if (shortMeters > 0) parts.push("Short " + shortMeters + " m");
+  if (shortMeters > 0) parts.push(z ? `还差 ${shortMeters} 米` : "Short " + shortMeters + " m");
   const runLevel = Math.max(1, Math.round(now.level) || 1);
-  if (level > runLevel) parts.push("Best level " + level);
+  if (level > runLevel) parts.push(z ? `最好到第 ${level} 关` : "Best level " + level);
   if (parts.length) return parts.join(" · ");
-  if (points > 0) return "Best " + points + " points";
-  if (meters >= 1) return "Best " + Math.round(meters) + " m";
-  return "Best level " + level;
+  if (points > 0) return z ? `最好 ${points} 分` : "Best " + points + " points";
+  if (meters >= 1) return z ? `最好 ${Math.round(meters)} 米` : "Best " + Math.round(meters) + " m";
+  return z ? `最好到第 ${level} 关` : "Best level " + level;
 }
 
 // Off, and level 1 with the switch on, both start at level 1 and score 0.
