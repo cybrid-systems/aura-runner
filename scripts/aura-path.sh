@@ -209,14 +209,52 @@ network_error() {
   fi
 }
 
+AURA_PATH_SH_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
+# The build baseline/aura-baseline.json pins: "name sha256", or nothing.
+# Only the default (no AURA_VERSION, no mirror) asks for it. The pin is
+# the last nightly that passed the gate in .github/workflows/nightly.yml,
+# including a core boot with the sandbox on. The rolling nightly can be a
+# build that does not start the game, so a child's ./run.sh takes the pin
+# first. AURA_VERSION=nightly follows the rolling build.
+aura_pinned_asset() {
+  local os="$1" arch="$2" baseline
+  [[ -z "${AURA_VERSION:-}" && -z "${AURA_DOWNLOAD_BASE:-}" ]] || return 0
+  [[ "$os" == "linux" ]] || return 0
+  baseline="${AURA_BASELINE:-$AURA_PATH_SH_DIR/../baseline/aura-baseline.json}"
+  [[ -f "$baseline" ]] || return 0
+  python3 - "$baseline" "linux-$arch" << 'PY' 2>/dev/null || true
+import json, sys
+try:
+    a = json.load(open(sys.argv[1]))["aura"]["assets"][sys.argv[2]]
+    if a.get("name") and a.get("sha256"):
+        print(a["name"], a["sha256"])
+except Exception:
+    pass
+PY
+}
+
 # Print the asset file name. Leaves its checksum in $AURA_SHA_FILE.
 resolve_asset() {
   local os="$1" arch="$2"
-  local slug base name rc tmp
+  local slug base name rc tmp pin
   slug="$(aura_version_slug)"
   base="$(aura_release_base)"
   tmp="$(mktemp)"
   AURA_SHA_FILE=""
+  pin="$(aura_pinned_asset "$os" "$arch")"
+  if [[ -n "$pin" ]]; then
+    rc=0
+    fetch_to "$base/${pin%% *}.sha256" "$tmp" || rc=$?
+    # The published checksum has to be the pinned one, or the pin is stale.
+    if [[ "$rc" -eq 0 ]] && grep -q "${pin##* }" "$tmp"; then
+      AURA_SHA_FILE="$(mktemp)"
+      mv "$tmp" "$AURA_SHA_FILE"
+      printf '%s\n' "${pin%% *}"
+      return 0
+    fi
+    tmp="$(mktemp)"
+  fi
   while IFS= read -r name; do
     [[ -z "$name" ]] && continue
     rc=0
