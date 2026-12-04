@@ -56,7 +56,7 @@ web_pid=""
 cleanup() {
   if [[ -n "$web_pid" ]]; then kill "$web_pid" 2>/dev/null || true; fi
   if [[ -n "$aura_pid" ]]; then kill "$aura_pid" 2>/dev/null || true; fi
-  docker ps -aq --filter ancestor="ghcr.io/cybrid-systems/aura:nightly" | xargs -r docker rm -f >/dev/null 2>&1 || true
+  docker ps -aq --filter ancestor="ghcr.io/cybrid-systems/aura:$(aura_image_tag)" | xargs -r docker rm -f >/dev/null 2>&1 || true
   rm -rf "$cache"
 }
 trap cleanup EXIT

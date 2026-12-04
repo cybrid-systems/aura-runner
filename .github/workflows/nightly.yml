@@ -69,9 +69,10 @@ jobs:
           export PATH="$bin:$PATH"
           aura test || hold "aura test failed"
           aura --quiet --preset dev scripts/play-review.aura || hold "the seeded play review failed"
-          # ./run.sh and the image start the core with the sandbox on.
-          # 588e2fde8 passed both lines above but did not boot that way
-          # (cybrid-systems/aura#5781).
+          # ./run.sh starts the core with the sandbox on. 588e2fde8 passed
+          # both lines above but did not boot that way (cybrid-systems/aura#5781),
+          # and from 87cc41a83 on every tick came back as an error
+          # (cybrid-systems/aura#5786). The check boots and plays ten ticks.
           bash scripts/check-boot.sh || hold "the core did not boot with the sandbox on"
 
       - name: Commit the pin

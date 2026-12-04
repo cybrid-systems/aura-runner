@@ -124,8 +124,13 @@ echo "a 403 from the release API still reaches the container fallback" >&2
     echo "403 path did not write the docker wrapper" >&2
     exit 1
   fi
-  if ! grep -q "ghcr.io/cybrid-systems/aura:nightly" "$cache403/aura/nightly/container/aura"; then
-    echo "wrapper does not name the nightly image" >&2
+  # Unless AURA_VERSION picks one, the image is the pinned build, not :nightly.
+  want_image="nightly"
+  if [[ -z "${AURA_VERSION:-}" && -z "${AURA_DOWNLOAD_BASE:-}" ]]; then
+    want_image="$(python3 -c 'import json; print(json.load(open("baseline/aura-baseline.json"))["aura"]["commit_sha"][:9])')"
+  fi
+  if ! grep -q "ghcr.io/cybrid-systems/aura:${want_image}\"" "$cache403/aura/nightly/container/aura"; then
+    echo "wrapper does not name the image ghcr.io/cybrid-systems/aura:${want_image}" >&2
     exit 1
   fi
   if ! grep -q "AURA_RUNNER_BIND=0.0.0.0" "$cache403/aura/nightly/container/aura"; then
