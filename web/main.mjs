@@ -81,6 +81,9 @@ if (LANG === "zh") {
   put("#over-soft", "overSoft");
   put("#over-best", "overBest");
   put("#restart-here", "fromLevel");
+  put("#kicker", "points");
+  put(".badge-kicker", "world");
+  put("#again", "restart");
 }
 function gradeShown(g) {
   const en = gradeLabel(g);

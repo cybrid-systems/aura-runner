@@ -38,6 +38,17 @@ const src = ["core/main.aura", ...fs.readdirSync("lib").filter((f) => f.endsWith
 const cues = new Set();
 for (const m of src.matchAll(/\(note! "[A-Z]+" "[^"]*" "[^"]*" "([A-Z][^"]+)"/g)) cues.add(m[1]);
 for (const m of src.matchAll(/\(\(string=\? kind "[a-z-]+"\) "([A-Z][^"]+)"\)/g)) cues.add(m[1]);
+// The HUD labels a child reads every second are Chinese too, and the
+// shield label does not break into one character per line.
+assert.equal(zh("zh", "points", "points"), "分数");
+assert.equal(zh("zh", "world", "world"), "世界");
+assert.equal(zh("zh", "restart", "Restart"), "重来");
+assert.equal(zh("en", "restart", "Restart"), "Restart");
+{
+  const css = fs.readFileSync("web/style.css", "utf8");
+  const ward = css.slice(css.indexOf("#ward {"), css.indexOf("}", css.indexOf("#ward {")));
+  assert.ok(ward.includes("white-space: nowrap"), "#ward stays on one line");
+}
 const missing = [...cues].filter((c) => cueText("zh", c) === c);
 assert.deepEqual(missing, [], "cues without Chinese: " + missing.join(", "));
 console.log("i18n ok:", cues.size, "core cues have Chinese; English unchanged");
