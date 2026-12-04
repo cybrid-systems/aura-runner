@@ -60,15 +60,23 @@
 
 ; Field 15 is the extra jump. A normal run leaves it at 0, so the
 ; golden trace of x, y and vy stays the same. The ward stays outside.
-; list-ref and a scratch vector keep a step from walking that spine
-; once per field. The vector dies inside pset.
+; A scratch vector-set! is a naked mutate. After publish-boot! this
+; nightly rejects it (densify-fail), the tick becomes "drop", and the
+; road stops at the welcome chunks. Share the unchanged prefix and
+; cons only the tail. Same cells, same order.
 (define (pxs p i)
   (list-ref p i))
 
 (define (pset p i v)
-  (let ((vec (list->vector p)))
-    (vector-set! vec i v)
-    (vector->list vec)))
+  (let loop ((xs p) (n 0) (front (list)))
+    (if (or (null? xs) (= n i))
+      (if (and (pair? xs) (equal? (car xs) v))
+        p
+        (let rebuild ((ys front) (acc (cons v (if (pair? xs) (cdr xs) (list)))))
+          (if (null? ys)
+            acc
+            (rebuild (cdr ys) (cons (car ys) acc)))))
+      (loop (cdr xs) (+ n 1) (cons (car xs) front)))))
 
 (define (player-x p) (car p))
 (define (player-y p) (car (cdr p)))
@@ -1018,27 +1026,38 @@
       (reverse acc)
       (loop (cdr xs) (cons (car xs) acc)))))
 
+; vector-set! is a naked mutate and this nightly rejects it after boot.
+; A fresh vector from a list is the same slots without that primitive.
+(define (vec-put vec i v)
+  (let ((n (vector-length vec)))
+    (let loop ((k 0) (acc (list)))
+      (if (>= k n)
+        (list->vector (reverse acc))
+        (loop (+ k 1) (cons (if (= k i) v (vector-ref vec k)) acc))))))
+
+(define (vec-prefix src start count cap)
+  (let loop ((i 0) (acc (list)))
+    (if (>= i cap)
+      (list->vector (reverse acc))
+      (loop (+ i 1)
+            (cons (if (< i count) (vector-ref src (+ start i)) #f) acc)))))
+
 (define (live-grow st)
   (let* ((cap (live-cap st))
          (ncap (* cap 2))
          (src (live-vec st))
-         (dst (make-vector ncap #f))
          (n (live-n st))
          (h (live-head st))
-         (count (- n h)))
-    (let loop ((i 0))
-      (if (>= i count)
-        (live-set st dst count (live-movers st) (live-slabs st) (live-sn st)
-                  (live-gaps st) (live-gn st) ncap 0)
-        (begin
-          (vector-set! dst i (vector-ref src (+ h i)))
-          (loop (+ i 1)))))))
+         (count (- n h))
+         (dst (vec-prefix src h count ncap)))
+    (live-set st dst count (live-movers st) (live-slabs st) (live-sn st)
+              (live-gaps st) (live-gn st) ncap 0)))
 
 (define (live-push st q)
   (let ((st (if (>= (live-n st) (live-cap st)) (live-grow st) st)))
-    (vector-set! (live-vec st) (live-n st) q)
-    (live-set st (live-vec st) (+ (live-n st) 1) (live-movers st)
-              #f 0 #f 0 (live-cap st) (live-head st))))
+    (let ((vec (vec-put (live-vec st) (live-n st) q)))
+      (live-set st vec (+ (live-n st) 1) (live-movers st)
+                #f 0 #f 0 (live-cap st) (live-head st)))))
 
 (define (live-absorb st pieces)
   (let loop ((ps pieces) (st st) (mov (list)))
@@ -1260,16 +1279,15 @@
       (reverse acc)
       (loop (cdr xs) (cons (if (pair? (car xs)) (cdr (car xs)) (car xs)) acc)))))
 
-(define (write-coins! vec tagged out)
-  (let loop ((ts tagged) (os out))
+(define (write-coins vec tagged out)
+  (let loop ((ts tagged) (os out) (vec vec))
     (if (or (null? ts) (null? os))
-      #t
-      (begin
-        (if (and (pair? (car ts)) (>= (car (car ts)) 0)
-                 (not (eq? (cdr (car ts)) (car os))))
-          (vector-set! vec (car (car ts)) (car os))
-          #f)
-        (loop (cdr ts) (cdr os))))))
+      vec
+      (loop (cdr ts) (cdr os)
+            (if (and (pair? (car ts)) (>= (car (car ts)) 0)
+                     (not (eq? (cdr (car ts)) (car os))))
+              (vec-put vec (car (car ts)) (car os))
+              vec)))))
 
 (define (grade-live x slabs sn)
   (let ((g (slab-g x slabs sn))
@@ -1369,15 +1387,15 @@
              (body (ease-lane (car done) dt))
              (out (car (cdr done)))
              (ev (car (cdr (cdr done)))))
-        (write-coins! (live-vec st) tagged out)
+        (let ((vec (write-coins (live-vec st) tagged out)))
         (list body
               (maybe-prune
-                (live-set st (live-vec st) (live-n st) movers
+                (live-set st vec (live-n st) movers
                           (live-slabs st) (live-sn st)
                           (live-gaps st) (live-gn st) (live-cap st)
                           (live-head st))
                 (player-x body))
-              ev))))))
+              ev)))))))
 
 (define (finish-live p7 pieces rules climb gaps gn slabs sn)
   (let ((floor (slab-h (player-x p7) slabs sn))
