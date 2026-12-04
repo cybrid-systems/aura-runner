@@ -1042,33 +1042,68 @@
       (loop (+ i 1)
             (cons (if (< i count) (vector-ref src (+ start i)) #f) acc)))))
 
-(define (live-grow st)
-  (let* ((cap (live-cap st))
-         (ncap (* cap 2))
-         (src (live-vec st))
+; Room for `need` used slots. A dead prefix must not force another doubling:
+; the old grow copied the whole history every time the end index hit cap.
+(define (cap-for need cap)
+  (let ((c (if (> cap 0) cap 512)))
+    (let loop ((c c))
+      (if (>= c need) c (loop (* c 2))))))
+
+; Drop the dead prefix and size the vector to the pieces still in play.
+; Slabs stay: they are x ranges, and the dropped pieces are already behind
+; the cut. One rebuild, not one copy per piece.
+(define (live-compact st)
+  (let* ((h (live-head st))
          (n (live-n st))
-         (h (live-head st))
-         (count (- n h))
-         (dst (vec-prefix src h count ncap)))
-    (live-set st dst count (live-movers st) (live-slabs st) (live-sn st)
-              (live-gaps st) (live-gn st) ncap 0)))
+         (count (if (> n h) (- n h) 0))
+         (cap (max 512 (cap-for count 512))))
+    (if (and (= h 0) (<= (live-cap st) cap))
+      st
+      (live-set st (vec-prefix (live-vec st) h count cap)
+                count (live-movers st)
+                (live-slabs st) (live-sn st)
+                (live-gaps st) (live-gn st)
+                cap 0))))
+
+; src[0, n) then `extra`, in one vector of length cap. `extra` is a list.
+(define (vec-copy-onto src n extra cap)
+  (let loop ((k 0) (xs extra) (acc (list)))
+    (if (>= k cap)
+      (list->vector (reverse acc))
+      (loop (+ k 1)
+            (if (>= k n) (if (pair? xs) (cdr xs) (list)) xs)
+            (cons (cond
+                    ((< k n) (vector-ref src k))
+                    ((pair? xs) (car xs))
+                    (else #f))
+                  acc)))))
+
+; `movers` replaces the mover list. One vector for every new static piece.
+(define (live-append st extra movers)
+  (let* ((base (if (> (live-head st) 0) (live-compact st) st))
+         (n (live-n base))
+         (more (length extra))
+         (cap (cap-for (+ n more) (live-cap base)))
+         (vec (vec-copy-onto (live-vec base) n extra cap)))
+    (live-set base vec (+ n more) movers
+              #f 0 #f 0 cap 0)))
 
 (define (live-push st q)
-  (let ((st (if (>= (live-n st) (live-cap st)) (live-grow st) st)))
-    (let ((vec (vec-put (live-vec st) (live-n st) q)))
-      (live-set st vec (+ (live-n st) 1) (live-movers st)
-                #f 0 #f 0 (live-cap st) (live-head st)))))
+  (live-append st (list q) (live-movers st)))
 
 (define (live-absorb st pieces)
-  (let loop ((ps pieces) (st st) (mov (list)))
+  (let loop ((ps pieces) (static (list)) (mov (list)))
     (if (or (null? ps) (not (pair? ps)))
-      (live-set st (live-vec st) (live-n st)
-                (append (live-movers st) (reverse mov))
-                #f 0 #f 0 (live-cap st) (live-head st))
+      (let ((movers (append (live-movers st) (reverse mov)))
+            (extra (reverse static)))
+        (if (null? extra)
+          (live-set st (live-vec st) (live-n st) movers
+                    #f 0 #f 0 (live-cap st) (live-head st))
+          (live-append st extra movers)))
       (let ((q (copy-piece (car ps))))
         (if (mover-kind? (piece-k q))
-          (loop (cdr ps) st (cons q mov))
-          (loop (cdr ps) (live-push st q) mov))))))
+          (loop (cdr ps) static (cons q mov))
+          (loop (cdr ps) (cons q static) mov))))))
 
 (define (pack-slabs vec start n)
   (let loop ((i start) (acc (list)) (count 0) (prev -1.0) (sorted #t))
@@ -1267,11 +1302,14 @@
           (loop (+ mid 1) hi)
           (loop lo mid))))))
 
-(define (vec->list vec n)
-  (let loop ((i 0) (acc (list)))
+(define (vec-range vec start n)
+  (let loop ((i start) (acc (list)))
     (if (>= i n)
       (reverse acc)
       (loop (+ i 1) (cons (vector-ref vec i) acc)))))
+
+(define (vec->list vec n)
+  (vec-range vec 0 n))
 
 (define (pieces-of tagged)
   (let loop ((xs tagged) (acc (list)))
@@ -1279,15 +1317,28 @@
       (reverse acc)
       (loop (cdr xs) (cons (if (pair? (car xs)) (cdr (car xs)) (car xs)) acc)))))
 
+; One rebuild for every coin that changed. A vec-put per coin copied the
+; whole road, dead prefix included, and the sweep never caught up.
 (define (write-coins vec tagged out)
-  (let loop ((ts tagged) (os out) (vec vec))
+  (let changed ((ts tagged) (os out))
     (if (or (null? ts) (null? os))
       vec
-      (loop (cdr ts) (cdr os)
-            (if (and (pair? (car ts)) (>= (car (car ts)) 0)
-                     (not (eq? (cdr (car ts)) (car os))))
-              (vec-put vec (car (car ts)) (car os))
-              vec)))))
+      (if (and (pair? (car ts)) (>= (car (car ts)) 0)
+               (not (eq? (cdr (car ts)) (car os))))
+        (let ((n (vector-length vec)))
+          (let loop ((k 0) (ts tagged) (os out) (acc (list)))
+            (if (>= k n)
+              (list->vector (reverse acc))
+              (if (and (pair? ts) (pair? os) (pair? (car ts)) (< (car (car ts)) 0))
+                (loop k (cdr ts) (cdr os) acc)
+                (if (and (pair? ts) (pair? os) (pair? (car ts)) (= k (car (car ts))))
+                  (loop (+ k 1) (cdr ts) (cdr os)
+                        (cons (if (eq? (cdr (car ts)) (car os))
+                                (vector-ref vec k)
+                                (car os))
+                              acc))
+                  (loop (+ k 1) ts os (cons (vector-ref vec k) acc)))))))
+        (changed (cdr ts) (cdr os))))))
 
 (define (grade-live x slabs sn)
   (let ((g (slab-g x slabs sn))
@@ -1306,7 +1357,8 @@
     (list p st "dead")
     (let ((st (live-ensure st)))
     (if (> (rules-magnet rules) 0.0)
-      (let* ((all (append (vec->list (live-vec st) (live-n st)) (live-movers st)))
+      (let* ((all (append (vec-range (live-vec st) (live-head st) (live-n st))
+                         (live-movers st)))
              (r (step p all rules dt (rest-held? rest))))
         (list (car r) (live-absorb (live-blank) (car (cdr r))) (car (cdr (cdr r)))))
       (let* ((movers (step-movers (live-movers st) p dt (live-slabs st) (live-sn st)))
@@ -1482,13 +1534,11 @@
               (loop (cdr ms) best dist)))
           (loop (cdr ms) best dist))))))
 
-; The live vector keeps dead pieces behind a moving head. Moving the head
-; is a list rebuild, not a vector rewrite: a vector-set! inside the
-; workspace takes a MutationBoundaryGuard whose exit probes every module
-; arena, and a compaction of ~40 pieces was a 40 ms tick spike (a batch
-; of guarded writes). The packed slab/gap tables stay valid because the
-; dropped pieces are all behind the cut; a later chunk install replaces
-; them anyway.
+; The live vector keeps dead pieces behind a moving head. The head moves
+; without rewriting. Once the dead prefix is long, one compact drops it.
+; Leaving it there made every coin copy the whole history, and the sweep
+; then held the tick. The packed slab/gap tables stay valid because the
+; dropped pieces are all behind the cut.
 (define (mover-behind? q cut)
   (< (+ (piece-x q) (piece-w q)) cut))
 
@@ -1502,28 +1552,38 @@
           (loop (cdr ms) (cons q acc) drop))))))
 
 (define (maybe-prune st x)
-  (let ((vec (live-vec st))
-        (n (live-n st))
-        (h (live-head st))
-        (cut (- x 8.0)))
-    (if (>= h n)
-      (if (= h 0)
-        st
-        (live-set st vec 0 (live-movers st) #f 0 #f 0 (live-cap st) 0))
-      (let* ((q (vector-ref vec h))
-             (dead (or (not q)
-                       (= (piece-k q) 0.0)
-                       (mover-behind? q cut))))
-        (if dead
-          (let ((movers (live-movers st)))
-            (live-set st vec n
-                      (if (and (pair? movers) (mover-behind? (car movers) cut))
-                        (prune-movers movers cut)
-                        movers)
-                      (live-slabs st) (live-sn st)
-                      (live-gaps st) (live-gn st)
-                      (live-cap st) (+ h 1)))
-          st)))))
+  (let ((cut (- x 8.0)))
+    (let skip ((st st) (did-mov #f))
+      (let ((vec (live-vec st))
+            (n (live-n st))
+            (h (live-head st)))
+        (if (>= h n)
+          (if (= h 0)
+            st
+            ; Nothing left in front of the head. Drop the vector and the
+            ; packed tables; the next ensure rebuilds both from empty.
+            (let ((cap (min 512 (live-cap st))))
+              (live-set st (vec-prefix vec 0 0 cap) 0 (live-movers st)
+                        #f 0 #f 0 cap 0)))
+          (let ((q (vector-ref vec h)))
+            (if (or (not q) (= (piece-k q) 0.0) (mover-behind? q cut))
+              (let ((movers (live-movers st)))
+                (skip (live-set st vec n
+                                (if (and (not did-mov)
+                                         (pair? movers)
+                                         (mover-behind? (car movers) cut))
+                                  (prune-movers movers cut)
+                                  movers)
+                                (live-slabs st) (live-sn st)
+                                (live-gaps st) (live-gn st)
+                                (live-cap st) (+ h 1))
+                      (or did-mov
+                          (and (pair? movers) (mover-behind? (car movers) cut)))))
+              (if (or (>= h 32)
+                      (and (> (live-cap st) 512)
+                           (> (live-cap st) (* 4 (max 1 (- n h))))))
+                (live-compact st)
+                st))))))))
 
 ; Pickup points live on the player. Distance is only the server's
 ; running total; the picture scores the pickups themselves.
