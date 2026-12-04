@@ -71,6 +71,19 @@
         "base-jump-buffer" 0.14
         "base-slide-buffer" 0.14))
 
+; A stored hash is published. hash-set! on it asks for a mutation
+; boundary this nightly will not grant (densify-fail), and the tick
+; becomes "drop". hash-copy is still local, so the write lands there.
+(define (ease-put st k v)
+  (let ((out (hash-copy st)))
+    (hash-set! out k v)
+    out))
+
+(define (ease-streak-clear st)
+  (if (not (hash? st))
+    st
+    (ease-put (ease-put st "hits" (list)) "clears" 0)))
+
 ; The floor is whatever the run already had when assist turned on.
 ; A number already past the cap stays there. Assist does not pull it down.
 (define (ease-pin! st name v)
@@ -133,9 +146,8 @@
   (let ((pick (ease-pick st dir)))
     (if (not pick)
       (list st #f)
-      (begin
-        (hash-set! st (hash-ref pick "name") (hash-ref pick "new"))
-        (hash-set! st "cursor" (modulo (+ (hash-ref pick "idx") 1) 4))
+      (let ((st (ease-put (ease-put st (hash-ref pick "name") (hash-ref pick "new"))
+                          "cursor" (modulo (+ (hash-ref pick "idx") 1) 4))))
         (list st (hash "name" (hash-ref pick "name")
                        "old" (hash-ref pick "old")
                        "new" (hash-ref pick "new")
@@ -144,25 +156,19 @@
                        "failed" #f))))))
 
 (define (ease-on-hit st t)
-  (hash-set! st "clears" 0)
-  (let ((hits (ease-snoc (ease-keep-hits (hash-ref st "hits" (list)) t) t)))
-    (hash-set! st "hits" hits)
+  (let* ((st (ease-put st "clears" 0))
+         (hits (ease-snoc (ease-keep-hits (hash-ref st "hits" (list)) t) t))
+         (st (ease-put st "hits" hits)))
     (if (< (ease-len hits) ease-need-hits)
       (list st #f)
-      (begin
-        (hash-set! st "hits" (list))
-        (ease-move st 1 "hits")))))
+      (ease-move (ease-put st "hits" (list)) 1 "hits"))))
 
 (define (ease-on-clear st)
-  (hash-set! st "hits" (list))
-  (let ((n (+ (hash-ref st "clears" 0) 1)))
+  (let* ((st (ease-put st "hits" (list)))
+         (n (+ (hash-ref st "clears" 0) 1)))
     (if (< n ease-need-clears)
-      (begin
-        (hash-set! st "clears" n)
-        (list st #f))
-      (begin
-        (hash-set! st "clears" 0)
-        (ease-move st -1 "clears")))))
+      (list (ease-put st "clears" n) #f)
+      (ease-move (ease-put st "clears" 0) -1 "clears"))))
 
 ; kind is "hit" or "clear". Off returns the same state and no change.
 (define (ease-event st kind t)
@@ -186,9 +192,8 @@
                       (catch (e) #f))))
         (if (and (hash? got) (hash-ref got "ok" #f))
           (list next (hash-set chg "new" (hash-ref got "value" (hash-ref chg "new"))))
-          (begin
-            (hash-set! next (hash-ref chg "name") (hash-ref chg "old"))
-            (hash-set! next "cursor" (hash-ref chg "was" 0))
+          (let ((next (ease-put (ease-put next (hash-ref chg "name") (hash-ref chg "old"))
+                                "cursor" (hash-ref chg "was" 0))))
             (list next (hash "name" (hash-ref chg "name")
                              "old" (hash-ref chg "old")
                              "new" (hash-ref chg "new")
@@ -199,25 +204,24 @@
 
 ; Back to the armed baseline, one row per number that actually moved.
 ; This is the off switch. A new run only clears the streak.
+; (list state rows). The state is a new table. Callers store it.
+; The old in-place write threw once the table had been set! into the run.
 (define (ease-home! st why)
   (if (not (hash? st))
-    (list)
-    (let loop ((names ease-names) (acc (list)))
+    (list st (list))
+    (let loop ((names ease-names) (st st) (acc (list)))
       (if (or (not (pair? names)) (null? names))
-        (begin
-          (hash-set! st "hits" (list))
-          (hash-set! st "clears" 0)
-          (hash-set! st "cursor" 0)
-          (reverse acc))
+        (list (ease-put (ease-put (ease-put st "hits" (list)) "clears" 0) "cursor" 0)
+              (reverse acc))
         (let* ((name (car names))
                (old (hash-ref st name 0.0))
                (base (ease-base-of st name)))
           (if (= (ease-cents old) (ease-cents base))
-            (loop (cdr names) acc)
+            (loop (cdr names) st acc)
             (begin
-              (hash-set! st name base)
               (feel-set! name base)
               (loop (cdr names)
+                    (ease-put st name base)
                     (cons (hash "name" name "old" old "new" base "why" why "failed" #f)
                           acc)))))))))
 

@@ -6220,7 +6220,9 @@
 (define (ease-stop! why)
   (if (not ease-ready)
     #f
-    (ease-publish-rows! (ease-home! ease-st why))))
+    (let ((step (ease-home! ease-st why)))
+      (set! ease-st (car step))
+      (ease-publish-rows! (car (cdr step))))))
 
 (define (ease-sync! msg)
   (let ((on (tick-assist? msg)))
@@ -6293,8 +6295,7 @@
   (if (not (hash? ease-st))
     #f
     (begin
-      (hash-set! ease-st "hits" (list))
-      (hash-set! ease-st "clears" 0)
+      (set! ease-st (ease-streak-clear ease-st))
       (set! ease-seen (list))
       (set! ease-wait (list)))))
 
