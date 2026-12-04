@@ -8,6 +8,7 @@ import { CAM_AHEAD, CAM_BACK, CAM_EYE_Y, CAM_LOOK_Y, invertMat, meshSources } fr
 import { BLUR_TAP_PX, blurAmount, blurTapPx, fovKick, glossFor, groundId, heroShape, laneEase, sceneGrade, shakeOffset, sunScreen, whooshNudge } from "../web/feel.mjs";
 import {
   DEFAULT_POLICY,
+  DPR_STALL_MS,
   POLICY_TEXT,
   bindContextLoss,
   clampTier,
@@ -17,6 +18,7 @@ import {
   frameWork,
   gapLimit,
   noteFbo,
+  nextDprCap,
   resolutionScale,
   noteReduced,
   noteRefresh,
@@ -332,10 +334,27 @@ const retina = scales(2, 2);
 assert(retina[0] === 2 && retina[1] === 2 && retina[2] === 2, "medium keeps the retina buffer " + retina.join(","));
 assert(scales(2, 1).every((v) => v === 1), "software stays at 1x on every tier");
 const renderSrc = readFileSync(new URL("../web/render.mjs", import.meta.url), "utf8");
+const qualitySrc = readFileSync(new URL("../web/quality.mjs", import.meta.url), "utf8");
 assert(renderSrc.includes("softwareFromRenderer(gpuName)"), "render uses the shared detector");
 assert(!renderSrc.includes("llvmpipe|softpipe"), "render has no private software list");
-assert(renderSrc.includes("dprCalm") && renderSrc.includes("dprDrops >= 2"), "a slow pixel ratio can return once, then stay down");
+assert(renderSrc.includes("dprCalm") && renderSrc.includes("nextDprCap") && renderSrc.includes("DPR_STALL_MS"), "a stall does not vote the pixel ratio");
+assert(qualitySrc.includes("nextDrops >= 2"), "a slow pixel ratio can return once, then stay down");
+assert(!renderSrc.includes("p50 < 6"), "a 60 Hz panel can earn the sharp buffer back");
 assert(!renderSrc.includes("leaves it there"), "the pixel ratio is not pinned for the whole session");
+assert(DPR_STALL_MS === 49, "the stall cutoff sits under the 50 ms gap cap");
+let pixel = nextDprCap(2, 0, 0, 16.7, 20);
+assert(pixel.cap === 2 && pixel.drops === 0, "a 60 Hz frame keeps 2x");
+pixel = nextDprCap(2, 0, 0, 40, 45);
+assert(pixel.cap === 1 && pixel.drops === 1, "a late window drops once");
+pixel = nextDprCap(1, 1, 0, 16.7, 20);
+assert(pixel.cap === 1 && pixel.calm === 1, "one quiet window is not enough");
+pixel = nextDprCap(1, 1, 1, 16.7, 20);
+assert(pixel.cap === 2 && pixel.drops === 1 && pixel.calm === 0, "the second quiet window gives 2x back");
+pixel = nextDprCap(2, 1, 0, 30, 40);
+assert(pixel.cap === 1 && pixel.drops === 2, "the return can drop again");
+pixel = nextDprCap(1, 2, 5, 8.3, 10);
+pixel = nextDprCap(pixel.cap, pixel.drops, pixel.calm, 8.3, 10);
+assert(pixel.cap === 1, "the second drop stays down");
 
 const mem = {
   bag: new Map(),
