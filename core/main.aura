@@ -266,9 +266,6 @@
 (define scene-stalled 0)
 (define slide-hinted #f)
 (define tick-force -1.0)
-; 0 unknown, 1 the runtime accepts an extra hash, 2 two-argument llm:chat.
-(define llm-chat-mode 0)
-(define llm-extra (hash "reasoning_effort" "minimal" "max_tokens" 2048))
 (define llm-reply #f)
 (define pending (list))
 (define llm-on #f)
@@ -4413,6 +4410,8 @@
 ; hurdle or gate, or a browser that cannot draw it, put the previous
 ; thing back.
 (define thing-res #f)
+; Jobs for the pool spawned before boot. (gen i text role band t0 timeout)
+(define thing-jobs #f)
 (define thing-gen 0)
 (define thing-open #f)
 (define thing-t0 0.0)
@@ -4428,10 +4427,6 @@
 (define thing-late 0)
 ; Fibers spawned and not yet heard from in the current round.
 (define thing-out 0)
-; The current round's chat fibers. A new wish cancels them: a canceled
-; HTTP call cannot come back to corrupt the next round's rows, and a
-; long run does not accumulate live capture frames.
-(define thing-fids (list))
 ; The bridge can proxy the chat POST off this process. A direct core
 ; (tests, no page) leaves it off and uses http-post.
 (define llm-proxy-on #f)
@@ -4490,16 +4485,23 @@
 
 ; Thinking stays off. DeepSeek Flash otherwise spends the token budget
 ; on a reasoning trace, returns a few words, and the form never arrives.
+; One hash. A later hash-set! is a mutation, and this pin rejects those
+; after the boot publish.
 (define (chat-body model max-tokens temp sys user)
-  (let ((body (hash "model" model
-                    "max_tokens" max-tokens
-                    "reasoning_effort" "minimal"
-                    "thinking" (hash "type" "disabled")
-                    "messages"
-                    (list (hash "role" "system" "content" sys)
-                          (hash "role" "user" "content" user)))))
-    (if (number? temp) (hash-set! body "temperature" temp) #f)
-    body))
+  (let ((messages (list (hash "role" "system" "content" sys)
+                        (hash "role" "user" "content" user))))
+    (if (number? temp)
+      (hash "model" model
+            "max_tokens" max-tokens
+            "temperature" temp
+            "reasoning_effort" "minimal"
+            "thinking" (hash "type" "disabled")
+            "messages" messages)
+      (hash "model" model
+            "max_tokens" max-tokens
+            "reasoning_effort" "minimal"
+            "thinking" (hash "type" "disabled")
+            "messages" messages))))
 
 (define (thing-chat-http sys user temp timeout-s ep)
   (let ((body (json-encode (chat-body (list-ref ep 2) 2400 temp sys user))))
@@ -4640,25 +4642,46 @@
               (hash-ref fair "margin" 0.0) (hash-ref fair "geometry" 1.0) (hash-ref fair "budget" 1.0)))
       #t)))
 
+; One queued candidate. rules and the endpoint are read here: a hash
+; sent across a channel comes back empty.
+(define (thing-job-run job)
+  (if (not (and (pair? job) (pair? (cdr job)) (pair? (cdr (cdr job)))
+                (pair? (cdr (cdr (cdr job)))) (pair? (cdr (cdr (cdr (cdr job)))))
+                (pair? (cdr (cdr (cdr (cdr (cdr job))))))
+                (pair? (cdr (cdr (cdr (cdr (cdr (cdr job)))))))))
+    #f
+    (let ((gen (list-ref job 0))
+          (i (list-ref job 1))
+          (text (list-ref job 2))
+          (role (list-ref job 3))
+          (b (list-ref job 4))
+          (t0 (list-ref job 5))
+          (timeout-s (list-ref job 6)))
+      (let ((sent (try (thing-work thing-res gen i text role (rules-hash) b t0 timeout-s (thing-endpoint))
+                       (catch (e) e))))
+        (if (eq? sent #t)
+          #t
+          (begin
+            (thing-log "gen" gen "variant" i "error" (if (string? sent) sent "?"))
+            (channel:send thing-res
+              (list gen i (thing-elapsed t0) (thing-elapsed t0)
+                    0 0 0.0 "" "error" "" 0.0 1.0 1.0))))))))
+
+(define (thing-pool-worker)
+  (let loop ()
+    (thing-job-run (channel:recv thing-jobs))
+    (loop)))
+
+; The pool was spawned before boot. A fiber:spawn after the boot publish
+; returns an id and the body never runs on this pin, so a wish only
+; enqueues.
 (define (thing-start! text)
-  (if (not (and llm-on thing-res))
+  (if (not (and llm-on thing-res thing-jobs))
     #f
     (let ((n (thing-fibers))
-          (rules (rules-hash))
           (b band)
           (t0 (now-ms))
-          (timeout-s (+ 2.0 (/ (thing-deadline-ms) 1000.0)))
-          (ep (thing-endpoint)))
-      ; A new wish closes the round before it. Cancel the previous
-      ; round's fibers so their suspended captures cannot pile up or
-      ; report into this one.
-      (let loop ((fs thing-fids))
-        (if (null? fs)
-          #f
-          (begin
-            (try (fiber:cancel (car fs)) (catch (e) #f))
-            (loop (cdr fs)))))
-      (set! thing-fids (list))
+          (timeout-s (+ 2.0 (/ (thing-deadline-ms) 1000.0))))
       (set! thing-gen (+ thing-gen 1))
       (set! thing-open #t)
       (set! thing-t0 t0)
@@ -4673,9 +4696,7 @@
         (let loop ((i 0))
           (if (< i n)
             (begin
-              (set! thing-fids
-                    (cons (fiber:spawn (thing-worker thing-res gen i text role rules b t0 timeout-s ep))
-                          thing-fids))
+              (channel:send thing-jobs (list gen i text role b t0 timeout-s))
               (loop (+ i 1)))
             #f)))
       (thing-log "gen" thing-gen "start" "fibers" n "role" (if (string=? thing-role "") "any" thing-role))
@@ -4691,7 +4712,10 @@
     (let ((m (channel:try-recv thing-res)))
       (if (and m (pair? m))
         (begin
-          (set! thing-out (max 0 (- thing-out 1)))
+          ; An older round's pool worker must not shrink this round.
+          (if (= (thing-row-gen m) thing-gen)
+            (set! thing-out (max 0 (- thing-out 1)))
+            #f)
           (if (and thing-open (= (thing-row-gen m) thing-gen)
                    (<= (thing-row-ms m) (thing-deadline-ms)))
             (set! thing-rows (append thing-rows (list m)))
@@ -6605,11 +6629,9 @@
         (if (string? raw2) raw2 "")))))
 
 (define (chat-via-http sys user)
-  (let ((key (provider-key llm-provider))
-        (base (provider-url llm-provider))
-        (model (active-model)))
-    (let ((body (json-encode (chat-body model 2048 #f sys user))))
-      (parse-chat (post-chat (chat-url base) body key)))))
+  (let ((ep (thing-endpoint)))
+    (let ((body (json-encode (chat-body (list-ref ep 2) 2048 #f sys user))))
+      (parse-chat (post-chat (chat-url (list-ref ep 1)) body (list-ref ep 0))))))
 
 (define (grade-step!)
   (load-slow!)
@@ -7002,48 +7024,34 @@
       (begin
         (require "std/llm" all:)
         (set! llm-on #t)
-        (set! llm-chat-mode 0)
-        ; v0.2.2 llm:chat is (sys user). A newer runtime takes a third
-        ; hash (reasoning_effort, max_tokens). The extra call throws an
-        ; arity error before any HTTP request; catch it and keep the
-        ; two-argument call. A hash result means the extra argument was
-        ; accepted, including an API error hash. A probed provider
-        ; bypasses that path so its own key and URL are used.
+        ; The page proxies when it owns the socket. http-post sends the
+        ; same JSON. llm:chat writes its request hash before the POST,
+        ; and this pin rejects that write after the boot publish.
         (set! llm-reply
           (lambda (sys user)
-            ; The bridge answers llm-ask on the socket. http-post here
-            ; would hold this fiber, and the tick's yield would not
-            ; return until the model finished.
             (if (and llm-proxy-on conn)
               (phrase-chat-proxy sys user)
-              (if (provider-ready? llm-provider)
-                (chat-via-http sys user)
-                (cond
-                ((= llm-chat-mode 2) (llm:chat sys user))
-                ((= llm-chat-mode 1) (llm:chat sys user llm-extra))
-                (else
-                 (let ((tried (try (llm:chat sys user llm-extra) (catch (e) #f))))
-                   (if (hash? tried)
-                     (begin (set! llm-chat-mode 1) tried)
-                     (begin (set! llm-chat-mode 2) (llm:chat sys user))))))))))
+              (chat-via-http sys user))))
         (load-llm-timeout!)
         (set! stall-scene? (env-on? "LUMEN_STALL_SCENE"))
-        (set! stall-ch (channel:create 1))
-        (set! llm-slot (channel:create 1))
-        (channel:send llm-slot #t)
-        (set! motif-req (channel:create 2))
-        (set! motif-res (channel:create 2))
-        (set! scene-req (channel:create 2))
-        (set! scene-res (channel:create 2))
-        (set! pals-req (channel:create 2))
-        (set! pals-res (channel:create 2))
-        (set! edsl-req (channel:create 2))
-        (set! edsl-res (channel:create 2))
-        (set! thing-res (channel:create 16))
-        (fiber:spawn (lambda () (llm-worker motif-req motif-res SYS "motif")))
-        (fiber:spawn (lambda () (llm-worker scene-req scene-res SCENE-SYS "scene")))
-        (fiber:spawn (lambda () (llm-worker pals-req pals-res PALS-SYS "pals")))
-        (fiber:spawn (lambda () (llm-worker edsl-req edsl-res BIOME-SYS "biome"))))
+        ; Channels and fibers were armed before the boot publish.
+        ; Replacing them would leave the parked workers on the old ones.
+        (if workers-armed
+          #t
+          (begin
+            (set! stall-ch (channel:create 1))
+            (set! llm-slot (channel:create 1))
+            (channel:send llm-slot #t)
+            (set! motif-req (channel:create 2))
+            (set! motif-res (channel:create 2))
+            (set! scene-req (channel:create 2))
+            (set! scene-res (channel:create 2))
+            (set! pals-req (channel:create 2))
+            (set! pals-res (channel:create 2))
+            (set! edsl-req (channel:create 2))
+            (set! edsl-res (channel:create 2))
+            (set! thing-res (channel:create 16))
+            (set! thing-jobs (channel:create 16)))))
       #f)))
 
 ; One worker per phrase kind. A scene call stuck inside llm:chat does not
@@ -7185,7 +7193,66 @@
         (set! pals-rows (hash-ref found "pals")))
       #f)))
 
+(define (motif-fiber) (llm-worker motif-req motif-res SYS "motif"))
+(define (scene-fiber) (llm-worker scene-req scene-res SCENE-SYS "scene"))
+(define (pals-fiber) (llm-worker pals-req pals-res PALS-SYS "pals"))
+(define (biome-fiber) (llm-worker edsl-req edsl-res BIOME-SYS "biome"))
+
+; fiber:spawn after the boot publish returns an id whose body never
+; runs (the moving-pin densify during publish). Arm the workers first
+; and wait until each one is inside its recv. A later wish only sends.
+(define workers-armed #f)
+(define arm-ready #f)
+
+(define (arm-one thunk)
+  (fiber:spawn (lambda ()
+    (channel:send arm-ready #t)
+    (thunk))))
+
+(define (arm-llm-workers!)
+  (if workers-armed
+    #t
+    (begin
+      (set! stall-ch (channel:create 1))
+      (set! llm-slot (channel:create 1))
+      (channel:send llm-slot #t)
+      (set! motif-req (channel:create 2))
+      (set! motif-res (channel:create 2))
+      (set! scene-req (channel:create 2))
+      (set! scene-res (channel:create 2))
+      (set! pals-req (channel:create 2))
+      (set! pals-res (channel:create 2))
+      (set! edsl-req (channel:create 2))
+      (set! edsl-res (channel:create 2))
+      (set! thing-res (channel:create 16))
+      (set! thing-jobs (channel:create 16))
+      (set! arm-ready (channel:create 16))
+      (arm-one motif-fiber)
+      (arm-one scene-fiber)
+      (arm-one pals-fiber)
+      (arm-one biome-fiber)
+      (let ((n (thing-fibers)))
+        (let spawn-loop ((i 0))
+          (if (< i n)
+            (begin (arm-one thing-pool-worker) (spawn-loop (+ i 1)))
+            #f))
+        (let wait-loop ((k 0) (need (+ 4 n)))
+          (if (< k need)
+            (begin (channel:recv arm-ready) (wait-loop (+ k 1) need))
+            #f)))
+      (set! workers-armed #t)
+      #t)))
+
+; A key is visible before boot. With none, leave the fibers unspawned:
+; a parked worker held its capture frames across a long tick loop and
+; the arena ran out.
+(define (llm-configured?)
+  (or (> (string-length (env-str "LLM_API_KEY")) 0)
+      (provider-ready? (choose-provider))))
+
 (define (main)
+  ; Before set-code. The publish densify stops every fiber spawned later.
+  (if (llm-configured?) (arm-llm-workers!) #f)
   (set-code (read-file "core/hot.aura"))
   (eval-current)
   (charter-boot!)
