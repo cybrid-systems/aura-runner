@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Clean-cache ./run.sh: download the prebuilt nightly, serve the page,
+# Clean-cache ./run.sh: unpack the shipped pin, serve the page,
 # and do not invoke a C compiler, CMake, or Docker.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -77,8 +77,13 @@ if grep -qi "compil" /tmp/lumen-runsh.err /tmp/lumen-runsh.out; then
   cat /tmp/lumen-runsh.err >&2
   exit 1
 fi
-if ! grep -q "  download" /tmp/lumen-runsh.err; then
-  echo "a clean cache should report download:" >&2
+if ! grep -q "  vendor" /tmp/lumen-runsh.err; then
+  echo "a clean cache should report vendor:" >&2
+  cat /tmp/lumen-runsh.err >&2
+  exit 1
+fi
+if grep -q "downloading Aura\|Could not reach" /tmp/lumen-runsh.err; then
+  echo "a clean cache still called the release:" >&2
   cat /tmp/lumen-runsh.err >&2
   exit 1
 fi
