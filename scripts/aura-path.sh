@@ -12,8 +12,10 @@
 # A cached copy is reused while its sha256 matches the release. The cache
 # is ~/.cache/lumen-run (or $XDG_CACHE_HOME/lumen-run, or $AURA_CACHE_DIR).
 # AURA_VERSION pins nightly or a release tag (v0.2.7). AURA_OFFLINE=1
-# never touches the network. AURA_DOWNLOAD_BASE replaces the release URL
-# (a mirror, or a directory of tarballs). AURA_FORCE_TOOLS=1 downloads again.
+# never touches the network. A cached copy of the pinned checksum is used
+# the same way when the release host cannot be reached, so ./run.sh still
+# starts. AURA_DOWNLOAD_BASE replaces the release URL (a mirror, or a
+# directory of tarballs). AURA_FORCE_TOOLS=1 downloads again.
 
 AURA_READY_FROM=""
 AURA_READY_VERSION=""
@@ -563,6 +565,33 @@ use_cached_slot() {
   printf '%s\n' "$bin"
 }
 
+# The pin's checksum is already in the repo. A cached bundle of that
+# exact hash is the binary ./run.sh wants, so it can start with no
+# network and without printing a release error. AURA_FORCE_TOOLS still
+# downloads. A missing cache falls through to the release.
+reuse_pinned_cache() {
+  local os="$1" arch="$2" execute="$3" cache="$4" slug="$5" plat="$6"
+  local pin sha slot bin stamp
+  pin="$(aura_pinned_asset "$os" "$arch")"
+  [[ -n "$pin" ]] || return 1
+  sha="${pin##* }"
+  [[ "$sha" =~ ^[0-9a-fA-F]{64}$ ]] || return 1
+  slot="$cache/aura/$slug/$plat/$sha"
+  [[ -d "$slot" ]] || return 1
+  stamp="$cache/aura/$slug/$plat/current"
+  if [[ "$execute" == 1 ]]; then
+    use_cached_slot "$slot" "cache" || return 1
+  else
+    bin="$(aura_bin_in "$slot")" || return 1
+    [[ -f "$slot/BUILD-INFO" ]] || return 1
+    AURA_READY_FROM="cache"
+    printf '%s\n' "$bin"
+  fi
+  mkdir -p "$(dirname "$stamp")"
+  printf '%s\n' "$sha" > "$stamp"
+  return 0
+}
+
 # Download or reuse one platform's bundle. Prints the bin/aura path.
 # Foreign architectures are not executed.
 ensure_bundle() {
@@ -596,6 +625,12 @@ ensure_bundle() {
     echo "Expected it under ${cache}." >&2
     echo "Run ./run.sh once while online, or set AURA_BIN." >&2
     return 1
+  fi
+
+  if [[ -z "${AURA_FORCE_TOOLS:-}" ]]; then
+    if reuse_pinned_cache "$os" "$arch" "$execute" "$cache" "$slug" "$plat"; then
+      return 0
+    fi
   fi
 
   local asset_out
