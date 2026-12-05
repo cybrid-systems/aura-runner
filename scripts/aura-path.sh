@@ -12,10 +12,11 @@
 # A cached copy is reused while its sha256 matches the release. The cache
 # is ~/.cache/lumen-run (or $XDG_CACHE_HOME/lumen-run, or $AURA_CACHE_DIR).
 # AURA_VERSION pins nightly or a release tag (v0.2.7). AURA_OFFLINE=1
-# never touches the network. A cached copy of the pinned checksum is used
-# the same way when the release host cannot be reached, so ./run.sh still
-# starts. AURA_DOWNLOAD_BASE replaces the release URL (a mirror, or a
-# directory of tarballs). AURA_FORCE_TOOLS=1 downloads again.
+# never touches the network. The pinned archives also ship in vendor/aura,
+# so the first run with an empty cache does not need the network either.
+# AURA_DOWNLOAD_BASE replaces the release URL (a mirror, or a directory of
+# tarballs). AURA_FORCE_TOOLS=1 downloads again. AURA_VENDOR_DIR replaces
+# vendor/aura.
 
 AURA_READY_FROM=""
 AURA_READY_VERSION=""
@@ -592,6 +593,53 @@ reuse_pinned_cache() {
   return 0
 }
 
+aura_vendor_dir() {
+  if [[ -n "${AURA_VENDOR_DIR:-}" ]]; then
+    printf '%s\n' "$AURA_VENDOR_DIR"
+  else
+    printf '%s\n' "$AURA_PATH_SH_DIR/../vendor/aura"
+  fi
+}
+
+# The repo ships the pinned archive. An empty cache unpacks that file
+# and does not ask the release, so the first offline start is not an error.
+reuse_vendor_pin() {
+  local os="$1" arch="$2" execute="$3" cache="$4" slug="$5" plat="$6"
+  local pin name sha root archive slot stamp sum bin
+  pin="$(aura_pinned_asset "$os" "$arch")"
+  [[ -n "$pin" ]] || return 1
+  name="${pin%% *}"
+  sha="${pin##* }"
+  [[ "$sha" =~ ^[0-9a-fA-F]{64}$ ]] || return 1
+  root="$(aura_vendor_dir)"
+  archive="$root/$name"
+  [[ -f "$archive" ]] || return 1
+  sum="$(mktemp)"
+  printf '%s  %s\n' "$sha" "$name" > "$sum"
+  if ! check_sha256 "$archive" "$sum"; then
+    rm -f "$sum"
+    return 1
+  fi
+  rm -f "$sum"
+  slot="$cache/aura/$slug/$plat/$sha"
+  if [[ ! -d "$slot/bin" ]]; then
+    bin="$(unpack_bundle "$archive" "$name" "$slot")" || return 1
+  else
+    bin="$(aura_bin_in "$slot")" || return 1
+  fi
+  stamp="$cache/aura/$slug/$plat/current"
+  if [[ "$execute" == 1 ]]; then
+    use_cached_slot "$slot" "vendor" || return 1
+  else
+    [[ -f "$slot/BUILD-INFO" ]] || return 1
+    AURA_READY_FROM="vendor"
+    printf '%s\n' "$bin"
+  fi
+  mkdir -p "$(dirname "$stamp")"
+  printf '%s\n' "$sha" > "$stamp"
+  return 0
+}
+
 # Download or reuse one platform's bundle. Prints the bin/aura path.
 # Foreign architectures are not executed.
 ensure_bundle() {
@@ -621,6 +669,9 @@ ensure_bundle() {
         return 0
       fi
     fi
+    if [[ -z "${AURA_FORCE_TOOLS:-}" ]] && reuse_vendor_pin "$os" "$arch" "$execute" "$cache" "$slug" "$plat"; then
+      return 0
+    fi
     echo "AURA_OFFLINE=1 and there is no cached Aura ${slug} for ${os}/${arch}." >&2
     echo "Expected it under ${cache}." >&2
     echo "Run ./run.sh once while online, or set AURA_BIN." >&2
@@ -629,6 +680,9 @@ ensure_bundle() {
 
   if [[ -z "${AURA_FORCE_TOOLS:-}" ]]; then
     if reuse_pinned_cache "$os" "$arch" "$execute" "$cache" "$slug" "$plat"; then
+      return 0
+    fi
+    if reuse_vendor_pin "$os" "$arch" "$execute" "$cache" "$slug" "$plat"; then
       return 0
     fi
   fi
