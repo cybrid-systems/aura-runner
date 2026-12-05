@@ -70,6 +70,31 @@ if [[ "$out" != "$out3" ]]; then
   exit 1
 fi
 
+echo "a cached pin starts when the release host is down" >&2
+fake_curl="$(mktemp -d)"
+curl_log="$(mktemp)"
+pin_err="$(mktemp)"
+printf '%s\n' '#!/bin/sh' "echo \"curl \$*\" >> '$curl_log'" 'exit 6' > "$fake_curl/curl"
+chmod +x "$fake_curl/curl"
+out4="$(PATH="$fake_curl:$PATH" install_aura "$work" 2>"$pin_err")"
+if [[ "$out" != "$out4" ]]; then
+  echo "unreachable release ignored a cached pin: $out4" >&2
+  cat "$pin_err" >&2
+  exit 1
+fi
+if [[ -s "$curl_log" ]]; then
+  echo "cached pin still contacted the release:" >&2
+  cat "$curl_log" >&2
+  exit 1
+fi
+if grep -q "Could not reach\|Check the network" "$pin_err"; then
+  echo "cached pin still reported a network error:" >&2
+  cat "$pin_err" >&2
+  exit 1
+fi
+rm -rf "$fake_curl"
+rm -f "$pin_err" "$curl_log"
+
 echo "offline with an empty cache fails clearly" >&2
 empty="$(mktemp -d)"
 set +e
