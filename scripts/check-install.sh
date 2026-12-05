@@ -95,13 +95,39 @@ fi
 rm -rf "$fake_curl"
 rm -f "$pin_err" "$curl_log"
 
-echo "offline with an empty cache fails clearly" >&2
+echo "an empty cache unpacks the shipped pin and does not touch the network" >&2
+fresh="$(mktemp -d)"
+fresh_curl="$(mktemp -d)"
+fresh_log="$(mktemp)"
+fresh_err="$(mktemp)"
+printf '%s\n' '#!/bin/sh' "echo \"curl \$*\" >> '$fresh_log'" 'exit 6' > "$fresh_curl/curl"
+chmod +x "$fresh_curl/curl"
+outv="$(AURA_CACHE_DIR="$fresh" PATH="$fresh_curl:$PATH" install_aura "$work" 2>"$fresh_err")"
+if [[ ! -x "$outv" ]]; then
+  echo "shipped pin did not unpack: $outv" >&2
+  cat "$fresh_err" >&2
+  exit 1
+fi
+if [[ "$AURA_READY_FROM" != "vendor" ]]; then
+  echo "empty cache did not use the shipped pin: ${AURA_READY_FROM}" >&2
+  exit 1
+fi
+if [[ -s "$fresh_log" ]] || grep -q "Could not reach\|Check the network" "$fresh_err"; then
+  echo "empty cache still reported a network error:" >&2
+  cat "$fresh_log" "$fresh_err" >&2
+  exit 1
+fi
+rm -rf "$fresh" "$fresh_curl"
+rm -f "$fresh_log" "$fresh_err"
+
+echo "offline with an empty cache and no shipped pin fails clearly" >&2
 empty="$(mktemp -d)"
+empty_vendor="$(mktemp -d)"
 set +e
-offline_err="$(AURA_OFFLINE=1 AURA_CACHE_DIR="$empty" install_aura "$work" 2>&1)"
+offline_err="$(AURA_OFFLINE=1 AURA_CACHE_DIR="$empty" AURA_VENDOR_DIR="$empty_vendor" install_aura "$work" 2>&1)"
 offline_rc=$?
 set -e
-rm -rf "$empty"
+rm -rf "$empty" "$empty_vendor"
 if [[ "$offline_rc" -eq 0 ]]; then
   echo "offline miss should have failed" >&2
   exit 1
