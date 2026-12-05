@@ -100,16 +100,28 @@ fresh="$(mktemp -d)"
 fresh_curl="$(mktemp -d)"
 fresh_log="$(mktemp)"
 fresh_err="$(mktemp)"
+fresh_out="$(mktemp)"
 printf '%s\n' '#!/bin/sh' "echo \"curl \$*\" >> '$fresh_log'" 'exit 6' > "$fresh_curl/curl"
 chmod +x "$fresh_curl/curl"
-outv="$(AURA_CACHE_DIR="$fresh" PATH="$fresh_curl:$PATH" install_aura "$work" 2>"$fresh_err")"
+# Same shell as ./run.sh. A $(install_aura) drops AURA_READY_FROM, so a
+# good unpack still looked like it never used the shipped pin.
+AURA_CACHE_DIR="$fresh" PATH="$fresh_curl:$PATH" install_aura "$work" >"$fresh_out" 2>"$fresh_err"
+outv="$(head -n 1 "$fresh_out")"
 if [[ ! -x "$outv" ]]; then
   echo "shipped pin did not unpack: $outv" >&2
   cat "$fresh_err" >&2
   exit 1
 fi
+case "$outv" in
+  "$fresh"/*) ;;
+  *)
+    echo "shipped pin unpacked outside the empty cache: $outv" >&2
+    exit 1
+    ;;
+esac
 if [[ "$AURA_READY_FROM" != "vendor" ]]; then
   echo "empty cache did not use the shipped pin: ${AURA_READY_FROM}" >&2
+  cat "$fresh_err" >&2
   exit 1
 fi
 if [[ -s "$fresh_log" ]] || grep -q "Could not reach\|Check the network" "$fresh_err"; then
