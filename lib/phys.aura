@@ -1,9 +1,11 @@
 ; Fixed-step runner physics. The browser twin is web/sim.mjs.
-; Values are lists, and every step returns new lists. That keeps the
-; fairness autopilot referentially transparent and byte-compatible with
-; the golden trace. Aura v0.2.2 does allow vector-set! / hash-set! /
-; set-car! inside an evo:trial child (measured; #5163 is fixed), so the
-; lists are a choice of the gate, not a sandbox workaround.
+; The player is a 16-slot vector. Pieces and the step result stay lists.
+; A step returns a new player and does not write the vector it was
+; given, so the fairness autopilot stays referentially transparent and
+; the golden trace stays byte-compatible. Writing the stored vector in
+; place would leak a trial child's slot into the parent. Aura v0.2.2
+; does allow vector-set! / hash-set! / set-car! inside an evo:trial
+; child (measured; #5163 is fixed); the copy is what keeps the parent.
 ;
 ; Every literal that participates in motion is inexact: Aura `/` on two
 ; exact integers truncates (docs/stdlib/division.md).
@@ -51,7 +53,7 @@
 (define LANE-V 16.0)
 
 (define (make-player x)
-  (list x 0.0 0.0 0.0 (feel-num "coyote") 1.0 0.0 0.0 0.0 1.0 0.0 0.0 0.0 0.0 0.0 0.0))
+  (vector x 0.0 0.0 0.0 (feel-num "coyote") 1.0 0.0 0.0 0.0 1.0 0.0 0.0 0.0 0.0 0.0 0.0))
 
 (define (grace-s) (feel-num "grace"))
 (define (drag-s) (feel-num "drag"))
@@ -60,27 +62,22 @@
 
 ; Field 15 is the extra jump. A normal run leaves it at 0, so the
 ; golden trace of x, y and vy stays the same. The ward stays outside.
-; A scratch vector-set! is a naked mutate. After publish-boot! this
-; nightly rejects it (densify-fail), the tick becomes "drop", and the
-; road stops at the welcome chunks. Share the unchanged prefix and
-; cons only the tail. Same cells, same order.
+; Same value, same vector. A different value is vector-copy, then
+; vector-set! on that copy only. The caller's slots stay put, which is
+; the same shape as ease-put: the stored table is not the one written.
 (define (pxs p i)
-  (list-ref p i))
+  (vector-ref p i))
 
 (define (pset p i v)
-  (let loop ((xs p) (n 0) (front (list)))
-    (if (or (null? xs) (= n i))
-      (if (and (pair? xs) (equal? (car xs) v))
-        p
-        (let rebuild ((ys front) (acc (cons v (if (pair? xs) (cdr xs) (list)))))
-          (if (null? ys)
-            acc
-            (rebuild (cdr ys) (cons (car ys) acc)))))
-      (loop (cdr xs) (+ n 1) (cons (car xs) front)))))
+  (if (equal? (vector-ref p i) v)
+    p
+    (let ((q (vector-copy p)))
+      (vector-set! q i v)
+      q)))
 
-(define (player-x p) (car p))
-(define (player-y p) (car (cdr p)))
-(define (player-vy p) (car (cdr (cdr p))))
+(define (player-x p) (vector-ref p 0))
+(define (player-y p) (vector-ref p 1))
+(define (player-vy p) (vector-ref p 2))
 (define (player-alive? p) (> (pxs p 5) 0.0))
 (define (player-score p) (pxs p 6))
 
@@ -666,7 +663,7 @@
               (loop (cdr ps) (cons q acc)))))))))
 
 ; Variable hop. Off unless the rules hash says var-jump is 1 or #t.
-; The player list has no free field, so the timer lives on that hash.
+; The player has no free field, so the timer lives on that hash.
 ; A missing flag returns the same g and vy and does not write the hash,
 ; which keeps a shared rules value and the golden trace put.
 ; Release raises gravity after var-min. It does not write vy. var-snap

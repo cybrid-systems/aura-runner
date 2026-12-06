@@ -70,7 +70,7 @@
 (define take (feel-commit! "takeoff" 0.08))
 (define hopped (car (step (press-jump (make-player 1.0)) open rules PHYS-DT)))
 (expect "take-ok" (ok? take))
-(expect "thrust" (near? (list-ref hopped 14) (- 0.08 PHYS-DT)))
+(expect "thrust" (near? (pxs hopped 14) (- 0.08 PHYS-DT)))
 
 (define back (feel-import! factory))
 (expect "import" (and (ok? back) (= (feel-num "grace") 1.5) (= (feel-num "takeoff") (/ 1.0 20.0))))

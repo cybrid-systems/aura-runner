@@ -151,7 +151,7 @@
     (candidate "pset-share"
                "perf/candidates/pset-share.aura"
                "pset"
-               "every field write built a scratch vector and a fresh list; a write of the same value returns the same list, a real write shares the prefix")
+               "the player is a 16-slot vector; a same value returns it, a real write copies then sets the copy")
     (candidate "road-window"
                "perf/candidates/road-window.aura"
                "road-at"

@@ -848,7 +848,7 @@
 ; Toys drawn beside the runner from a spoken sentence. Not a road piece.
 (define shown (list))
 (define rival-for 0)
-; The ward is not a player field. Fairness and the 15-field list stay put.
+; The ward is not a player field. Fairness and the 16-slot vector stay put.
 ; Hearts and a settled run sit beside it, for the same reason.
 (define ward-ready #t)
 (define ward-left 0.0)

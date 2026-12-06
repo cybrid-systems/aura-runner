@@ -1,7 +1,8 @@
 ; A candidate the checksum has to reject: the score is doubled on the
 ; way in, so the run still looks alive but the digest changes.
+; The player is a 16-slot vector. The copy is written, not the caller.
 
 (define (pset p i v)
-  (let ((vec (list->vector p)))
-    (vector-set! vec i (if (= i 6) (* v 2.0) v))
-    (vector->list vec)))
+  (let ((q (vector-copy p)))
+    (vector-set! q i (if (= i 6) (* v 2.0) v))
+    q))

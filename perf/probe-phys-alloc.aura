@@ -2,7 +2,7 @@
 ;
 ; The runtime's file-mode reclaim fires when the allocation window is
 ; full, and the window is filled by the bytes the tick allocates. The
-; physics (the player list, rebuilt on every field write) and the state
+; physics (the player vector, copied on a real field write) and the state
 ; hash (one 60-key table per tick) are the two candidates. This probe
 ; runs the physics kernel alone and reports the reclaim runs it causes,
 ; so the two can be compared with perf/probe-tick-cost.aura.

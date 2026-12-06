@@ -1,6 +1,6 @@
 (require "std/string" all:)
 
-; Three hearts sit outside the player list. A shield takes the hit
+; Three hearts sit outside the player. A shield takes the hit
 ; first. An unshielded hit costs one heart and opens a short window
 ; so one cluster cannot take another. Coins are not this module's
 ; job: a hit never clears them. Zero hearts ends the run.

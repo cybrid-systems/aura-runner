@@ -1,30 +1,16 @@
 ; RE-TRIAL on nightly 760246314 (2026-11-27): ROLLBACK, screen-pruned.
-; Behavior-preserving (golden checksum mismatches=0; 5776-check differential
-; 0 mismatches) but the pset site is 3x SLOWER (85->254ms; equal-workload
-; micro-bench 9.6s vs 28s per 1M writes). On the IR nightly the native
-; list->vector/vector->list primitives beat this Scheme walk + equal? +
-; front-list. NOT landed. See perf/README.md "pset-share re-trial".
+; The list walk below was behavior-preserving but 3x slower than the
+; old list->vector / vector-set! / vector->list rebuild. See
+; perf/README.md "pset-share re-trial". That body is not this file
+; anymore: the player is a 16-slot vector, and a list walk would car
+; it. Rebinding this id is the same copy lib/phys.aura ships, so a
+; fresh trial should tie and prune.
 ;
-; pset allocated a scratch vector for EVERY field write: list->vector
-; walked the spine, vector-set! wrote the slot, vector->list consed a
-; fresh 16-cell list back. A step writes ~13 fields, and most writes
-; store the value the field already holds (a timer already at 0, a
-; coyote already at max, a lane already on its target).
-;
-; This walks to slot i once, keeping the spine behind it. When the new
-; value equals the old, the SAME player list comes back: no vector, no
-; rebuild. When it differs, only the tail from slot i is consed; the
-; cells in front are shared. Nothing mutates a player list (the values
-; are a choice of the gate), so sharing the prefix is invisible.
-;
-; Same values, same order: the golden trace is unchanged.
+; Same value returns the same vector. A real write copies, then sets
+; the copy. The caller's slots stay put.
 (define (pset p i v)
-  (let loop ((xs p) (n 0) (front (list)))
-    (if (or (null? xs) (= n i))
-      (if (and (pair? xs) (equal? (car xs) v))
-        p
-        (let rebuild ((ys front) (acc (cons v (if (pair? xs) (cdr xs) (list)))))
-          (if (null? ys)
-            acc
-            (rebuild (cdr ys) (cons (car ys) acc)))))
-      (loop (cdr xs) (+ n 1) (cons (car xs) front)))))
+  (if (equal? (vector-ref p i) v)
+    p
+    (let ((q (vector-copy p)))
+      (vector-set! q i v)
+      q)))

@@ -82,9 +82,10 @@ class moved (`repeated-index-walk` / `collide` instead of `flat-hot` /
 `perf/probe-phys-alloc.aura` says the physics is not the GC's fuel: 2400
 frames of the physics kernel cause **6** reclaims, while one tick of the
 core (parse the tick JSON, build the state hash, encode it back) causes
-**one**. The player list that is rebuilt on every write
-([#63](https://github.com/cybrid-systems/aura-runner/issues/63)) is a real
-churn, but it is not what fills the reclaim window.
+**one**. The player list rebuilt on every write
+([#63](https://github.com/cybrid-systems/aura-runner/issues/63)) was real
+churn on that soak, and it is not what filled the reclaim window. The
+player is now a 16-slot vector; the note is under "pset-share re-trial".
 
 ### What this run filed
 
@@ -227,10 +228,11 @@ A standalone probe of that exact tick (parse the tick, build the 40-key
 state hash, encode it back) grows **614 B per tick** and nothing else.
 
 The rest of the core's growth (~1.5-3.6 KB/tick at the soak's 180 tick/s)
-is this repository's own per-tick allocation churn - the 16-cell
-functional player list that is rebuilt on every write
+is this repository's own per-tick allocation churn. At the time that
+was the 16-cell player list rebuilt on every write
 ([aura-runner#63](https://github.com/cybrid-systems/aura-runner/issues/63)).
-The two must not be booked on the same ticket.
+The player is now a vector copied on a real write. The two must not
+be booked on the same ticket.
 
 ### One more, in this repository: a silent client used to lose the run
 
@@ -407,10 +409,9 @@ Two probe results bound the remaining target-side headroom:
   20730 ms/10 vs 18939 ms/10 with the digest. It is the untimed physics
   callees (`road-height`, `finish-step`, `pull-pickups`, …) plus
   allocation churn (region `alloc-pages=39618`).
-- `pset` still rebuilds the whole 16-field player list per write
-  (`list->vector` + `vector-set!` + `vector->list`), ~10 writes per step;
-  the `pset-share` candidate is the recorded lever, negative-skipped on
-  the old hot-node — it deserves a re-trial now that the hot node moved.
+- On that profile `pset` still rebuilt the whole 16-field player list
+  per write (`list->vector` + `vector-set!` + `vector->list`), ~10
+  writes per step. The later vector copy is under "pset-share re-trial".
 
 The live server is a DIFFERENT path: `core/main.aura` (658 defines) is
 file-loaded, not set-coded, so it runs on the file-mode tree-walker
@@ -502,7 +503,7 @@ too now IR-compiles (`ir-calls=27.3M`).
 | aura-perf | [#35](https://github.com/cybrid-systems/aura-perf/issues/35) | profile launch-mode 误判 workload 非零退出，丢已采数据 |
 | aura-perf | [#36](https://github.com/cybrid-systems/aura-perf/issues/36) | workload 根 self 主导时 hot-node 误归因，negative memory 键失真 |
 | aura-perf | [#59](https://github.com/cybrid-systems/aura-perf/issues/59) | profile 符号化丢 ~15% 样本权重、热点归错函数（perf 符号列给的是外层帧）|
-| aura-runner | [#63](https://github.com/cybrid-systems/aura-runner/issues/63) | player 表示横切杠杆（需先解决 trial 隔离）|
+| aura-runner | [#63](https://github.com/cybrid-systems/aura-runner/issues/63) | player 是 16 格向量；写入先复制，调用方的格子不变 |
 | aura-runner | [#64](https://github.com/cybrid-systems/aura-runner/issues/64) | done: profile 段已按 `8004cc70b` 重写（feedback 税已消失），其上是 `a792cf81c` 的 8 小时长稳 |
 
 ### pset-share re-trial on `760246314`: behavior-preserving, but 3x slower
@@ -543,10 +544,19 @@ Player lists are functional by design (`lib/phys.aura` header: "every
 step returns new lists"; no `set-car!`/`set-cdr!` on players), so the
 prefix sharing would have been safe — it is simply slower.
 
-The remaining target-side allocation lever in `step` is therefore the
-player representation itself (a vector or a record instead of a 16-cell
-list), which is a cross-cutting change to `pxs`/`pset`/every accessor and
-the web twin — recorded, not attempted here.
+The remaining target-side allocation lever in `step` was the player
+representation itself. It has since landed: the player is a 16-slot
+vector. `pset` returns that vector when the slot is already the new
+value, and otherwise `vector-copy` plus `vector-set!` on the copy. The
+caller's vector is not written, so a trial child does not leak the
+slot into the parent. The web twin was already a mutable array; the
+checksum compares motion, not the spine.
+
+A 200000-write probe on pin `ff9f51b` (this machine, sandbox
+restricted, not an aura-perf site gate): prefix-share list change
+11112 ms then 10890 ms, vector-copy change 1144 ms then 1152 ms;
+same-value writes 9565/7356 ms versus 921 ms; a read of every slot
+626 ms versus 606 ms. The site gate above was not re-run.
 
 ### Lever 3 (file-mode modules onto IR): attempted, REVERTED — IR is slower here
 
