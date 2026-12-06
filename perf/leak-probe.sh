@@ -10,12 +10,12 @@
 # The driver's log gives the tick count per window, so the RSS can be
 # read against ticks as well as against time.
 set -uo pipefail
-ROOT=/home/parallels/aura-runner
+ROOT=/home/parallels/code/aura-runner
 SOAK=$(cd "$(dirname "$0")" && pwd)/out/soak-nightly
 LABEL=${1:?label}
 AURA_HOME=${2:?aura home}
 MINUTES=${3:-8}
-PERF_ROOT=${PERF_ROOT:-$HOME/aura-perf}
+PERF_ROOT=${PERF_ROOT:-$HOME/code/aura-perf}
 
 OUT="$SOAK/probe-$LABEL"
 mkdir -p "$OUT"

@@ -20,8 +20,8 @@ OUT="$ROOT/perf/out/ab/$LABEL"
 mkdir -p "$OUT"
 
 AURA_LIB="$(cd "$(dirname "$(readlink -f "$BIN")")/.." && pwd)/lib"
-export AURA_PATH="$ROOT/perf/../$HOME/aura-perf:${AURA_LIB}"
-export AURA_PATH="$HOME/aura-perf:${AURA_LIB}"
+export AURA_PATH="$ROOT/perf/../$HOME/code/aura-perf:${AURA_LIB}"
+export AURA_PATH="$HOME/code/aura-perf:${AURA_LIB}"
 export AURA_SANDBOX=off
 export AURA_RUNNER_PORT="$PORT"
 export AURA_RUNNER_BIND=127.0.0.1

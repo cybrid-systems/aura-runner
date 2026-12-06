@@ -19,8 +19,8 @@ Usage:
       --out perf/out/continuous
 
 Env: AURA_BIN (bus-capable aura), AURA_LIB (its lib, for std/bus),
-     AURA_PERF_ROOT (default ~/aura-perf), AURA_HARNESS_ROOT (default
-     ~/projects/aura-harness). The runner's regression suite (aura test +
+     AURA_PERF_ROOT (default ~/code/aura-perf), AURA_HARNESS_ROOT (default
+     ~/code/projects/aura-harness). The runner's regression suite (aura test +
      check-sim) runs between rounds unless --no-regression.
 """
 from __future__ import annotations
@@ -43,9 +43,9 @@ def env_base(a) -> dict:
     if not aura_bin or not Path(aura_bin).is_file():
         sys.exit("AURA_BIN must point at a bus-capable aura binary")
     aura_lib = os.environ.get("AURA_LIB") or str(Path(aura_bin).resolve().parent.parent / "lib")
-    perf_root = os.environ.get("AURA_PERF_ROOT", str(Path.home() / "aura-perf"))
+    perf_root = os.environ.get("AURA_PERF_ROOT", str(Path.home() / "code" / "aura-perf"))
     harness_root = os.environ.get("AURA_HARNESS_ROOT",
-                                  str(Path.home() / "projects" / "aura-harness"))
+                                  str(Path.home() / "code" / "projects" / "aura-harness"))
     return dict(os.environ, AURA_BIN=aura_bin, AURA_LIB=aura_lib,
                 AURA_PERF_ROOT=perf_root, AURA_HARNESS_ROOT=harness_root,
                 AURA_PATH=f"{perf_root}:{aura_lib}",

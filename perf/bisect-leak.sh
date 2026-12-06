@@ -9,7 +9,7 @@
 # climbs at ~100 MB/min (688 MB at the end). The commits between them
 # are probed in the middle; the window shrinks until one commit is left.
 set -uo pipefail
-ROOT=/home/parallels/aura-runner
+ROOT=/home/parallels/code/aura-runner
 SOAK=$(cd "$(dirname "$0")" && pwd)/out/soak-nightly
 CACHE=/home/parallels/.cache/aura-local/nightly
 BASE=https://github.com/cybrid-systems/aura/releases/download/nightly
@@ -78,4 +78,4 @@ bad=$(echo "$ALL" | cut -d' ' -f$((hi + 1)))
 echo "######## bisect result"
 echo "  last good: $good"
 echo "  first bad: $bad"
-cd "${AURA_REPO:-$HOME/aura}" && git log --oneline "$good..$bad" | cat
+cd "${AURA_REPO:-$HOME/code/aura}" && git log --oneline "$good..$bad" | cat
