@@ -300,3 +300,123 @@
                                  (+ 0.76 (* (+ (car (cdr best)) 1.0) 0.04)))))
           (if (grade-ok? (grade-eval form)) form grade-default))
         grade-default))))
+
+; ── Resumable grade search (live tick) ──────────────────────────
+; grade-mutate runs a 2-step PSO (pop 3, dim 2, w 0.7, c1=c2=1.4)
+; synchronously. One step is ~86 ms on the live core, so the gate
+; follow-up cannot run it inside a tick. This is the same search, one
+; candidate evaluated per call. The PSO's argmax keeps the first of
+; equal scores, so the winner is the first candidate that passes
+; grade-ok?; a call returns as soon as one passes. A run with no
+; passing candidate falls back to grade-default, as grade-mutate does.
+(require "lib/evolve")
+
+(define (grade-nth xs i)
+  (let loop ((ys xs) (k i))
+    (if (or (not (pair? ys)) (null? ys)) #f
+      (if (<= k 0) (car ys) (loop (cdr ys) (- k 1))))))
+
+(define (grade-rng-next! st)
+  (let ((s (modulo (+ (* (hash-ref st "rng") 1103515245) 12345) 2147483647)))
+    (hash-set! st "rng" s)
+    s))
+
+(define (grade-rng-float! st)
+  (/ (grade-rng-next! st) 2147483647.0))
+
+(define (grade-rng-range! st lo hi)
+  (+ lo (* (grade-rng-float! st) (- hi lo))))
+
+(define (grade-rand-ind! st)
+  (list (grade-rng-range! st -1.0 1.0)
+        (grade-rng-range! st -1.0 1.0)))
+
+(define (grade-rand-vel! st)
+  (list (grade-rng-range! st -0.1 0.1)
+        (grade-rng-range! st -0.1 0.1)))
+
+(define (grade-search-start n)
+  (let ((st (hash "rng" (evolve-seed n) "gen" 1 "i" 0)))
+    (let loop ((k 0) (acc (list)))
+      (if (>= k 3)
+        (hash-set! st "inds" (reverse acc))
+        (loop (+ k 1) (cons (grade-rand-ind! st) acc))))
+    (let loop ((k 0) (acc (list)))
+      (if (>= k 3)
+        (hash-set! st "vels" (reverse acc))
+        (loop (+ k 1) (cons (grade-rand-vel! st) acc))))
+    (hash-set! st "pbest" (hash-ref st "inds"))
+    (hash-set! st "pbest-fit" (list -1000000000.0 -1000000000.0 -1000000000.0))
+    (hash-set! st "best" (list))
+    (hash-set! st "best-fit" -1000000000.0)
+    st))
+
+(define (grade-knob-form ind)
+  (grade-knob "city"
+              (* (car ind) 0.012)
+              (+ 0.76 (* (+ (car (cdr ind)) 1.0) 0.04))))
+
+(define (grade-pso-vel st v x p gb)
+  (let loop ((vs v) (xs x) (ps p) (gs gb) (acc (list)))
+    (if (null? vs) (reverse acc)
+      (let* ((r1 (grade-rng-float! st))
+             (r2 (grade-rng-float! st))
+             (vi (car vs))
+             (xi (car xs))
+             (pi (if (null? ps) xi (car ps)))
+             (gi (if (null? gs) xi (car gs)))
+             (nvi (+ (* 0.7 vi)
+                     (* 1.4 r1 (- pi xi))
+                     (* 1.4 r2 (- gi xi)))))
+        (loop (cdr vs) (cdr xs)
+              (if (null? ps) (list) (cdr ps))
+              (if (null? gs) (list) (cdr gs))
+              (cons nvi acc))))))
+
+(define (grade-pso-pos x v)
+  (list (max -1.0 (min 1.0 (+ (car x) (car v))))
+        (max -1.0 (min 1.0 (+ (car (cdr x)) (car (cdr v)))))))
+
+(define (grade-search-move! st)
+  (let* ((inds (hash-ref st "inds"))
+         (vels (hash-ref st "vels"))
+         (pb (hash-ref st "pbest"))
+         (gb (hash-ref st "best")))
+    (let loop ((is inds) (vs vels) (ps pb)
+               (nind (list)) (nvel (list)))
+      (if (null? is)
+        (begin
+          (hash-set! st "inds" (reverse nind))
+          (hash-set! st "vels" (reverse nvel)))
+        (let* ((x (car is))
+               (v (car vs))
+               (nv (grade-pso-vel st v x (car ps) gb)))
+          (loop (cdr is) (cdr vs) (cdr ps)
+                (cons (grade-pso-pos x nv) nind)
+                (cons nv nvel)))))))
+
+; (list "pending") or (list "done" form).
+(define (grade-search-slice! st)
+  (let* ((gen (hash-ref st "gen"))
+         (i (hash-ref st "i"))
+         (inds (hash-ref st "inds"))
+         (ind (grade-nth inds i))
+         (form (grade-knob-form ind)))
+    (if (grade-ok? (grade-eval form))
+      (list "done" form)
+      (if (< i 2)
+        (begin (hash-set! st "i" (+ i 1)) (list "pending"))
+        (if (= gen 1)
+          (begin
+            ; All three step-1 scores are 0.0. The PSO keeps the first
+            ; (argmax strict >) and moves on personal bests = these
+            ; positions, global best = particle 0.
+            (hash-set! st "pbest" inds)
+            (hash-set! st "pbest-fit" (list 0.0 0.0 0.0))
+            (hash-set! st "best" (grade-nth inds 0))
+            (hash-set! st "best-fit" 0.0)
+            (grade-search-move! st)
+            (hash-set! st "gen" 2)
+            (hash-set! st "i" 0)
+            (list "pending"))
+          (list "done" grade-default))))))

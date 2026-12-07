@@ -1921,8 +1921,31 @@
 (define (fresh-seed)
   (+ 1 (modulo (monotonic-ms) 900000)))
 
+; A tick's messages (chunks, rules, decisions, state) are one TCP write.
+; Separate small writes let Nagle hold the later ones for the peer's
+; delayed ACK, which cost ~40 ms on a level-up tick even though every
+; message is under 3 KB. send-begin!/send-flush! wrap the tick's send
+; phase; anything else still writes at once.
+(define out-batch #f)
+(define out-buf "")
+
 (define (send c v)
-  (tcp-send c (string-append (json-encode v) "\n")))
+  (let ((line (string-append (json-encode v) "\n")))
+    (if out-batch
+      (set! out-buf (string-append out-buf line))
+      (tcp-send c line))))
+
+(define (send-begin!)
+  (set! out-buf "")
+  (set! out-batch #t))
+
+(define (send-flush! c)
+  (set! out-batch #f)
+  (if (> (string-length out-buf) 0)
+    (let ((b out-buf))
+      (set! out-buf "")
+      (tcp-send c b))
+    #f))
 
 ; The page hides the boot card on this message. Send it before the road
 ; is laid, and still send a small one if the full snapshot throws.
@@ -5721,7 +5744,8 @@
   (set! card-spec #f)
   (set! hold-form "")
   (set! dream-form "")
-  (set! gate-followups (list)))
+  (set! gate-followups (list))
+  (set! grade-job #f))
 
 (define (how-ok? how)
   (and (string? how) (not (string=? how "fail"))))
@@ -6417,25 +6441,36 @@
       (ensure-ahead! hint 1))
     (maybe-primer!)
     (poll-llm! c)
-    (send-new-chunks c)
-    (if rules-dirty
-      (send-rules! c)
-      #f)
-    ; Decisions go out before state. The rebind check stops at state, so a
-    ; note sent after it can sit unread when the deadline lands on that tick.
-    ; A level's tune trial waits until no chat is holding the slot.
-    (if tick-built #f (maybe-tune!))
-    ; One queued gate follow-up (biome / roster evolve) per tick, after the
-    ; tune so at most one cosmetic trial lands on a frame. Its KEEP/ROLLBACK
-    ; note goes out with this tick's flush-notes below.
-    (if tick-built #f (maybe-gate-followup!))
-    (flush-notes! c)
-    ; A trial that landed after the first rules send still has to reach
-    ; the page on this tick, picture and all.
-    (if rules-dirty
-      (send-rules! c)
-      #f)
-    (send c (state-msg ev))
+    ; Everything the page reads for this tick is one write. See send.
+    (send-begin!)
+    (let ((send-err
+            (try
+              (begin
+                (send-new-chunks c)
+                (if rules-dirty
+                  (send-rules! c)
+                  #f)
+                ; Decisions go out before state. The rebind check stops at
+                ; state, so a note sent after it can sit unread when the
+                ; deadline lands on that tick. A level's tune trial waits
+                ; until no chat is holding the slot.
+                (if tick-built #f (maybe-tune!))
+                ; Gate follow-ups run between ticks (idle-step!), never
+                ; after a state send. Their KEEP/ROLLBACK note rides the
+                ; next tick's flush.
+                (flush-notes! c)
+                ; A trial that landed after the first rules send still has
+                ; to reach the page on this tick, picture and all.
+                (if rules-dirty
+                  (send-rules! c)
+                  #f)
+                (send c (state-msg ev))
+                #f)
+              (catch (e) e))))
+      (send-flush! c)
+      (if send-err
+        (begin (send c (hash "op" "err" "why" "drop")) #f)
+        #f))
     ; The archive write is not a verdict. Do it after the snapshot, and
     ; do not also walk a friend or a tune on that same gap.
     (if (pair? tell-later)
@@ -6633,23 +6668,47 @@
     (let ((body (json-encode (chat-body (list-ref ep 2) 2048 #f sys user))))
       (parse-chat (post-chat (chat-url (list-ref ep 1)) body (list-ref ep 0))))))
 
+; The grade search runs one candidate per follow-up slice. grade-mutate
+; is the same PSO, but 86 ms of grade-eval in one tick misses the frame.
+; The queue holds the job until the search returns a form and the gate
+; answers; a WAIT keeps the same form for the next slice.
+(define grade-job #f)
+
+(define (grade-requeue!)
+  (set! gate-followups (cons (lambda () (grade-step!)) gate-followups))
+  #t)
+
 (define (grade-step!)
   (load-slow!)
   (if llm-on
-    #f
-    (if (not (publish-claim!))
-      (begin
-        (set! gate-followups (append gate-followups (list (lambda () (grade-step!)))))
+    (begin (set! grade-job #f) #f)
+    (begin
+      (if (not (hash? grade-job))
+        (set! grade-job (hash "stage" "search"
+                              "search" (grade-search-start (+ seed level-n))))
         #f)
-      (let ((r (try
-                 (let ((next (grade-mutate grade-now (+ seed level-n))))
-                   (if (and (string? next) (not (string=? next grade-now))
-                            (string=? (hash-ref (grade-gate next) "verdict" "") "KEEP"))
-                     (begin (set! grade-now next) (set! rules-dirty #t) #t)
-                     #f))
-                 (catch (e) #f))))
-        (publish-release!)
-        r))))
+      (if (string=? (hash-ref grade-job "stage") "search")
+        (let ((r (grade-search-slice! (hash-ref grade-job "search"))))
+          (if (string=? (car r) "pending")
+            (grade-requeue!)
+            (begin
+              (hash-set! grade-job "stage" "gate")
+              (hash-set! grade-job "form" (car (cdr r)))
+              (grade-requeue!))))
+        (let ((next (hash-ref grade-job "form" #f)))
+          (if (or (not (string? next)) (string=? next grade-now))
+            (begin (set! grade-job #f) #f)
+            (let ((gate (try (grade-gate next) (catch (e) #f))))
+              (cond
+                ((not (hash? gate))
+                 (set! grade-job #f) #f)
+                ((string=? (hash-ref gate "verdict" "") "WAIT")
+                 (grade-requeue!))
+                (else
+                 (set! grade-job #f)
+                 (if (string=? (hash-ref gate "verdict" "") "KEEP")
+                   (begin (set! grade-now next) (set! rules-dirty #t) #t)
+                   #f))))))))))
 
 ; An LLM reply may carry one grade form. The gate keeps a legal
 ; transform nest and drops anything that is not that grammar, including
@@ -6918,16 +6977,25 @@
         (set! buf (substring buf (+ i 1) (string-length buf)))
         line))))
 
+; The gate follow-up runs in the gap between ticks, not inside one. A
+; short read timeout gives a waiting tick priority: the slice starts
+; only when no line is ready, so the state send never waits on it.
+; grade-step! is one grade-eval per slice; the other jobs are one thunk.
+(define (idle-step!)
+  (maybe-gate-followup!)
+  #t)
+
 ; tcp-accept sets SO_RCVTIMEO to 10s, and tcp-recv returns void for both
 ; that deadline and a peer that has gone. Treating the deadline as EOF
 ; closed a quiet page, the bridge opened a new session, and hello ran
 ; reset-run!. tcp-recv-timeout names the deadline 'timeout. Wait through
-; it. Only a closed peer ends the read.
+; it. Only a closed peer ends the read. A timeout is also the idle window:
+; one follow-up slice runs, then the read resumes.
 (define (recv-wait c)
   (let loop ()
-    (let ((got (tcp-recv-timeout c 8192 10000)))
+    (let ((got (tcp-recv-timeout c 8192 1)))
       (cond
-        ((eq? got 'timeout) (loop))
+        ((eq? got 'timeout) (idle-step!) (loop))
         ((and (string? got) (> (string-length got) 0)) got)
         (else #f)))))
 
@@ -7264,6 +7332,9 @@
   ; the port opens so a tick never pays that compile.
   (boot-note! 93 "正在读余下的规则")
   (load-slow!)
+  ; The first gate used to require lib/archive and lib/mix inside its own
+  ; tick (67 ms once). Load them before the port opens.
+  (try (begin (load-coins!) (archive-load!) (mix-load!)) (catch (e) #f))
   ; First calls of reset, a chunk, and a roster check compile on the
   ; hello and the first guest. Do them before the port opens.
   (try (begin

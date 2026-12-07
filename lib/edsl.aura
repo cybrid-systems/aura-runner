@@ -442,7 +442,7 @@
          (not (and (> fog-amt 0.30)
                    (< (edsl-dist fr fg fb 1.0 0.72 0.18) 0.08))))))
 
-(define (edsl-check text)
+(define (edsl-check-raw text)
   (if (or (not (string? text)) (= (string-length text) 0))
     (edsl-refuse "empty")
     (if (banned? text)
@@ -1394,3 +1394,30 @@
              (edsl-word? low "coin")
              (edsl-word? low "gate")
              (edsl-word? low "jump")))))
+
+; The archive path checks the same text several times inside one gate
+; (keep, parents, child, gate, remember, enter). The check is pure, so a
+; hit reuses the result and skips the parse and the walk. The queue is
+; bounded; the oldest key leaves first.
+(define edsl-check-cache (hash))
+(define edsl-check-keys (list))
+(define (edsl-check-drop-oldest!)
+  (let ((old (car (reverse edsl-check-keys))))
+    (hash-remove! edsl-check-cache old)
+    (set! edsl-check-keys (reverse (cdr (reverse edsl-check-keys))))))
+(define (edsl-check text)
+  (if (not (string? text))
+    (edsl-check-raw text)
+    (let ((hit (hash-ref edsl-check-cache text #f)))
+      (if hit
+        hit
+        (let ((v (edsl-check-raw text)))
+          (if (hash? v)
+            (begin
+              (if (>= (length edsl-check-keys) 128)
+                (edsl-check-drop-oldest!)
+                #f)
+              (hash-set! edsl-check-cache text v)
+              (set! edsl-check-keys (cons text edsl-check-keys))
+              v)
+            v))))))

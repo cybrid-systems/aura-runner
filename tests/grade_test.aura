@@ -19,3 +19,23 @@
 (display "mutate ")
 (display (if (and (string? stepped) (string=? (hash-ref (grade-gate stepped) "verdict" "") "KEEP")) 1 0))
 (newline)
+
+; The live tick runs one candidate per slice. It has to name the same
+; winner as the synchronous PSO for every seed it can see.
+(define (sliced n)
+  (let loop ((st (grade-search-start n)) (k 0))
+    (if (> k 12)
+      "loop"
+      (let ((r (grade-search-slice! st)))
+        (if (string=? (car r) "done")
+          (car (cdr r))
+          (loop st (+ k 1)))))))
+(define same
+  (let loop ((n 1) (ok #t))
+    (if (> n 24)
+      ok
+      (loop (+ n 1)
+            (and ok (string=? (grade-mutate grade-default n) (sliced n)))))))
+(display "slice ")
+(display (if same 1 0))
+(newline)
