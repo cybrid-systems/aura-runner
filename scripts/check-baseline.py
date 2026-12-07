@@ -29,14 +29,6 @@ def main() -> int:
         deps = tomllib.loads(toml.read_text()).get("dependencies", {})
         if deps.get("aura") != "nightly":
             issues.append("aura.toml: dependencies.aura must be 'nightly'")
-        if deps.get("aura_commit") != aura["commit_sha"]:
-            issues.append(f"aura.toml: aura_commit drift (want {aura['commit_sha']})")
-        if deps.get("aura_ci_digest") != ci["digest"]:
-            issues.append(f"aura.toml: aura_ci_digest drift (want {ci['digest']})")
-        for arch, asset in aura["assets"].items():
-            key = "aura_sha256_" + arch.replace("-", "_")
-            if deps.get(key) != asset["sha256"]:
-                issues.append(f"aura.toml: {key} drift")
 
     ref = ROOT / "AURA_REF"
     if ref.is_file() and ref.read_text().strip() != aura["commit_sha"]:

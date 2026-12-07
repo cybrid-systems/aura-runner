@@ -34,7 +34,7 @@ jobs:
         run: |
           set -euo pipefail
           python3 scripts/repin-nightly.py
-          if git diff --quiet -- baseline/aura-baseline.json aura.toml; then
+          if git diff --quiet -- baseline/aura-baseline.json; then
             echo "changed=0" >> "$GITHUB_OUTPUT"
             echo "The pin already follows the nightly." >> "$GITHUB_STEP_SUMMARY"
           else
@@ -42,7 +42,7 @@ jobs:
             {
               echo "The nightly moved."
               echo '```diff'
-              git diff -- baseline/aura-baseline.json aura.toml
+              git diff -- baseline/aura-baseline.json
               echo '```'
             } >> "$GITHUB_STEP_SUMMARY"
           fi
@@ -56,7 +56,7 @@ jobs:
           # A rebuild that lands mid-download, or a nightly that breaks the
           # gate, keeps the last green pin and waits for the next hour.
           hold() {
-            git checkout -- baseline/aura-baseline.json aura.toml
+            git checkout -- baseline/aura-baseline.json
             echo "::warning title=Nightly held back::$1"
             echo "Held back: $1. The pin still names the last green nightly." >> "$GITHUB_STEP_SUMMARY"
             exit 0
@@ -80,7 +80,7 @@ jobs:
         if: steps.pin.outputs.changed == '1'
         run: |
           set -euo pipefail
-          paths=(baseline/aura-baseline.json aura.toml)
+          paths=(baseline/aura-baseline.json)
           # A held-back nightly was reverted above, so there is nothing to move.
           if git diff --quiet -- "${paths[@]}"; then
             echo "moved=0" >> "$GITHUB_OUTPUT"

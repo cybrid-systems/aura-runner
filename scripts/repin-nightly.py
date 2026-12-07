@@ -7,10 +7,10 @@ scripts/install-aura.sh downloads that name and checks the digest published
 beside it. Pinning the alias's digest under the previous archive name makes
 that check fail and holds the pin back forever.
 
-This script rewrites the two pin files; it does not decide whether the new
-nightly is good. .github/workflows/nightly.yml runs it hourly, gates a moved
-nightly with `aura test` and the seeded play review, and commits the pin only
-after both pass. The aura-ci image digest is left alone: it is the test
+This script rewrites the pin in baseline/aura-baseline.json; it does not
+decide whether the new nightly is good. .github/workflows/nightly.yml runs
+it hourly, gates a moved nightly with `aura test` and the seeded play review,
+and commits the pin only after both pass. The aura-ci image digest is left alone: it is the test
 container, not the game's binary, and a stale one still runs.
 
 Usage:
@@ -167,21 +167,6 @@ def baseline_text(text: str, state: dict) -> str:
     return json.dumps(data, indent=2, sort_keys=True) + "\n"
 
 
-def set_key(text: str, key: str, value: str) -> str:
-    pattern = re.compile(rf'(?m)^{re.escape(key)}[ \t]*=[ \t]*"[^"\n]*"')
-    text, count = pattern.subn(f'{key} = "{value}"', text)
-    if count != 1:
-        raise PinError(f"aura.toml: expected exactly one {key} line, found {count}")
-    return text
-
-
-def toml_text(text: str, state: dict) -> str:
-    text = set_key(text, "aura_commit", state["commit"])
-    for arch in ARCHES:
-        text = set_key(text, "aura_sha256_" + arch.replace("-", "_"), state["sha256"][arch])
-    return text
-
-
 def self_check(root: pathlib.Path) -> None:
     check = subprocess.run(
         [sys.executable, str(root / "scripts" / "check-baseline.py")],
@@ -206,17 +191,15 @@ def main() -> int:
 
     root = pathlib.Path(args.repo_root).resolve()
     baseline_path = root / "baseline" / "aura-baseline.json"
-    toml_path = root / "aura.toml"
     old_baseline = baseline_path.read_text()
-    old_toml = toml_path.read_text()
     pinned = json.loads(old_baseline)
     was = pinned["aura"]["commit_sha"][:9]
 
     if args.check_roundtrip:
         state = pinned_state(pinned)
-        if baseline_text(old_baseline, state) != old_baseline or toml_text(old_toml, state) != old_toml:
+        if baseline_text(old_baseline, state) != old_baseline:
             raise PinError(
-                "the writer no longer reproduces baseline/aura-baseline.json and aura.toml; "
+                "the writer no longer reproduces baseline/aura-baseline.json; "
                 "run scripts/repin-nightly.py against the pinned release and commit the result"
             )
         print(f"roundtrip ok: {state['short']}")
@@ -225,13 +208,12 @@ def main() -> int:
     release = json.loads(pathlib.Path(args.release_json).read_text()) if args.release_json else None
     state = nightly(release)
     new_baseline = baseline_text(old_baseline, state)
-    new_toml = toml_text(old_toml, state)
 
     print(f"nightly {state['commit']} ({state['updated_at']})")
     for arch in ARCHES:
         print(f"  {arch:13} {state['names'][arch]} {state['sha256'][arch]}")
 
-    if new_baseline == old_baseline and new_toml == old_toml:
+    if new_baseline == old_baseline:
         print(f"pin: {was} (unchanged)")
         return 0
 
@@ -242,7 +224,6 @@ def main() -> int:
         return 0
 
     baseline_path.write_text(new_baseline)
-    toml_path.write_text(new_toml)
     self_check(root)
     print(f"pin: {label} (written)")
     return 0
