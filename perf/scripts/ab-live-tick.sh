@@ -5,8 +5,9 @@
 #
 #   perf/scripts/ab-live-tick.sh <aura-bin> <label> [ticks] [tick-ms]
 #
-# The A/B is only meaningful back to back on the same machine: the tick
-# cost moves with the load.
+# The client sleeps to hold the tick-ms cadence. RUN_SATURATE=1 sends
+# immediately (the old overload mode). The A/B is only meaningful back to
+# back on the same machine: the tick cost moves with the load.
 set -uo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 cd "$ROOT"

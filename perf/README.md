@@ -1162,11 +1162,14 @@ content-independent; `force-soa` does not override). A fixed-arity
 `mine-run.aura` drives the real server (`core/main.aura` on a socket) for
 thousands of ticks and samples the per-tick wall cost in windows, with the
 runtime heap counters and the server RSS beside each window. Knobs:
-`RUN_TICKS`, `RUN_WINDOW`, `RUN_TICK_MS` (the browser's 50 ms send cadence),
-`RUN_PORT`, `RUN_SEED`, `RUN_SERVER_PID` (reads the server's `/proc` RSS).
+`RUN_TICKS`, `RUN_WINDOW`, `RUN_TICK_MS` (the browser's 50 ms send cadence; the
+loop sleeps to hold it), `RUN_SATURATE` (1 sends immediately — the old
+overload mode), `RUN_PORT`, `RUN_SEED`, `RUN_SERVER_PID` (reads the server's
+`/proc` RSS).
 Start the server first, then run the probe against its port.
 
-Measured (seed 42, 6000 ticks / 300 s simulated, LLM off): the tick median
+Measured before the pacing default (seed 42, 6000 ticks / 300 s simulated,
+LLM off; reproduce with `RUN_SATURATE=1`): the tick median
 is **flat** (13–21 ms across every window), p99 90–140 ms, >100 ms buckets
 6–13 per 500 — no upward trend. The server RSS climbs ~3 MB/min, but the
 live heap is flat (jemalloc `Allocated` ~1.8 MB): the climb is freed pages

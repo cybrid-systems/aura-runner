@@ -8,8 +8,9 @@
 #
 #   perf/scripts/soak.sh <aura-bin> <label> [hours] [tick-ms]
 #
-# The client is perf/mine-run.aura: it sends a tick every tick-ms, reads
-# the state back and prints a window line (the tick's p50/p99).
+# The client is perf/mine-run.aura: it sleeps to hold one tick per tick-ms,
+# reads the state back and prints a window line (the tick's p50/p99).
+# RUN_SATURATE=1 sends immediately (the old overload mode).
 set -uo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 cd "$ROOT"

@@ -12,7 +12,9 @@
 ;     AURA_SANDBOX=off aura --preset dev --grant network perf/mine-run.aura
 ;
 ; Knobs: RUN_TICKS (default 6000), RUN_WINDOW (default 250 ticks),
-; RUN_TICK_MS (default 50, the browser's own send cadence),
+; RUN_TICK_MS (default 50, the browser's own send cadence; the loop
+; sleeps to hold it), RUN_SATURATE (default 0; 1 sends immediately and
+; keeps the old overload mode used for hotspot mining),
 ; RUN_PORT (default 18797), RUN_SEED (default 42),
 ; RUN_SKIP_DREAM (default 1; 0 keeps the dream slice on the tick).
 
@@ -31,6 +33,7 @@
 (define TICKS (env-n "RUN_TICKS" 6000))
 (define WINDOW (env-n "RUN_WINDOW" 250))
 (define TICK-MS (env-n "RUN_TICK_MS" 50))
+(define SATURATE (env-n "RUN_SATURATE" 0))
 (define PORT (env-n "RUN_PORT" 18797))
 (define SEED (env-n "RUN_SEED" 42))
 (define SERVER-PID (env-n "RUN_SERVER_PID" 0))
@@ -184,8 +187,14 @@
         (send-msg (hash "op" "tick" "jump" 0 "slide" 0 "lane" 0
                         "dt" TICK-MS "x" (num st "x") "hearts" 3))
         (let ((got (read-state)))
+          ; dt is the tick's own service time (send -> state). After it,
+          ; wait out the rest of the browser cadence. Saturation
+          ; (RUN_SATURATE=1) sends the next tick immediately.
           (let ((dt (- (monotonic-ms) t0))
                 (nst (if (hash? got) got st)))
+            (if (and (= SATURATE 0) (< dt TICK-MS))
+              (try (fiber:sleep (- TICK-MS dt)) (catch (e) #f))
+              #f)
             (if (>= (+ (length samples) 1) WINDOW)
               (let ((row (report-window i (cons dt samples) nst before (snap))))
                 (loop (+ i 1) (+ done 1) (list) (snap) (cons row acc) nst))
