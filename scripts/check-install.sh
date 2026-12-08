@@ -95,42 +95,39 @@ fi
 rm -rf "$fake_curl"
 rm -f "$pin_err" "$curl_log"
 
-echo "an empty cache unpacks the shipped pin and does not touch the network" >&2
+echo "an empty cache with no local archive calls the release" >&2
 fresh="$(mktemp -d)"
 fresh_curl="$(mktemp -d)"
+fresh_vendor="$(mktemp -d)"
 fresh_log="$(mktemp)"
 fresh_err="$(mktemp)"
 fresh_out="$(mktemp)"
 printf '%s\n' '#!/bin/sh' "echo \"curl \$*\" >> '$fresh_log'" 'exit 6' > "$fresh_curl/curl"
 chmod +x "$fresh_curl/curl"
-# Same shell as ./run.sh. A $(install_aura) drops AURA_READY_FROM, so a
-# good unpack still looked like it never used the shipped pin.
-AURA_CACHE_DIR="$fresh" PATH="$fresh_curl:$PATH" install_aura "$work" >"$fresh_out" 2>"$fresh_err"
-outv="$(head -n 1 "$fresh_out")"
-if [[ ! -x "$outv" ]]; then
-  echo "shipped pin did not unpack: $outv" >&2
+# Same shell as ./run.sh. A $(install_aura) drops AURA_READY_FROM.
+set +e
+AURA_CACHE_DIR="$fresh" AURA_VENDOR_DIR="$fresh_vendor" PATH="$fresh_curl:$PATH" install_aura "$work" >"$fresh_out" 2>"$fresh_err"
+fresh_rc=$?
+set -e
+if [[ "$fresh_rc" -eq 0 ]]; then
+  echo "missing archive unpacked anyway: $(head -n 1 "$fresh_out")" >&2
+  exit 1
+fi
+if [[ "$AURA_READY_FROM" == "vendor" ]]; then
+  echo "missing archive reported vendor" >&2
+  exit 1
+fi
+if ! grep -q "Could not reach" "$fresh_err"; then
+  echo "missing archive did not report the release:" >&2
   cat "$fresh_err" >&2
   exit 1
 fi
-case "$outv" in
-  "$fresh"/*) ;;
-  *)
-    echo "shipped pin unpacked outside the empty cache: $outv" >&2
-    exit 1
-    ;;
-esac
-if [[ "$AURA_READY_FROM" != "vendor" ]]; then
-  echo "empty cache did not use the shipped pin: ${AURA_READY_FROM}" >&2
-  cat "$fresh_err" >&2
+if ! grep -q "curl " "$fresh_log"; then
+  echo "missing archive did not call the release" >&2
   exit 1
 fi
-if [[ -s "$fresh_log" ]] || grep -q "Could not reach\|Check the network" "$fresh_err"; then
-  echo "empty cache still reported a network error:" >&2
-  cat "$fresh_log" "$fresh_err" >&2
-  exit 1
-fi
-rm -rf "$fresh" "$fresh_curl"
-rm -f "$fresh_log" "$fresh_err"
+rm -rf "$fresh" "$fresh_curl" "$fresh_vendor"
+rm -f "$fresh_log" "$fresh_err" "$fresh_out"
 
 echo "offline with an empty cache and no shipped pin fails clearly" >&2
 empty="$(mktemp -d)"

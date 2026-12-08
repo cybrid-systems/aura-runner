@@ -14,9 +14,9 @@ Linux x86_64 or arm64, Node.js 22, `bash`, `curl`, and `python3`. No C compiler,
 ./run.sh
 ```
 
-The first run uses the pinned [Aura nightly](https://github.com/cybrid-systems/aura/releases/tag/nightly) that ships in `vendor/aura` (the build `baseline/aura-baseline.json` names, sha256-checked, then cached in `~/.cache/lumen-run`). An empty cache does not need the network. It prints the version, where it came from (`vendor`, `download`, `cache`, or `offline`), and the URL. Open that URL. The page retries until the core is listening. Ctrl-C stops both. If 8080 or 8765 is taken, `./run.sh` prints the next free port. `AURA_RUNNER_WEB` and `AURA_RUNNER_PORT` pin one.
+The first run downloads the pinned [Aura nightly](https://github.com/cybrid-systems/aura/releases/tag/nightly) named in `baseline/aura-baseline.json`, checks its sha256, and caches it in `~/.cache/lumen-run`. Those archives are not stored in git. A later run reuses the cache and does not need the network. It prints the version, where it came from (`vendor`, `download`, `cache`, or `offline`), and the URL. Open that URL. The page retries until the core is listening. Ctrl-C stops both. If 8080 or 8765 is taken, `./run.sh` prints the next free port. `AURA_RUNNER_WEB` and `AURA_RUNNER_PORT` pin one.
 
-`AURA_BIN=/path/to/aura` uses a binary you already have. `AURA_VERSION=nightly` follows the newest nightly instead of the pin. `AURA_VERSION=v0.2.7` pins a release. The first run and a later one both start with no network and do not report a release error. `AURA_OFFLINE=1` does not touch the network. `AURA_VENDOR_DIR` replaces `vendor/aura`. The nightly release publishes Linux x86_64 and arm64. On a Mac, install [OrbStack](https://orbstack.dev) or Docker Desktop and run `./run.sh` again: it uses the prebuilt Aura image of the pinned build (`ghcr.io/cybrid-systems/aura:<commit>`) and does not compile. To play without installing Node, use [Run it with Docker](#run-it-with-docker-easiest).
+`AURA_BIN=/path/to/aura` uses a binary you already have. `AURA_VERSION=nightly` follows the newest nightly instead of the pin. `AURA_VERSION=v0.2.7` pins a release. `AURA_OFFLINE=1` does not touch the network. If `vendor/aura` already holds the exact pinned archive, that file is unpacked instead of downloaded. `AURA_VENDOR_DIR` replaces `vendor/aura`. The nightly release publishes Linux x86_64 and arm64. On a Mac, install [OrbStack](https://orbstack.dev) or Docker Desktop and run `./run.sh` again: it uses the prebuilt Aura image of the pinned build (`ghcr.io/cybrid-systems/aura:<commit>`) and does not compile. To play without installing Node, use [Run it with Docker](#run-it-with-docker-easiest).
 
 ## Run it with Docker (easiest)
 
@@ -162,7 +162,7 @@ lumen.toml.example   Commented settings. Copy to lumen.toml.
 
 ## Checks
 
-`./run.sh` unpacks the pinned binary in `vendor/aura` and does not compile. Play leaves the sandbox on. `./run.sh` and the container pass `AURA_SANDBOX` through only when it is already set. Setting it to `off` is a debug escape, not normal play. Preset `dev` grants mutate, read, and write. This nightly does not path-scope `write:out/`, so the game itself only writes under `out/`. `aura test` needs `AURA_SANDBOX=off` and a nightly binary on `PATH`; that CI job pins the nightly in `baseline/aura-baseline.json` and installs it over `ghcr.io/cybrid-systems/aura-ci` ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)). The smoke job installs the same release on a runner without build tools and plays with the sandbox left on.
+`./run.sh` downloads the pinned binary and does not compile. Play leaves the sandbox on. `./run.sh` and the container pass `AURA_SANDBOX` through only when it is already set. Setting it to `off` is a debug escape, not normal play. Preset `dev` grants mutate, read, and write. This nightly does not path-scope `write:out/`, so the game itself only writes under `out/`. `aura test` needs `AURA_SANDBOX=off` and a nightly binary on `PATH`; that CI job pins the nightly in `baseline/aura-baseline.json` and installs it over `ghcr.io/cybrid-systems/aura-ci` ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)). The smoke job installs the same release on a runner without build tools and plays with the sandbox left on.
 
 The nightly tag is rebuilt in place, so the pin moves with it. [`.github/workflows/nightly.yml`](.github/workflows/nightly.yml) runs hourly, gates a moved nightly with `aura test` and the seeded play review, and commits the new pin to `baseline/aura-baseline.json` only when both pass; a nightly that fails the gate is held back and the pin keeps naming the last green one. `python3 scripts/repin-nightly.py` moves the pin by hand the same way.
 
@@ -188,7 +188,7 @@ The nightly tag is rebuilt in place, so the pin moves with it. [`.github/workflo
 | `node scripts/check-voice.mjs` | Soft voice stays on 196 Hz |
 | `node scripts/check-sky.mjs` | Sky body, disc, and venue props step per level |
 | `bash scripts/check-install.sh` | Install from an empty cache, offline reuse |
-| `bash scripts/check-runsh.sh` | `./run.sh` unpacks the shipped pin and serves the page |
+| `bash scripts/check-runsh.sh` | `./run.sh` downloads the pinned archive and serves the page |
 | `bash scripts/check-play.sh` | `./play.sh` questions, hidden key, gitignored env and config |
 | `bash scripts/check-docker.sh` | Image serves the page and the core with no LLM |
 | `bash scripts/check-sandbox.sh` | Play leaves the sandbox on; a denied write does not land |

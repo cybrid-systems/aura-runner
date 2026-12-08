@@ -12,8 +12,9 @@
 # A cached copy is reused while its sha256 matches the release. The cache
 # is ~/.cache/lumen-run (or $XDG_CACHE_HOME/lumen-run, or $AURA_CACHE_DIR).
 # AURA_VERSION pins nightly or a release tag (v0.2.7). AURA_OFFLINE=1
-# never touches the network. The pinned archives also ship in vendor/aura,
-# so the first run with an empty cache does not need the network either.
+# never touches the network. An empty cache downloads the pin named in
+# baseline/aura-baseline.json. Those archives are not stored in git. If
+# vendor/aura already holds that exact file, it is unpacked instead.
 # AURA_DOWNLOAD_BASE replaces the release URL (a mirror, or a directory of
 # tarballs). AURA_FORCE_TOOLS=1 downloads again. AURA_VENDOR_DIR replaces
 # vendor/aura.
@@ -601,8 +602,8 @@ aura_vendor_dir() {
   fi
 }
 
-# The repo ships the pinned archive. An empty cache unpacks that file
-# and does not ask the release, so the first offline start is not an error.
+# Optional local copy of the pin. An empty cache does not have this file
+# in git; it downloads. A matching sha256 here skips the release.
 reuse_vendor_pin() {
   local os="$1" arch="$2" execute="$3" cache="$4" slug="$5" plat="$6"
   local pin name sha root archive slot stamp sum bin

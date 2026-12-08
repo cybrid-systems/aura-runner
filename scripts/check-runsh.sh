@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Clean-cache ./run.sh: unpack the shipped pin, serve the page,
+# Clean-cache ./run.sh: download the pinned archive, serve the page,
 # and do not invoke a C compiler, CMake, or Docker.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -14,7 +14,7 @@ cleanup() {
     kill "$pid" 2>/dev/null || true
     wait "$pid" 2>/dev/null || true
   fi
-  rm -rf "$cache" "$fake"
+  rm -rf "$cache" "$fake" "${AURA_VENDOR_DIR:-}"
   rm -f "$invocations"
 }
 trap cleanup EXIT
@@ -37,6 +37,8 @@ export LUMEN_ENV_FILE=/tmp/no-lumen-env
 export LUMEN_CONFIG=/tmp/no-lumen-toml
 unset MINIMAX_KEY_FILE || true
 unset AURA_BIN AURA_OFFLINE AURA_FORCE_TOOLS AURA_VERSION AURA_DOWNLOAD_BASE
+# The pin is not in git. Ignore any archive left in the checkout.
+export AURA_VENDOR_DIR="$(mktemp -d)"
 
 mkdir -p out
 rm -f out/aura.log out/web.log out/aura.port
@@ -77,13 +79,13 @@ if grep -qi "compil" /tmp/lumen-runsh.err /tmp/lumen-runsh.out; then
   cat /tmp/lumen-runsh.err >&2
   exit 1
 fi
-if ! grep -q "  vendor" /tmp/lumen-runsh.err; then
-  echo "a clean cache should report vendor:" >&2
+if ! grep -q "  download" /tmp/lumen-runsh.err; then
+  echo "a clean cache should report download:" >&2
   cat /tmp/lumen-runsh.err >&2
   exit 1
 fi
-if grep -q "downloading Aura\|Could not reach" /tmp/lumen-runsh.err; then
-  echo "a clean cache still called the release:" >&2
+if grep -q "Could not reach" /tmp/lumen-runsh.err; then
+  echo "a clean cache could not reach the release:" >&2
   cat /tmp/lumen-runsh.err >&2
   exit 1
 fi

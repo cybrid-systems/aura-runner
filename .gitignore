@@ -11,3 +11,5 @@ node_modules/
 lumen.toml
 __pycache__/
 *.pyc
+# Aura pin archives are downloaded from the nightly release. Do not commit them.
+vendor/aura/*.tar.gz
