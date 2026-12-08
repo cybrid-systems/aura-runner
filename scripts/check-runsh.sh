@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Clean-cache ./run.sh: download the pinned archive, serve the page,
+# Clean-cache ./run.sh: download the rolling nightly, serve the page,
 # and do not invoke a C compiler, CMake, or Docker.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"

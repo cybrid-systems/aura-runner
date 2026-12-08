@@ -70,7 +70,7 @@ if [[ "$out" != "$out3" ]]; then
   exit 1
 fi
 
-echo "a cached pin starts when the release host is down" >&2
+echo "a cached copy asks for the latest checksum, then starts when the release is down" >&2
 fake_curl="$(mktemp -d)"
 curl_log="$(mktemp)"
 pin_err="$(mktemp)"
@@ -78,17 +78,17 @@ printf '%s\n' '#!/bin/sh' "echo \"curl \$*\" >> '$curl_log'" 'exit 6' > "$fake_c
 chmod +x "$fake_curl/curl"
 out4="$(PATH="$fake_curl:$PATH" install_aura "$work" 2>"$pin_err")"
 if [[ "$out" != "$out4" ]]; then
-  echo "unreachable release ignored a cached pin: $out4" >&2
+  echo "unreachable release ignored a cached copy: $out4" >&2
   cat "$pin_err" >&2
   exit 1
 fi
-if [[ -s "$curl_log" ]]; then
-  echo "cached pin still contacted the release:" >&2
+if ! grep -q "curl " "$curl_log"; then
+  echo "cached copy did not ask the release for the latest checksum:" >&2
   cat "$curl_log" >&2
   exit 1
 fi
 if grep -q "Could not reach\|Check the network" "$pin_err"; then
-  echo "cached pin still reported a network error:" >&2
+  echo "cached copy still reported a network error:" >&2
   cat "$pin_err" >&2
   exit 1
 fi
@@ -184,10 +184,11 @@ echo "a 403 from the release API still reaches the container fallback" >&2
     echo "403 path did not write the docker wrapper" >&2
     exit 1
   fi
-  # Unless AURA_VERSION picks one, the image is the pinned build, not :nightly.
-  want_image="nightly"
-  if [[ -z "${AURA_VERSION:-}" && -z "${AURA_DOWNLOAD_BASE:-}" ]]; then
-    want_image="$(python3 -c 'import json; print(json.load(open("baseline/aura-baseline.json"))["aura"]["commit_sha"][:9])')"
+  # Default play follows the rolling image, not the CI pin.
+  want_image="$(aura_image_tag)"
+  if [[ "$want_image" != "nightly" ]]; then
+    echo "default image tag is $want_image, wanted nightly" >&2
+    exit 1
   fi
   if ! grep -q "ghcr.io/cybrid-systems/aura:${want_image}\"" "$cache403/aura/nightly/container/aura"; then
     echo "wrapper does not name the image ghcr.io/cybrid-systems/aura:${want_image}" >&2
@@ -250,5 +251,18 @@ if [[ "$(awk 'NF { print $1; exit }' "$pin_sum" | wc -c)" -lt 64 ]]; then
   exit 1
 fi
 rm -f "$pin_sum"
+
+echo "default resolve follows the rolling nightly alias" >&2
+roll_out="$(mktemp)"
+unset AURA_VERSION AURA_DOWNLOAD_BASE || true
+if ! resolve_asset linux arm64 >"$roll_out"; then
+  echo "resolve_asset linux arm64 failed" >&2
+  exit 1
+fi
+if [[ "$(head -n 1 "$roll_out")" != "aura-nightly-linux-arm64.tar.gz" ]]; then
+  echo "default asset is not the rolling alias: $(head -n 1 "$roll_out")" >&2
+  exit 1
+fi
+rm -f "$roll_out" "${AURA_SHA_FILE:-}"
 
 echo "install check ok: $out"

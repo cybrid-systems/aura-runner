@@ -1,23 +1,20 @@
 # Resolve a prebuilt Aura binary. The only stdout is the executable path.
 # Progress and errors go to stderr so command substitution stays one line.
 #
-# Default is the rolling nightly release:
-#   https://github.com/cybrid-systems/aura/releases/download/nightly/
-# Verified asset names (nightly, and the same pattern on vX.Y.Z):
-#   aura-nightly-linux-x86_64.tar.gz
-#   aura-nightly-linux-arm64.tar.gz
-#   aura-<version>-linux-<arch>.tar.gz.sha256 beside each archive
-# macOS and Windows use the same pattern when the release publishes them.
-#
-# A cached copy is reused while its sha256 matches the release. The cache
-# is ~/.cache/lumen-run (or $XDG_CACHE_HOME/lumen-run, or $AURA_CACHE_DIR).
-# AURA_VERSION pins nightly or a release tag (v0.2.7). AURA_OFFLINE=1
-# never touches the network. An empty cache downloads the pin named in
-# baseline/aura-baseline.json. Those archives are not stored in git. If
-# vendor/aura already holds that exact file, it is unpacked instead.
-# AURA_DOWNLOAD_BASE replaces the release URL (a mirror, or a directory of
-# tarballs). AURA_FORCE_TOOLS=1 downloads again. AURA_VENDOR_DIR replaces
-# vendor/aura.
+# Default ./run.sh follows the rolling nightly alias:
+#   https://github.com/cybrid-systems/aura/releases/download/nightly/aura-nightly-linux-<arch>.tar.gz
+# Each online start fetches that alias's .sha256. The cache under
+# ~/.cache/lumen-run (or $XDG_CACHE_HOME/lumen-run, or $AURA_CACHE_DIR)
+# is used only when that published checksum is already stored. A moved
+# checksum is downloaded. Identical bytes are not fetched again.
+# AURA_OFFLINE=1 uses the stamp and never contacts the network.
+# AURA_VERSION=v0.2.7 pins that release. baseline/aura-baseline.json is
+# the CI gate (scripts/install-aura.sh), not the play default.
+# Vendor archives are not in git. A file under vendor/aura is unpacked
+# only when its sha256 matches the CI pin and the network is off.
+# AURA_DOWNLOAD_BASE replaces the release URL. AURA_FORCE_TOOLS=1
+# downloads again and does not fall back to an older cache.
+# AURA_VENDOR_DIR replaces vendor/aura.
 
 AURA_READY_FROM=""
 AURA_READY_VERSION=""
@@ -215,12 +212,11 @@ network_error() {
 
 AURA_PATH_SH_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
-# The build baseline/aura-baseline.json pins: "name sha256", or nothing.
-# Only the default (no AURA_VERSION, no mirror) asks for it. The pin is
-# the last nightly that passed the gate in .github/workflows/nightly.yml,
-# including a core boot with the sandbox on. The rolling nightly can be a
-# build that does not start the game, so a child's ./run.sh takes the pin
-# first. AURA_VERSION=nightly follows the rolling build.
+# CI pin in baseline/aura-baseline.json: "name sha256", or nothing.
+# ./run.sh does not install this. A local archive with this exact sha256
+# can still be unpacked when AURA_OFFLINE=1 and the stamp is missing.
+# AURA_VERSION or AURA_DOWNLOAD_BASE skips the lookup. The hourly gate
+# in .github/workflows/nightly.yml is what moves the pin.
 aura_pinned_asset() {
   local os="$1" arch="$2" baseline
   [[ -z "${AURA_VERSION:-}" && -z "${AURA_DOWNLOAD_BASE:-}" ]] || return 0
@@ -241,24 +237,14 @@ PY
 # Print the asset file name. Leaves its checksum in $AURA_SHA_FILE.
 resolve_asset() {
   local os="$1" arch="$2"
-  local slug base name rc tmp pin
+  local slug base name rc tmp
   slug="$(aura_version_slug)"
   base="$(aura_release_base)"
   tmp="$(mktemp)"
   AURA_SHA_FILE=""
-  pin="$(aura_pinned_asset "$os" "$arch")"
-  if [[ -n "$pin" ]]; then
-    rc=0
-    fetch_to "$base/${pin%% *}.sha256" "$tmp" || rc=$?
-    # The published checksum has to be the pinned one, or the pin is stale.
-    if [[ "$rc" -eq 0 ]] && grep -q "${pin##* }" "$tmp"; then
-      AURA_SHA_FILE="$(mktemp)"
-      mv "$tmp" "$AURA_SHA_FILE"
-      printf '%s\n' "${pin%% *}"
-      return 0
-    fi
-    tmp="$(mktemp)"
-  fi
+  # network: the caller may reuse a stamped cache, then print the error.
+  # Anything else has already explained itself.
+  AURA_RESOLVE_STATUS=""
   while IFS= read -r name; do
     [[ -z "$name" ]] && continue
     rc=0
@@ -273,7 +259,7 @@ resolve_asset() {
     # an asset that was never published, which is not a network failure.
     if [[ "$rc" -ne 8 && "${AURA_FETCH_CODE:-}" != "403" && "${AURA_FETCH_CODE:-}" != "429" ]]; then
       rm -f "$tmp"
-      network_error "$os" "$arch" "$(aura_cache_root)"
+      AURA_RESOLVE_STATUS="network"
       return 1
     fi
   done < <(aura_asset_candidates "$slug" "$os" "$arch")
@@ -315,22 +301,10 @@ use_container() {
   return 0
 }
 
-# Tag of the prebuilt Aura image. The default is the pinned commit, which
-# the release also publishes as an image tag; the rolling :nightly image can
-# be a build that does not start the game (cybrid-systems/aura#5781).
+# Tag of the prebuilt Aura image. Default play follows :nightly.
+# AURA_VERSION=v0.2.7 names that release. The CI pin is not this tag.
 aura_image_tag() {
-  local baseline short=""
-  if [[ -z "${AURA_VERSION:-}" && -z "${AURA_DOWNLOAD_BASE:-}" ]]; then
-    baseline="${AURA_BASELINE:-$AURA_PATH_SH_DIR/../baseline/aura-baseline.json}"
-    if [[ -f "$baseline" ]]; then
-      short="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["aura"]["commit_sha"][:9])' "$baseline" 2>/dev/null || true)"
-    fi
-  fi
-  if [[ "$short" =~ ^[0-9a-f]{9}$ ]]; then
-    printf '%s\n' "$short"
-  else
-    aura_version_slug
-  fi
+  aura_version_slug
 }
 
 write_container_wrapper() {
@@ -399,7 +373,7 @@ pick_asset_from_api() {
       explain_no_native "$os" "$arch" "$tag" "NONE"
       return 1
     fi
-    network_error "$os" "$arch" "$(aura_cache_root)"
+    AURA_RESOLVE_STATUS="network"
     return 1
   fi
   chosen="$(python3 - "$os" "$arch" "$slug" "$body" << 'PY'
@@ -470,7 +444,7 @@ PY
       echo "Aura asset ${chosen} has no .sha256 file, so it was not installed." >&2
       return 1
     fi
-    network_error "$os" "$arch" "$(aura_cache_root)"
+    AURA_RESOLVE_STATUS="network"
     return 1
   fi
   printf '%s\n' "$chosen"
@@ -567,20 +541,17 @@ use_cached_slot() {
   printf '%s\n' "$bin"
 }
 
-# The pin's checksum is already in the repo. A cached bundle of that
-# exact hash is the binary ./run.sh wants, so it can start with no
-# network and without printing a release error. AURA_FORCE_TOOLS still
-# downloads. A missing cache falls through to the release.
-reuse_pinned_cache() {
-  local os="$1" arch="$2" execute="$3" cache="$4" slug="$5" plat="$6"
-  local pin sha slot bin stamp
-  pin="$(aura_pinned_asset "$os" "$arch")"
-  [[ -n "$pin" ]] || return 1
-  sha="${pin##* }"
+# Last checksum this slug stored. Used when an online start cannot read
+# the release. The caller has already tried the rolling alias. This does
+# not prefer the CI pin, and AURA_FORCE_TOOLS does not call it.
+reuse_stamped_cache() {
+  local execute="$1" cache="$2" slug="$3" plat="$4"
+  local sha slot bin stamp
+  stamp="$cache/aura/$slug/$plat/current"
+  [[ -f "$stamp" ]] || return 1
+  sha="$(tr -d '[:space:]' < "$stamp")"
   [[ "$sha" =~ ^[0-9a-fA-F]{64}$ ]] || return 1
   slot="$cache/aura/$slug/$plat/$sha"
-  [[ -d "$slot" ]] || return 1
-  stamp="$cache/aura/$slug/$plat/current"
   if [[ "$execute" == 1 ]]; then
     use_cached_slot "$slot" "cache" || return 1
   else
@@ -589,8 +560,6 @@ reuse_pinned_cache() {
     AURA_READY_FROM="cache"
     printf '%s\n' "$bin"
   fi
-  mkdir -p "$(dirname "$stamp")"
-  printf '%s\n' "$sha" > "$stamp"
   return 0
 }
 
@@ -602,8 +571,9 @@ aura_vendor_dir() {
   fi
 }
 
-# Optional local copy of the pin. An empty cache does not have this file
-# in git; it downloads. A matching sha256 here skips the release.
+# Optional local copy of the CI pin. Not used on an online start: that
+# would keep an old pin ahead of the rolling alias. AURA_OFFLINE=1 unpacks
+# it only when the sha256 matches and the stamp is missing.
 reuse_vendor_pin() {
   local os="$1" arch="$2" execute="$3" cache="$4" slug="$5" plat="$6"
   local pin name sha root archive slot stamp sum bin
@@ -679,19 +649,18 @@ ensure_bundle() {
     return 1
   fi
 
-  if [[ -z "${AURA_FORCE_TOOLS:-}" ]]; then
-    if reuse_pinned_cache "$os" "$arch" "$execute" "$cache" "$slug" "$plat"; then
-      return 0
-    fi
-    if reuse_vendor_pin "$os" "$arch" "$execute" "$cache" "$slug" "$plat"; then
-      return 0
-    fi
-  fi
-
   local asset_out
   asset_out="$(mktemp)"
   if ! resolve_asset "$os" "$arch" >"$asset_out"; then
     rm -f "$asset_out"
+    # The checksum request failed. A stored copy of the last good alias
+    # still starts. AURA_FORCE_TOOLS must download, so it does not land here.
+    if [[ -z "${AURA_FORCE_TOOLS:-}" ]] && reuse_stamped_cache "$execute" "$cache" "$slug" "$plat"; then
+      return 0
+    fi
+    if [[ "${AURA_RESOLVE_STATUS:-}" == "network" ]]; then
+      network_error "$os" "$arch" "$cache"
+    fi
     return 1
   fi
   name="$(head -n 1 "$asset_out")"
