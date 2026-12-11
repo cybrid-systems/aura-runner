@@ -1,0 +1,82 @@
+; Local proposals for every drawn model. The same seed repeats. A
+; phrase the layout cannot clear is not returned. The ant that mixes a
+; local child with a fiber form prefers the higher score.
+(require "std/evo-core" all:)
+(require "lib/model")
+
+(define (show k v)
+  (display k)
+  (display " ")
+  (display v)
+  (newline))
+
+(define (bit ok) (if ok 1 0))
+
+(define rules (rules-of 32.0 11.2 5.0 0.48 0.12 0.12))
+
+(define phrase (model-obstacle 4 0 1 rules))
+(define phrase2 (model-obstacle 4 0 1 rules))
+(show "obstacle"
+      (bit (and (string? phrase)
+                (string=? phrase phrase2)
+                (> (model-obstacle-score phrase rules) 0.0)
+                (not (string-contains? phrase "5.5"))
+                (string=? (model-domain 0) "obstacle")
+                (string=? (model-domain 5) "obstacle"))))
+
+(define rows (hash-ref (check-roster default-pals) "pals"))
+(define npc (model-npc 3 rows #f))
+(define npc-ok (if (string? npc) (check-roster npc) #f))
+(show "npc"
+      (bit (and (string? npc)
+                (string=? npc (model-npc 3 rows #f))
+                (not (string=? npc (roster-text rows #f)))
+                (hash? npc-ok)
+                (hash-ref npc-ok "ok" #f))))
+
+(define hero (model-hero 2 #f))
+(define hero2 (model-hero 2 #f))
+(show "hero"
+      (bit (and (hash? hero)
+                (string=? (hash-ref hero "kind" "") (hash-ref hero2 "kind" ""))
+                (not (string=? (hash-ref hero "kind" "") ""))
+                (not (keeper-plan? hero))
+                (hash-ref (check-pals (hero-src (hash-ref hero "kind" ""))) "ok" #f))))
+
+(define toy (model-thing 6))
+(define toy-check (if (string? toy) (check-thing toy) #f))
+(show "thing"
+      (bit (and (string? toy)
+                (string=? toy (model-thing 6))
+                (not (string=? (model-thing-line 6) (model-thing-line 7)))
+                (hash? toy-check)
+                (hash-ref toy-check "ok" #f))))
+
+(define pool (edsl-boot))
+(define world (model-world 4 pool))
+(define world-check (if (string? world) (edsl-check world) #f))
+(show "world"
+      (bit (and (string? world)
+                (string=? world (model-world 4 pool))
+                (hash? world-check)
+                (hash-ref world-check "ok" #f))))
+
+(define heard "A bright hill. (seq (ground 8) (hurdle 0.4 0.7) (ground 6))")
+(define pulled (model-extract "obstacle" heard))
+(show "extract"
+      (bit (and (string? pulled)
+                (string-prefix? pulled "(seq")
+                (> (model-score "obstacle" pulled rules "") 0.0)
+                (= (model-score "obstacle" pulled rules pulled) 0.0))))
+
+(define picked (model-choose 1
+                             (list (list "(seq a)" 0.2)
+                                   (list "(seq b)" 3.0)
+                                   (list "(seq c)" 0.0))))
+(show "choose" (bit (and (string? picked) (string=? picked "(seq b)"))))
+
+(define ask (model-variant-user "Invent a phrase." "(seq (ground 4))" 1 4))
+(show "fiber"
+      (bit (and (string-contains? ask "fiber 1 of 4")
+                (string-contains? ask "(seq (ground 4)")
+                (string-contains? ask "Change the rhythm."))))

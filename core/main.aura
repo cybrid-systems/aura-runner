@@ -93,6 +93,7 @@
        (require "lib/voice")
        (require "lib/grade")
        (require "lib/dress")
+       (require "lib/model")
        (set! edsl-pool (edsl-boot))
        (set! slow-mods #t)
        (set! slow-step 6)))))
@@ -1885,6 +1886,11 @@
   (set! tune-due #f)
   (set! gate-followups (list))
   (set! next-dream 1500.0)
+  (set! model-at 0.0)
+  (set! model-i 0)
+  (set! cast-open #f)
+  (set! cast-out 0)
+  (set! cast-pending #f)
   (set! motif-next 2500.0)
   (set! scene-next 5000.0)
   (set! pals-next 5000.0)
@@ -2709,28 +2715,27 @@
             (release-slot!)
             #t))))))
 
-; consider, then the pattern string, then its layout, then the hint.
-; Each is its own tick. The pieces that land are the same ones one
-; layout-form call would have produced.
+; The phrase, then its layout, then the hint. Each is its own tick.
+; The phrase is the seeded PSO child. A miss backs off, and does not
+; record a decision on every tick.
 (define dream-open #f)
 (define dream-laid #f)
 (define (dream-open-step!)
   (cond
     ((string=? dream-open "consider")
-     (if (consider-form! "(seq (ground 4.0) (gap 5.5) (ground 4.0))" "" "dream")
-       (begin
-         (load-slow!)
-         (set! dream-phase 1)
-         (set! dream-open "form"))
-       ; A rejected opening must not retry on every tick: reject-form!
-       ; already recorded the ROLLBACK, and a per-tick retry turned one
-       ; bad layout into 340 decisions in 400 ticks (#57). Back off like
-       ; the one-shot opener did.
-       (begin
-         (set! dream-open #f)
-         (set! dream-phase 0)
-         (set! next-dream (+ run-ms 8000.0))
-         #f)))
+     (load-slow!)
+     (let ((form (model-obstacle seed (+ next-id 1) band (rules-hash))))
+       (if (not (string? form))
+         (begin
+           (set! dream-open #f)
+           (set! dream-phase 0)
+           (set! next-dream (+ run-ms 8000.0))
+           #f)
+         (begin
+           (set! dream-form form)
+           (set! dream-phase 1)
+           (set! dream-open "layout")
+           #t))))
     ((string=? dream-open "form")
      (set! dream-form (pattern-form seed (+ next-id 1) band))
      (set! dream-open "layout"))
@@ -3660,6 +3665,317 @@
     #f
     (step-chase!)))
 
+(define (model-gap-ms)
+  (let ((raw (try (getenv "LUMEN_MODEL_GAP_MS") (catch (e) ""))))
+    (let ((n (if (and (string? raw) (> (string-length raw) 0)) (string->number raw) #f)))
+      (if (and (number? n) (> n 0)) (exact->inexact n) 8000.0))))
+
+(define (model-line domain say)
+  (if (and (string? say) (> (string-length say) 0))
+    say
+    (cond
+      ((string=? domain "npc") "A friend looks different")
+      ((string=? domain "hero") "The runner looks different")
+      ((string=? domain "world") "A new world")
+      ((string=? domain "thing") "A new thing came along")
+      (else "A new shape bloomed"))))
+
+(define (model-head text)
+  (let ((s (if (string? text) text "")))
+    (let ((i (string-find s "(")))
+      (let ((head (if (< i 0) s (substring s 0 i))))
+        (let ((line (string-replace (string-replace head "\n" " ") "\r" " ")))
+          (let ((n (string-length line)))
+            (if (> n 80) (substring line 0 80) line)))))))
+
+(define (model-sys domain)
+  (cond
+    ((or (string=? domain "npc") (string=? domain "hero")) PALS-SYS)
+    ((string=? domain "world") BIOME-SYS)
+    (else SYS)))
+
+(define (model-user domain)
+  (cond
+    ((string=? domain "npc") (llm-prompt "pals"))
+    ((string=? domain "hero")
+     (string-append "The runner is now " (runner-kind)
+                    ". Change the runner. Reply with one short sentence, then one (hero KIND R G B). Keep every friend."))
+    ((string=? domain "world")
+     (string-append "Invent a different bright place. Current id is " biome-now
+                    ". Start with one short sentence, then one (biome ...) form."))
+    (else (llm-prompt "motif"))))
+
+(define (model-current domain)
+  (cond
+    ((string=? domain "obstacle") motif-now)
+    ((string=? domain "world") (if (string? edsl-form) edsl-form ""))
+    ((string=? domain "thing") "")
+    (else pals-now)))
+
+(define (model-local-form domain)
+  (cond
+    ((string=? domain "obstacle")
+     (model-obstacle seed (+ next-id 1) band (rules-hash)))
+    ((string=? domain "npc")
+     (model-npc (floor run-ms) pals-rows hero-now))
+    ((string=? domain "hero")
+     (let ((next (model-hero (floor run-ms) hero-now)))
+       (if (hash? next) (roster-text pals-rows next) #f)))
+    ((string=? domain "world")
+     (if biome-pin #f (model-world (+ seed (floor level-n)) edsl-pool)))
+    (else #f)))
+
+(define (model-install-world! form say)
+  (if (or biome-pin (not (string? form)) (= (string-length form) 0)
+          (and (string? edsl-form) (string=? form edsl-form)))
+    #f
+    (if (and llm-slot (not (channel:try-recv llm-slot)))
+      (begin (set! cast-pending (list "world" form say)) #f)
+      (begin
+        (set! slot-mine #t)
+        (set! trial-open #t)
+        (let ((gate (try (edsl-gate form) (catch (e) #f))))
+          (set! trial-open #f)
+          (if (and (hash? gate) (string=? (hash-ref gate "verdict" "") "WAIT"))
+            (begin
+              (release-slot!)
+              (set! cast-pending (list "world" form say))
+              #f)
+            (begin
+              (if (and (hash? gate) (string=? (hash-ref gate "verdict" "") "KEEP"))
+                (begin
+                  (edsl-remember! form (hash-ref gate "id" ""))
+                  (edsl-enter-look form)
+                  (note! "KEEP" "fair" "biome" say "world")
+                  (release-slot!)
+                  #t)
+                (begin
+                  (note! "ROLLBACK"
+                         (if (hash? gate) (hash-ref gate "why" "trial") "trial")
+                         "biome" (world-stay) "world")
+                  (release-slot!)
+                  #f)))))))))
+
+; A local thing waits for the next stretch. The trial is the same door
+; a chat round uses. Jump and slide are not in this catalog, so the
+; fairness check does not walk the autopilot.
+(define (model-stage-thing! form say)
+  (if (or (not (string? form)) (hash? thing-staged) (not (publish-claim!)))
+    #f
+    (let ((r (try
+               (let ((checked (check-thing form)))
+                 (if (not (and (hash? checked) (hash-ref checked "ok" #f)))
+                   #f
+                   (let ((fair (thing-fair (hash-ref checked "role" "")
+                                           (hash-ref checked "size" 0.0)
+                                           (rules-hash))))
+                     (if (not (and (hash? fair) (hash-ref fair "fair" #f)))
+                       #f
+                       (let ((cand (evo:candidate form
+                                                  (hash "id" (string-append "m" (int-str cast-gen))
+                                                        "target" "thing-form"))))
+                         (set! trial-open #t)
+                         (let ((trial (try (evo:trial cand
+                                                      (hash "timeout-ms" 1500
+                                                            "apply" (lambda (c) #t)
+                                                            "evaluate"
+                                                            (lambda (c)
+                                                              (hash "status" "ok"
+                                                                    "objectives" (hash "fair" 1.0 "score" 1.0)
+                                                                    "constraints"
+                                                                    (hash "budget" (hash-ref fair "budget" 1.0)
+                                                                          "geometry" (hash-ref fair "geometry" 1.0)
+                                                                          "reachable" 0.0 "safe" 0.0)
+                                                                    "behavior" (hash "band" (exact->inexact band))))))
+                                           (catch (e) #f))))
+                           (set! trial-open #f)
+                           (if (and trial (evo:trial-ok? trial) (evo:feasible? trial))
+                             (begin
+                               (set! thing-gen (+ thing-gen 1))
+                               (set! thing-staged
+                                     (hash "form" (hash-ref checked "form" form)
+                                           "checked" checked
+                                           "say" say
+                                           "score" 1.0
+                                           "variant" 0
+                                           "passed" 1
+                                           "got" 1
+                                           "gen" thing-gen))
+                               (set! thing-chosen-at (now-ms))
+                               (evolve-note-thing! (hash-ref checked "form" form))
+                               #t)
+                             #f)))))))
+               (catch (e) #f))))
+      (publish-release!)
+      r)))
+
+(define (model-install! domain form say)
+  (cond
+    ((or (not (string? form)) (= (string-length form) 0)) #f)
+    ((string=? domain "obstacle")
+     (if (string=? form motif-now) #f (consider-form! form say)))
+    ((or (string=? domain "npc") (string=? domain "hero"))
+     (consider-pals! form say))
+    ((string=? domain "world")
+     (model-install-world! form say))
+    ((string=? domain "thing")
+     (model-stage-thing! form say))
+    (else #f)))
+
+(define (cast-ready?)
+  (and llm-on cast-jobs cast-res (not cast-open) (not thing-open)
+       (not wish-flight) (not wish-queued) (not wish-wait)))
+
+(define (cast-start! domain)
+  (if (not (cast-ready?))
+    #f
+    (let ((n (thing-fibers))
+          (parent (model-local-form domain))
+          (timeout-s (+ 2.0 (/ (thing-deadline-ms) 1000.0)))
+          (t0 (now-ms)))
+      (set! cast-gen (+ cast-gen 1))
+      (set! cast-open #t)
+      (set! cast-domain domain)
+      (set! cast-local (if (string? parent) parent ""))
+      (set! cast-rows (list))
+      (set! cast-asked n)
+      (set! cast-out n)
+      (set! cast-t0 t0)
+      (let ((gen cast-gen)
+            (user (model-user domain))
+            (sys (model-sys domain)))
+        (let loop ((i 0))
+          (if (< i n)
+            (begin
+              (channel:send cast-jobs
+                            (list gen i
+                                  (model-variant-user user parent i n)
+                                  sys
+                                  (thing-variant-temp i)
+                                  timeout-s
+                                  t0))
+              (loop (+ i 1)))
+            #t))))))
+
+(define (cast-gather rules current)
+  (let loop ((xs cast-rows) (acc (list)))
+    (if (or (not (pair? xs)) (null? xs))
+      (let ((local (if (and (string? cast-local) (> (string-length cast-local) 0))
+                     (let ((s (model-score cast-domain cast-local rules current)))
+                       (if (> s 0.0)
+                         (cons (list cast-local s (model-line cast-domain "")) acc)
+                         acc))
+                     acc)))
+        (reverse local))
+      (let* ((row (car xs))
+             (content (if (string? (list-ref row 4)) (list-ref row 4) ""))
+             (form (model-extract cast-domain content))
+             (score (if (string? form) (model-score cast-domain form rules current) 0.0)))
+        (if (and (string? form) (> score 0.0))
+          (loop (cdr xs) (cons (list form score (model-head content)) acc))
+          (loop (cdr xs) acc))))))
+
+(define (cast-say-of triples form)
+  (let loop ((xs triples))
+    (if (or (not (pair? xs)) (null? xs))
+      ""
+      (if (and (string? form) (string=? (car (car xs)) form))
+        (let ((say (list-ref (car xs) 2)))
+          (if (string? say) say ""))
+        (loop (cdr xs))))))
+
+(define (cast-pairs triples)
+  (let loop ((xs triples) (acc (list)))
+    (if (or (not (pair? xs)) (null? xs))
+      (reverse acc)
+      (loop (cdr xs) (cons (list (car (car xs)) (car (cdr (car xs)))) acc)))))
+
+(define (cast-close!)
+  (let* ((domain cast-domain)
+         (triples (cast-gather (rules-hash) (model-current domain)))
+         (best (model-choose (+ seed cast-gen) (cast-pairs triples))))
+    (set! cast-open #f)
+    (set! cast-rows (list))
+    (if (string? best)
+      (set! cast-pending (list domain best (model-line domain (cast-say-of triples best))))
+      #f)))
+
+(define (cast-finish!)
+  (if (not (and (pair? cast-pending)
+                (pair? (cdr cast-pending))
+                (pair? (cdr (cdr cast-pending)))
+                (string? (car cast-pending))
+                (string? (car (cdr cast-pending)))))
+    #f
+    (if (or (> dream-phase 0) dream-open (> hold-phase 0) (> card-phase 0)
+            (> primer-phase 0) (chat-open?) trial-open (llm-posting?))
+      #f
+      (let ((domain (car cast-pending))
+            (form (car (cdr cast-pending)))
+            (say (car (cdr (cdr cast-pending)))))
+        (set! cast-pending #f)
+        (model-install! domain form say)))))
+
+(define (model-apply-thing!)
+  (let ((line (model-thing-line (floor run-ms))))
+    (cond
+      ((and llm-on thing-res thing-jobs (not thing-open) (not (hash? thing-staged)))
+       (thing-start! line))
+      ((or thing-open (hash? thing-staged)) #f)
+      (else
+       (let ((form (compose-thing line)))
+         (if (not (string? form))
+           #f
+           (let ((checked (check-thing form)))
+             (if (and (hash? checked) (hash-ref checked "ok" #f))
+               (model-stage-thing! form
+                                   (model-line "thing"
+                                               (compose-line (hash-ref checked "name" "")
+                                                             wish-locale)))
+               #f))))))))
+
+(define (model-apply-local! domain)
+  (let ((form (model-local-form domain)))
+    (if (string? form)
+      (model-install! domain form (model-line domain ""))
+      #f)))
+
+; One domain a turn. Obstacles offline stay with the dream. With a
+; model, this turn asks the cast fibers and the ant picks after they
+; answer. LUMEN_SKIP_DREAM leaves the clocked asks on their own workers.
+(define (maybe-model!)
+  (if (or (env-on? "LUMEN_SKIP_DREAM")
+          (not (player-alive? player))
+          (< run-ms 1500.0)
+          (chat-open?)
+          trial-open
+          (> hold-phase 0)
+          (> card-phase 0)
+          (> dream-phase 0)
+          dream-open
+          (> primer-phase 0)
+          (> chase-phase 0)
+          wish-flight wish-queued wish-wait
+          thing-open
+          cast-open
+          (and (> model-at 0.0) (< (- run-ms model-at) (model-gap-ms))))
+    (cast-finish!)
+    (begin
+      (load-slow!)
+      ; One install or one new search. A finished cast and the next
+      ; domain both call evo:trial, and they do not share this tick.
+      (set! model-at run-ms)
+      (if (pair? cast-pending)
+        (cast-finish!)
+        (let ((arm (model-domain model-i)))
+          (set! model-i (+ model-i 1))
+          (cond
+            ((string=? arm "thing") (model-apply-thing!))
+            ((and (string=? arm "world") biome-pin) #f)
+            ((and (string=? arm "obstacle") (not (cast-ready?))) #f)
+            ((cast-ready?) (cast-start! arm))
+            (else (model-apply-local! arm))))))))
+
 (define (maybe-dream!)
   (if (or tick-built dream-open (env-on? "LUMEN_SKIP_DREAM") (> hold-phase 0) (> card-phase 0) (> primer-phase 0) (llm-posting?) (chat-open?))
     #f
@@ -4436,6 +4752,22 @@
 ; Jobs for the pool spawned before boot. (gen i text role band t0 timeout)
 (define thing-jobs #f)
 (define thing-gen 0)
+; The cast is the multi-fiber chat for a phrase, a friend, the runner,
+; or a world. Thing rounds keep their own pool. Both are armed before
+; the boot publish, and only when a key is configured.
+(define cast-jobs #f)
+(define cast-res #f)
+(define cast-open #f)
+(define cast-gen 0)
+(define cast-domain "")
+(define cast-local "")
+(define cast-rows (list))
+(define cast-out 0)
+(define cast-asked 0)
+(define cast-t0 0.0)
+(define cast-pending #f)
+(define model-at 0.0)
+(define model-i 0)
 (define thing-open #f)
 (define thing-t0 0.0)
 ; The round's gate inputs. The worker rows can lose their score and
@@ -4695,6 +5027,56 @@
     (thing-job-run (channel:recv thing-jobs))
     (loop)))
 
+; One chat. The job is a list of atoms: gen, variant, user, system,
+; temperature, timeout seconds, and the host's start time. The reply is
+; gen, variant, elapsed ms, 1 or 0, and the text. No hash crosses the
+; channel.
+(define (cast-one job)
+  (if (not (and (pair? job) (>= (length job) 7)
+                (number? (list-ref job 0))
+                (string? (list-ref job 2))
+                (string? (list-ref job 3))))
+    #f
+    (let ((gen (list-ref job 0))
+          (i (list-ref job 1))
+          (user (list-ref job 2))
+          (sys (list-ref job 3))
+          (temp (list-ref job 4))
+          (timeout-s (list-ref job 5))
+          (t0 (list-ref job 6)))
+      (let ((ans (try (thing-chat sys user temp timeout-s (thing-endpoint))
+                      (catch (e) #f))))
+        (let ((ok (and (hash? ans) (hash-ref ans "ok" #f)))
+              (content (if (and (hash? ans) (string? (hash-ref ans "content" #f)))
+                         (hash-ref ans "content")
+                         ""))
+              (ms (if (and (number? t0) (> t0 0.0)) (- (now-ms) t0) 0.0)))
+          (channel:send cast-res (list gen i ms (if ok 1 0) content)))))))
+
+(define (cast-pool-worker)
+  (let loop ()
+    (try (fiber:yield) (catch (e) #f))
+    (cast-one (channel:recv cast-jobs))
+    (loop)))
+
+(define (cast-drain!)
+  (let loop ()
+    (let ((m (channel:try-recv cast-res)))
+      (if (and m (pair? m) (>= (length m) 5))
+        (begin
+          (if (and (number? (list-ref m 0)) (= (list-ref m 0) cast-gen))
+            (set! cast-out (max 0 (- cast-out 1)))
+            #f)
+          (if (and cast-open
+                   (number? (list-ref m 0))
+                   (= (list-ref m 0) cast-gen)
+                   (number? (list-ref m 2))
+                   (<= (list-ref m 2) (thing-deadline-ms)))
+            (set! cast-rows (append cast-rows (list m)))
+            #f)
+          (loop))
+        #f))))
+
 ; The pool was spawned before boot. A fiber:spawn after the boot publish
 ; returns an id and the body never runs on this pin, so a wish only
 ; enqueues.
@@ -4763,12 +5145,25 @@
     (begin
       ; http-post in a worker only moves while this fiber yields, the same
       ; as the phrase workers. One yield a tick while any worker is out.
-      (if (> thing-out 0) (thing-share!) #f)
+      (if (or (> thing-out 0) (> cast-out 0)) (thing-share!) #f)
       (if (> thing-out 0) (thing-drain!) #f)
+      (if (> cast-out 0) (cast-drain!) #f)
       (if (and thing-open
                (or (>= (length thing-rows) thing-asked)
                    (> (- (now-ms) thing-t0) (thing-deadline-ms))))
         (thing-close!)
+        #f)
+      ; Close only after every fiber has left http-post. A deadline with
+      ; someone still out drops the round instead of opening a trial
+      ; beside that call.
+      (if (and cast-open
+               (or (<= cast-out 0)
+                   (> (- (now-ms) cast-t0) (thing-deadline-ms))))
+        (if (> cast-out 0)
+          (begin (set! cast-open #f) (set! cast-out 0) #f)
+          (if (or (chat-open?) trial-open)
+            #f
+            (cast-close!)))
         #f))))
 
 (define (thing-judged-info j)
@@ -4830,6 +5225,9 @@
 
 (define (thing-close-body!)
   (set! thing-open #f)
+  ; The close is the trial. The next automatic domain waits a full gap
+  ; so this tick does not open a second one.
+  (set! model-at run-ms)
   (let* ((rows (thing-in-time thing-rows thing-t0 (+ thing-t0 (thing-deadline-ms))))
          (rows2 (if (null? rows) thing-rows rows))
          (judged (map thing-rejudge rows2))
@@ -6483,6 +6881,7 @@
           (dream-open (dream-open-step!))
           ((= chase-phase 2) (chase-seal-step!))
           ((maybe-dream!) #t)
+          ((maybe-model!) #t)
           (else (maybe-guests!)))))))
 
 (define (on-cards c msg)
@@ -7294,6 +7693,8 @@
       (set! edsl-res (channel:create 2))
       (set! thing-res (channel:create 16))
       (set! thing-jobs (channel:create 16))
+      (set! cast-res (channel:create 16))
+      (set! cast-jobs (channel:create 16))
       (set! arm-ready (channel:create 16))
       (arm-one motif-fiber)
       (arm-one scene-fiber)
@@ -7302,9 +7703,12 @@
       (let ((n (thing-fibers)))
         (let spawn-loop ((i 0))
           (if (< i n)
-            (begin (arm-one thing-pool-worker) (spawn-loop (+ i 1)))
+            (begin
+              (arm-one thing-pool-worker)
+              (arm-one cast-pool-worker)
+              (spawn-loop (+ i 1)))
             #f))
-        (let wait-loop ((k 0) (need (+ 4 n)))
+        (let wait-loop ((k 0) (need (+ 4 (* n 2))))
           (if (< k need)
             (begin (channel:recv arm-ready) (wait-loop (+ k 1) need))
             #f)))

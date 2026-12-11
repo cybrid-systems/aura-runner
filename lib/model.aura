@@ -1,0 +1,249 @@
+; One seeded proposal for a model the run can draw: an obstacle phrase,
+; a friend, the runner, a thing, or a world. PSO and ant come from
+; std/swarm through lib/evolve. This file does not call evo:trial, does
+; not spawn a fiber, and does not rebind physics. The tick mixes a local
+; child with the forms the chat fibers return, then the existing gate
+; is the only install.
+(require "std/string" all:)
+(require "lib/evolve")
+(require "lib/gen")
+(require "lib/pals")
+(require "lib/thing")
+(require "lib/edsl")
+
+(define model-domains
+  (list "obstacle" "npc" "hero" "thing" "world"))
+
+(define model-hero-kinds
+  (list "kitten" "bunny" "bird" "butterfly" "frog" "duck" "puppy" "fox" "turtle" "bee"))
+
+; Bright toys the local step can draw with no model. Jump and slide
+; stay with the chat fibers: their fairness walk is the autopilot.
+(define model-thing-lines
+  (list "画一条龙" "一座粉色的房子" "画个机器人" "一朵云"
+        "一颗星星" "一朵花" "一艘船" "一条鱼"))
+
+(define (model-domain i)
+  (evolve-nth model-domains (modulo (evolve-seed i) (evolve-len model-domains))))
+
+(define (model-clamp x lo hi)
+  (let ((n (if (number? x) (exact->inexact x) lo)))
+    (cond
+      ((< n lo) lo)
+      ((> n hi) hi)
+      (else n))))
+
+; A swarm knob is -1..1. Map it into a closed meter range.
+(define (model-unit x lo hi)
+  (let ((t (model-clamp (if (number? x) x 0.0) -1.0 1.0)))
+    (+ lo (* (* (+ t 1.0) 0.5) (- hi lo)))))
+
+(define (model-fair-obstacle? laid)
+  (and (hash? laid)
+       (<= (hash-ref laid "geometry" 1.0) 0.0)
+       (<= (hash-ref laid "budget" 1.0) 0.0)
+       (>= (hash-ref laid "margin" 0.0) 0.25)
+       (> (hash-ref laid "x1" 0.0) 0.0)))
+
+(define (model-obstacle-score form rules)
+  (if (not (string? form))
+    0.0
+    (let ((laid (layout-form form rules)))
+      (if (model-fair-obstacle? laid)
+        (+ 1.0 (hash-ref laid "margin" 0.0))
+        0.0))))
+
+(define (model-nudge-spec sp h w)
+  (cond
+    ((and (pair? sp) (string? (car sp)) (string=? (car sp) "hurdle"))
+     (let ((width (spec-num sp 2 0.7))
+           (style (spec-sym sp 3)))
+       (if (string? style)
+         (list "hurdle" h width style)
+         (list "hurdle" h width))))
+    ((and (pair? sp) (string? (car sp)) (string=? (car sp) "gap"))
+     (list "gap" w))
+    (else sp)))
+
+(define (model-nudge specs h w)
+  (let loop ((ss specs) (acc (list)))
+    (if (or (not (pair? ss)) (null? ss))
+      (reverse acc)
+      (loop (cdr ss) (cons (model-nudge-spec (car ss) h w) acc)))))
+
+(define (model-phrase specs h w)
+  (if (or (not (pair? specs)) (null? specs))
+    #f
+    (string-append "(seq" (specs-src (model-nudge specs h w)) ")")))
+
+; The band's seeded phrase, then one PSO step on hurdle height and gap
+; width. A nudge that the layout refuses loses to the phrase itself.
+(define (model-obstacle seed band index rules)
+  (let* ((base (pattern-form seed index band))
+         (parsed (sexp-parse base))
+         (specs (if parsed (specs-of-form parsed) #f))
+         (base-score (model-obstacle-score base rules))
+         (ind (if specs
+                (evolve-pso (+ (evolve-seed seed) (evolve-seed index) 3) 2 3
+                            (lambda (knob)
+                              (if (not (and (pair? knob) (pair? (cdr knob))
+                                            (number? (car knob)) (number? (car (cdr knob)))))
+                                0.0
+                                (let ((form (model-phrase specs
+                                                          (model-unit (car knob) 0.22 0.82)
+                                                          (model-unit (car (cdr knob)) 0.55 1.7))))
+                                  (if (string? form) (model-obstacle-score form rules) 0.0)))))
+                #f))
+         (nudged (if (and specs (pair? ind) (pair? (cdr ind))
+                          (number? (car ind)) (number? (car (cdr ind))))
+                   (model-phrase specs
+                                 (model-unit (car ind) 0.22 0.82)
+                                 (model-unit (car (cdr ind)) 0.55 1.7))
+                   #f))
+         (nscore (if (string? nudged) (model-obstacle-score nudged rules) 0.0)))
+    (if (and (string? nudged) (> nscore base-score) (> nscore 0.0))
+      nudged
+      (if (> base-score 0.0) base #f))))
+
+; Restyle the newest friend, then pick a motion with the ant. The roster
+; does not grow. #f means this seed would not change the line.
+(define (model-npc seed rows hero)
+  (let* ((cur (if (pair? rows) rows (list)))
+         (next (tune-motion (evolve-rows cur) seed))
+         (text (roster-text next hero))
+         (prev (roster-text cur hero)))
+    (if (or (not (string? text)) (string=? text prev))
+      #f
+      (let ((got (check-roster text)))
+        (if (and (hash? got) (hash-ref got "ok" #f)) text #f)))))
+
+; A look other than the one the runner already wears. The light-keeper
+; is the empty kind. The checker is the only accept.
+(define (model-hero seed hero)
+  (let ((cur (if (and (hash? hero) (string? (hash-ref hero "kind" #f)))
+               (hash-ref hero "kind")
+               "")))
+    (let ((best (evolve-ant (+ (evolve-seed seed) 5) model-hero-kinds
+                             (lambda (kind)
+                               (if (or (not (string? kind)) (string=? kind cur))
+                                 0.0
+                                 (let ((got (check-pals (hero-src kind))))
+                                   (if (and (hash? got) (hash-ref got "ok" #f)
+                                            (hash? (hash-ref got "hero" #f))
+                                            (not (keeper-plan? (hash-ref got "hero" #f))))
+                                     1.0
+                                     0.0)))))))
+      (if (and (string? best) (not (string=? best cur)))
+        (let ((got (check-pals (hero-src best))))
+          (if (and (hash? got) (hash-ref got "ok" #f))
+            (hash-ref got "hero" #f)
+            #f))
+        #f))))
+
+(define (model-thing-line seed)
+  (let* ((n (evolve-len model-thing-lines))
+         (prefer (evolve-nth model-thing-lines (modulo (evolve-seed seed) n)))
+         (best (evolve-ant (+ (evolve-seed seed) 9) model-thing-lines
+                            (lambda (line)
+                              (if (not (and (string? line) (string? (compose-thing line))))
+                                0.0
+                                (if (and (string? prefer) (string=? line prefer)) 1.4 1.0))))))
+    (if (string? best)
+      best
+      (if (string? prefer) prefer (car model-thing-lines)))))
+
+; The picture compose-thing already accepts. The ant only chooses which
+; bright line to draw. A later chat round may replace it.
+(define (model-thing seed)
+  (compose-thing (model-thing-line seed)))
+
+; One PSO step on light, fog, and density, and one ant step on the
+; world's credits. edsl-evolve owns that search. #f when the pool is empty.
+(define (model-world seed pool)
+  (edsl-evolve (if (pair? pool) pool (list)) (evolve-seed seed)))
+
+(define (model-balanced s mark)
+  (extract-balanced s mark))
+
+(define (model-extract kind text)
+  (let ((mark (cond
+                ((string=? kind "obstacle") "(seq")
+                ((string=? kind "npc") "(pals")
+                ((string=? kind "hero") "(hero")
+                ((string=? kind "thing") "(thing")
+                (else "(biome"))))
+    (let ((hit (model-balanced text mark)))
+      (cond
+        (hit hit)
+        ((string=? kind "npc") (model-balanced text "(pal"))
+        ((string=? kind "hero") (model-balanced text "(pals"))
+        (else #f)))))
+
+; 0 loses. A phrase the layout cannot clear, a roster the checker
+; refuses, and a copy of the current line all stay at 0 so the ant
+; cannot pick them.
+(define (model-score kind form rules current)
+  (cond
+    ((or (not (string? form)) (= (string-length form) 0)) 0.0)
+    ((and (string? current) (string=? form current)) 0.0)
+    ((string=? kind "obstacle") (model-obstacle-score form rules))
+    ((or (string=? kind "npc") (string=? kind "hero"))
+     (let ((got (check-roster form)))
+       (if (and (hash? got) (hash-ref got "ok" #f)) 1.0 0.0)))
+    ((string=? kind "thing")
+     (let ((got (check-thing form)))
+       (if (and (hash? got) (hash-ref got "ok" #f)) 1.0 0.0)))
+    ((string=? kind "world")
+     (let ((got (edsl-check form)))
+       (if (and (hash? got) (hash-ref got "ok" #f)) 1.0 0.0)))
+    (else 0.0)))
+
+(define (model-keep-scored rows)
+  (let loop ((xs rows) (acc (list)))
+    (if (or (not (pair? xs)) (null? xs))
+      (reverse acc)
+      (let ((row (car xs)))
+        (if (and (pair? row) (pair? (cdr row)) (string? (car row))
+                 (number? (car (cdr row))) (> (car (cdr row)) 0.0))
+          (loop (cdr xs) (cons row acc))
+          (loop (cdr xs) acc))))))
+
+(define (model-score-of rows form)
+  (let loop ((xs rows))
+    (if (or (not (pair? xs)) (null? xs))
+      0.0
+      (if (and (string? form) (string=? (car (car xs)) form))
+        (car (cdr (car xs)))
+        (loop (cdr xs))))))
+
+; rows are (form score). The ant sees at most seven, which is the
+; pheromone table. The local child and the fiber forms share this pick.
+(define (model-choose seed rows)
+  (let ((live (model-keep-scored rows)))
+    (let ((use (evolve-keep (let loop ((xs live) (acc (list)))
+                              (if (or (not (pair? xs)) (null? xs))
+                                (reverse acc)
+                                (loop (cdr xs) (cons (car (car xs)) acc))))
+                            7)))
+      (if (null? use)
+        #f
+        (let ((best (evolve-ant (evolve-seed seed) use
+                                (lambda (form) (model-score-of live form)))))
+          (if (and (string? best) (> (model-score-of live best) 0.0))
+            best
+            #f))))))
+
+; The line a fiber reads. The parent is the local child, so the chats
+; are answering the same search instead of starting from nothing.
+(define (model-variant-user user parent i n)
+  (string-append
+    (if (string? user) user "")
+    " Parent: " (if (and (string? parent) (> (string-length parent) 0)) parent "none")
+    ". You are fiber " (number->string (if (number? i) i 0))
+    " of " (number->string (if (and (number? n) (> n 0)) n 1))
+    ". Propose a different child. "
+    (cond
+      ((and (number? i) (= i 0)) "Stay close to the parent.")
+      ((and (number? i) (= i 1)) "Change the rhythm.")
+      ((and (number? i) (= i 2)) "Change the colours and the shapes.")
+      (else "Try a bolder legal variant."))))

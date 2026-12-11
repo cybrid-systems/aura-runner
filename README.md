@@ -81,7 +81,7 @@ A world, the runner, or a phrase is proposed while the run stays up. `evo:trial`
 
 The sky step is `lib/sky.aura`: a pure function of `(seed, level)`, so the same run repeats and a resume or a rewind lands on the level's own look without saving it.
 
-A thing round, and a friend who is already here, each take one small seeded step beside the tick before the same KEEP. When a world is proposed, light, fog, and particle density can move by PSO, and particle kind, surface, and props are ant credits. The friend's motion is chosen from the same motion list, which only moves the picture. The search reads the local check only, one generation at a time, and leaves the physics step alone. One `evo:trial` still decides what is installed.
+Obstacles, friends, the runner, things, and the world each take one seeded swarm step on their own turn. PSO nudges a phrase's hurdle height and gap width. An ant retunes a friend's motion or picks the runner's look. An ant picks a bright thing. A world still moves light, fog, and density by PSO, and particle kind, surface, and props stay ant credits. With a key, that turn also asks several fibers. Each fiber sees the local child and answers on its own. One ant step then picks among those replies and the local child. The search reads the local check only, one generation at a time, and leaves the physics step alone. One `evo:trial` still decides what is installed. A city the child named is left alone. The garden scene is still not asked on a clock. Without a key, the obstacle step stays on the offline dream, and the other four still take their local step.
 
 The form in [`lib/edsl.aura`](lib/edsl.aura):
 
