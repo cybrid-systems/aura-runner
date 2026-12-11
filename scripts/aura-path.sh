@@ -712,6 +712,13 @@ ensure_bundle() {
   if ! fetch_to "$(aura_release_base)/$name" "$archive" progress; then
     rm -rf "$tmp"
     rm -f "$AURA_SHA_FILE"
+    # The checksum was read, then the archive transfer died. A stored
+    # copy of the last good alias still starts. AURA_FORCE_TOOLS must
+    # download, so it does not land here.
+    if [[ -z "${AURA_FORCE_TOOLS:-}" ]] && reuse_stamped_cache "$execute" "$cache" "$slug" "$plat"; then
+      echo "The release download stopped. Using the cached Aura build." >&2
+      return 0
+    fi
     if [[ "${AURA_FETCH_KIND:-}" == "missing" ]]; then
       echo "The checksum was published but ${name} is missing from the release." >&2
     else

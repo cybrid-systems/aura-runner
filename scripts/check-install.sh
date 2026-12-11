@@ -95,6 +95,42 @@ fi
 rm -rf "$fake_curl"
 rm -f "$pin_err" "$curl_log"
 
+echo "a cached copy still starts when the archive transfer dies" >&2
+body_err="$(mktemp)"
+body_out="$(mktemp)"
+(
+  fetch_to() {
+    local url="$1" dest="$2"
+    case "$url" in
+      *.sha256)
+        printf '%s  %s\n' \
+          "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef" \
+          "aura-nightly-linux-arm64.tar.gz" > "$dest"
+        return 0
+        ;;
+    esac
+    AURA_FETCH_KIND=network
+    return 1
+  }
+  install_aura "$work" >"$body_out" 2>"$body_err"
+)
+if [[ "$(tr -d '\r' < "$body_out")" != "$out" ]]; then
+  echo "archive failure ignored a cached copy: $(cat "$body_out")" >&2
+  cat "$body_err" >&2
+  exit 1
+fi
+if ! grep -q "Using the cached Aura build" "$body_err"; then
+  echo "archive failure did not say it was using the cache:" >&2
+  cat "$body_err" >&2
+  exit 1
+fi
+if grep -q "Could not reach\|Check the network" "$body_err"; then
+  echo "archive failure still reported a network error:" >&2
+  cat "$body_err" >&2
+  exit 1
+fi
+rm -f "$body_err" "$body_out"
+
 echo "an empty cache with no local archive calls the release" >&2
 fresh="$(mktemp -d)"
 fresh_curl="$(mktemp -d)"
