@@ -4787,6 +4787,12 @@
 (define llm-proxy-on #f)
 (define llm-replies (hash))
 (define llm-ask-id 0)
+; One reply channel per worker, created on the host before spawn.
+; channel:create yields, so a worker must not create its own: that
+; returns to the scheduler before llm-ask is sent, and the tick's one
+; yield can be spent on another fiber. Slots: motif, scene, pals,
+; biome, then one per thing fiber, then one per cast fiber.
+(define llm-wakes #f)
 ; id -> channel. The worker blocks on it. A yield loop here retained a
 ; frame per spin and, once the reply was late, filled the arena.
 (define llm-waiters (hash))
@@ -4905,13 +4911,38 @@
             "content" (hash-ref r "content" ""))
       (hash "ok" #f "error" "timeout" "content" ""))))
 
-(define (proxy-ask model max-tokens temp timeout-s sys user)
-  ; channel:create yields. Bind the id before that call, or the next
-  ; worker reads the counter and both end up waiting on one slot.
+(define (phrase-slot kind)
+  (cond
+    ((string=? kind "scene") 1)
+    ((string=? kind "pals") 2)
+    ((string=? kind "biome") 3)
+    (else 0)))
+
+(define (thing-slot i)
+  (+ 4 i))
+
+(define (cast-slot i)
+  (+ 4 (thing-fibers) i))
+
+(define (wake-at slot)
+  (if (and (number? slot) (pair? llm-wakes))
+    (list-ref llm-wakes slot)
+    #f))
+
+(define (proxy-ask model max-tokens temp timeout-s sys user slot)
+  ; Bind the id before any yield. A host-made channel does not yield
+  ; here, so this fiber sends llm-ask before it waits. Drain a stale
+  ; wake from the previous ask on the same slot. Registered before the
+  ; send, so a reply that lands inside send is already queued.
   (let* ((id (begin
                (set! llm-ask-id (+ llm-ask-id 1))
                (number->string llm-ask-id)))
-         (ch (channel:create 1)))
+         (ready (wake-at slot))
+         (ch (if ready ready (channel:create 1))))
+    (if ready
+      (let drain ()
+        (if (channel:try-recv ch) (drain) #f))
+      #f)
     (hash-set! llm-waiters id ch)
     (set! llm-pending (cons (list id (+ (now-ms) (* timeout-s 1000.0))) llm-pending))
     (let ((msg (hash "op" "llm-ask" "id" id
@@ -4925,22 +4956,20 @@
                            (hash "role" "user" "content" user)))))
       (if (number? temp) (hash-set! msg "temperature" temp) #f)
       (send conn msg))
-    ; Registered before the send, so a reply that lands inside send
-    ; is already queued on ch and this recv returns.
     (channel:recv ch)
     (proxy-take id)))
 
-(define (thing-chat-proxy sys user temp timeout-s ep)
-  (proxy-ask (list-ref ep 2) 2400 temp timeout-s sys user))
+(define (thing-chat-proxy sys user temp timeout-s ep slot)
+  (proxy-ask (list-ref ep 2) 2400 temp timeout-s sys user slot))
 
-; Phrase, garden, friend, and place calls. Same yield as a thing fiber,
-; so the tick can send state while DeepSeek is still writing.
-(define (phrase-chat-proxy sys user)
-  (proxy-ask (list-ref (thing-endpoint) 2) 2048 #f llm-timeout-s sys user))
+; Phrase, garden, friend, and place calls. The ask goes out, then this
+; fiber waits, so the tick can send state while DeepSeek is still writing.
+(define (phrase-chat-proxy sys user slot)
+  (proxy-ask (list-ref (thing-endpoint) 2) 2048 #f llm-timeout-s sys user slot))
 
-(define (thing-chat sys user temp timeout-s ep)
+(define (thing-chat sys user temp timeout-s ep slot)
   (if (and llm-proxy-on conn)
-    (thing-chat-proxy sys user temp timeout-s ep)
+    (thing-chat-proxy sys user temp timeout-s ep slot)
     (thing-chat-http sys user temp timeout-s ep)))
 
 ; A live worker's captured t0 can read back as 0 after the runtime
@@ -4958,7 +4987,7 @@
     ; fiber:spawn runs the new worker until its first yield; let the
     ; four prompts spread over later ticks instead of this one.
     (try (fiber:yield) (catch (e) #f))
-    (let ((sent (try (thing-work res gen i text role rules band t0 timeout-s ep)
+    (let ((sent (try (thing-work res gen i text role rules band t0 timeout-s ep (thing-slot i))
                      (catch (e) e))))
       (if (eq? sent #t)
         #t
@@ -4969,9 +4998,9 @@
             (list gen i (thing-elapsed t0) (thing-elapsed t0)
                   0 0 0.0 "" "error" "" 0.0 1.0 1.0)))))))
 
-(define (thing-work res gen i text role rules band t0 timeout-s ep)
+(define (thing-work res gen i text role rules band t0 timeout-s ep slot)
   (begin
-    (let* ((ans (thing-chat THING-SYS (thing-user text role i) (thing-variant-temp i) timeout-s ep))
+    (let* ((ans (thing-chat THING-SYS (thing-user text role i) (thing-variant-temp i) timeout-s ep slot))
            (got (thing-elapsed t0))
            (llm-ok (and (hash? ans) (hash-ref ans "ok" #f)))
            (content (if llm-ok (hash-ref ans "content" "") ""))
@@ -5012,7 +5041,8 @@
           (b (list-ref job 4))
           (t0 (list-ref job 5))
           (timeout-s (list-ref job 6)))
-      (let ((sent (try (thing-work thing-res gen i text role (rules-hash) b t0 timeout-s (thing-endpoint))
+      (let ((sent (try (thing-work thing-res gen i text role (rules-hash) b t0 timeout-s
+                                 (thing-endpoint) (thing-slot i))
                        (catch (e) e))))
         (if (eq? sent #t)
           #t
@@ -5044,7 +5074,7 @@
           (temp (list-ref job 4))
           (timeout-s (list-ref job 5))
           (t0 (list-ref job 6)))
-      (let ((ans (try (thing-chat sys user temp timeout-s (thing-endpoint))
+      (let ((ans (try (thing-chat sys user temp timeout-s (thing-endpoint) (cast-slot i))
                       (catch (e) #f))))
         (let ((ok (and (hash? ans) (hash-ref ans "ok" #f)))
               (content (if (and (hash? ans) (string? (hash-ref ans "content" #f)))
@@ -5055,7 +5085,9 @@
 
 (define (cast-pool-worker)
   (let loop ()
-    (try (fiber:yield) (catch (e) #f))
+    ; Block on the job. A yield before this recv stays runnable from
+    ; boot, and that fiber takes the one turn the thing pool needs to
+    ; send llm-ask before the tick's state.
     (cast-one (channel:recv cast-jobs))
     (loop)))
 
@@ -7495,9 +7527,9 @@
         ; same JSON. llm:chat writes its request hash before the POST,
         ; and this pin rejects that write after the boot publish.
         (set! llm-reply
-          (lambda (sys user)
+          (lambda (sys user slot)
             (if (and llm-proxy-on conn)
-              (phrase-chat-proxy sys user)
+              (phrase-chat-proxy sys user slot)
               (chat-via-http sys user))))
         (load-llm-timeout!)
         (set! stall-scene? (env-on? "LUMEN_STALL_SCENE"))
@@ -7565,12 +7597,12 @@
 ; and a trial opened on the tick then wedged the first POST so its
 ; phrase never came back. Wait through an open trial too: evo:trial
 ; yields, and entering http-post from that yield is the same wedge.
-(define (call-llm! sys user)
+(define (call-llm! sys user slot)
   (let wait ()
     (if (and llm-slot (not (channel:try-recv llm-slot)))
       (begin (try (fiber:yield) (catch (e) #f)) (wait))
       #t))
-  (let ((ans (try (llm-reply sys user) (catch (e) #f))))
+  (let ((ans (try (llm-reply sys user slot) (catch (e) #f))))
     (if llm-slot (channel:send llm-slot #t) #f)
     (if (hash? ans) ans (hash "ok" #f "error" "llm" "content" ""))))
 
@@ -7601,7 +7633,7 @@
             (channel:recv stall-ch)
             (set! stall-waiting #f))
           #f)
-        (let ((ans (call-llm! sys user)))
+        (let ((ans (call-llm! sys user (phrase-slot kind))))
           (deliver! res kind tok ans))
         (cond
           ((string=? kind "scene") (set! scene-working #f))
@@ -7696,22 +7728,30 @@
       (set! cast-res (channel:create 16))
       (set! cast-jobs (channel:create 16))
       (set! arm-ready (channel:create 16))
-      (arm-one motif-fiber)
-      (arm-one scene-fiber)
-      (arm-one pals-fiber)
-      (arm-one biome-fiber)
+      ; Reply channels before any worker. create yields, and a worker
+      ; that created its own would still be runnable when the wish's
+      ; one turn came around.
       (let ((n (thing-fibers)))
-        (let spawn-loop ((i 0))
-          (if (< i n)
-            (begin
-              (arm-one thing-pool-worker)
-              (arm-one cast-pool-worker)
-              (spawn-loop (+ i 1)))
-            #f))
-        (let wait-loop ((k 0) (need (+ 4 (* n 2))))
-          (if (< k need)
-            (begin (channel:recv arm-ready) (wait-loop (+ k 1) need))
-            #f)))
+        (let ((need (+ 4 (* n 2))))
+          (let build ((k 0) (acc (list)))
+            (if (< k need)
+              (build (+ k 1) (cons (channel:create 1) acc))
+              (set! llm-wakes (reverse acc))))
+          (arm-one motif-fiber)
+          (arm-one scene-fiber)
+          (arm-one pals-fiber)
+          (arm-one biome-fiber)
+          (let spawn-loop ((i 0))
+            (if (< i n)
+              (begin
+                (arm-one thing-pool-worker)
+                (arm-one cast-pool-worker)
+                (spawn-loop (+ i 1)))
+              #f))
+          (let wait-loop ((k 0))
+            (if (< k need)
+              (begin (channel:recv arm-ready) (wait-loop (+ k 1)))
+              #f))))
       (set! workers-armed #t)
       #t)))
 
