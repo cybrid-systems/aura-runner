@@ -4467,7 +4467,15 @@
       (set! scene-asked-at (exact->inexact (monotonic-ms)))
       (set! scene-busy #t)
       (set! scene-next (+ run-ms 12000.0))
-      (channel:send scene-req (list tok (llm-prompt "scene")))
+      ; The page is the proxy. Send llm-ask on this fiber, before the
+      ; tick writes state. A worker that still has to be scheduled
+      ; would miss that state on the x86 nightly.
+      (let ((user (llm-prompt "scene")))
+        (let ((posted (if (and llm-proxy-on conn)
+                        (proxy-post! (list-ref (thing-endpoint) 2) 2048 #f llm-timeout-s
+                                     SCENE-SYS user (phrase-slot "scene"))
+                        "")))
+          (channel:send scene-req (list tok user (if (string? posted) posted "")))))
       (sync-llm-busy!))))
 
 (define (pals-gap-ms)
@@ -4929,11 +4937,12 @@
     (list-ref llm-wakes slot)
     #f))
 
-(define (proxy-ask model max-tokens temp timeout-s sys user slot)
-  ; Bind the id before any yield. A host-made channel does not yield
-  ; here, so this fiber sends llm-ask before it waits. Drain a stale
-  ; wake from the previous ask on the same slot. Registered before the
-  ; send, so a reply that lands inside send is already queued.
+; Send llm-ask and return its id. No wait. The tick fiber calls this
+; before it writes state, so the ask is on the socket even when no
+; worker has been scheduled yet. Drain a stale wake first. The waiter
+; is registered before the send, so a reply that lands inside send is
+; already queued.
+(define (proxy-post! model max-tokens temp timeout-s sys user slot)
   (let* ((id (begin
                (set! llm-ask-id (+ llm-ask-id 1))
                (number->string llm-ask-id)))
@@ -4956,8 +4965,18 @@
                            (hash "role" "user" "content" user)))))
       (if (number? temp) (hash-set! msg "temperature" temp) #f)
       (send conn msg))
-    (channel:recv ch)
-    (proxy-take id)))
+    id))
+
+(define (proxy-wait! id slot)
+  (let ((ch (wake-at slot)))
+    (if ch
+      (begin
+        (channel:recv ch)
+        (proxy-take id))
+      (hash "ok" #f "error" "llm" "content" ""))))
+
+(define (proxy-ask model max-tokens temp timeout-s sys user slot)
+  (proxy-wait! (proxy-post! model max-tokens temp timeout-s sys user slot) slot))
 
 (define (thing-chat-proxy sys user temp timeout-s ep slot)
   (proxy-ask (list-ref ep 2) 2400 temp timeout-s sys user slot))
@@ -4987,7 +5006,7 @@
     ; fiber:spawn runs the new worker until its first yield; let the
     ; four prompts spread over later ticks instead of this one.
     (try (fiber:yield) (catch (e) #f))
-    (let ((sent (try (thing-work res gen i text role rules band t0 timeout-s ep (thing-slot i))
+    (let ((sent (try (thing-work res gen i text role rules band t0 timeout-s ep (thing-slot i) "")
                      (catch (e) e))))
       (if (eq? sent #t)
         #t
@@ -4998,9 +5017,11 @@
             (list gen i (thing-elapsed t0) (thing-elapsed t0)
                   0 0 0.0 "" "error" "" 0.0 1.0 1.0)))))))
 
-(define (thing-work res gen i text role rules band t0 timeout-s ep slot)
+(define (thing-work res gen i text role rules band t0 timeout-s ep slot posted)
   (begin
-    (let* ((ans (thing-chat THING-SYS (thing-user text role i) (thing-variant-temp i) timeout-s ep slot))
+    (let* ((ans (if (and (string? posted) (> (string-length posted) 0))
+                  (proxy-wait! posted slot)
+                  (thing-chat THING-SYS (thing-user text role i) (thing-variant-temp i) timeout-s ep slot)))
            (got (thing-elapsed t0))
            (llm-ok (and (hash? ans) (hash-ref ans "ok" #f)))
            (content (if llm-ok (hash-ref ans "content" "") ""))
@@ -5040,9 +5061,12 @@
           (role (list-ref job 3))
           (b (list-ref job 4))
           (t0 (list-ref job 5))
-          (timeout-s (list-ref job 6)))
+          (timeout-s (list-ref job 6))
+          (posted (if (and (>= (length job) 8) (string? (list-ref job 7)))
+                    (list-ref job 7)
+                    "")))
       (let ((sent (try (thing-work thing-res gen i text role (rules-hash) b t0 timeout-s
-                                 (thing-endpoint) (thing-slot i))
+                                 (thing-endpoint) (thing-slot i) posted)
                        (catch (e) e))))
         (if (eq? sent #t)
           #t
@@ -5132,8 +5156,15 @@
       (let ((gen thing-gen) (role thing-role))
         (let loop ((i 0))
           (if (< i n)
-            (begin
-              (channel:send thing-jobs (list gen i text role b t0 timeout-s))
+            (let ((posted (if (and llm-proxy-on conn)
+                            (proxy-post! (list-ref (thing-endpoint) 2) 2400
+                                         (thing-variant-temp i) timeout-s
+                                         THING-SYS (thing-user text role i)
+                                         (thing-slot i))
+                            "")))
+              (channel:send thing-jobs
+                            (list gen i text role b t0 timeout-s
+                                  (if (string? posted) posted "")))
               (loop (+ i 1)))
             #f)))
       (thing-log "gen" thing-gen "start" "fibers" n "role" (if (string=? thing-role "") "any" thing-role))
@@ -7597,12 +7628,17 @@
 ; and a trial opened on the tick then wedged the first POST so its
 ; phrase never came back. Wait through an open trial too: evo:trial
 ; yields, and entering http-post from that yield is the same wedge.
-(define (call-llm! sys user slot)
+(define (call-llm! sys user slot posted)
   (let wait ()
     (if (and llm-slot (not (channel:try-recv llm-slot)))
       (begin (try (fiber:yield) (catch (e) #f)) (wait))
       #t))
-  (let ((ans (try (llm-reply sys user slot) (catch (e) #f))))
+  ; A proxy wish already sent llm-ask on the tick fiber. This wait
+  ; must not send it again.
+  (let ((ans (try (if (and (string? posted) (> (string-length posted) 0))
+                    (proxy-wait! posted slot)
+                    (llm-reply sys user slot))
+                  (catch (e) #f))))
     (if llm-slot (channel:send llm-slot #t) #f)
     (if (hash? ans) ans (hash "ok" #f "error" "llm" "content" ""))))
 
@@ -7618,7 +7654,12 @@
                     ((and (pair? job) (pair? (cdr job)) (string? (car (cdr job))))
                      (car (cdr job)))
                     ((hash? job) (hash-ref job "user" ""))
-                    (else ""))))
+                    (else "")))
+            (posted (cond
+                      ((and (pair? job) (pair? (cdr job)) (pair? (cdr (cdr job)))
+                            (string? (car (cdr (cdr job)))))
+                       (car (cdr (cdr job))))
+                      (else ""))))
         (cond
           ((string=? kind "scene") (set! scene-working #t))
           ((string=? kind "pals") (set! pals-working #t))
@@ -7633,7 +7674,7 @@
             (channel:recv stall-ch)
             (set! stall-waiting #f))
           #f)
-        (let ((ans (call-llm! sys user (phrase-slot kind))))
+        (let ((ans (call-llm! sys user (phrase-slot kind) posted)))
           (deliver! res kind tok ans))
         (cond
           ((string=? kind "scene") (set! scene-working #f))
