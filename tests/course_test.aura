@@ -193,10 +193,10 @@
             (and (= (list-ref-or (car ss) 1 -1.0) 1.0) (loop (cdr rows)))
             (scan (cdr ss))))))))
 
-(show "spread" (if (and (table-spread? 0) (table-spread? 1) (table-spread? 2)
-                        (table-spread? 3) (table-spread? 4)
-                        (band0-centre?))
-                 1 0))
+(show "lanes" (if (and (table-spread? 0) (table-spread? 1) (table-spread? 2)
+                       (table-spread? 3) (table-spread? 4)
+                       (band0-centre?))
+                1 0))
 
 (define (worth-show k y near base pressure expect)
   (show k (if (= (coin-risk-worth y near base pressure) expect) 1 0)))
