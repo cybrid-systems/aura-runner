@@ -63,6 +63,8 @@ A gamepad uses A to jump, B or down to slide, and the d-pad or stick for lanes. 
 
 `?varjump=1` asks the server for a variable jump. Releasing the key raises gravity after 0.06 s, a held key keeps half gravity near the top, and the fall is a little faster. The defaults are a cut of 3 and a fall of 1.45. Those multipliers have not been playtested. The switch stays off unless the page asks, so a normal hop does not move.
 
+`?evolver=1` turns on the read-only style observer. It seals six axes (hop, slide, weave, dare, gather, steady) from each level and keeps the last two at 1 and 0.5 weight. The introduced default is 0, and `LUMEN_SKIP_EVOLVER=1` forces it off. `?daily=1` keeps the observer on but seals the neutral bucket. The bucket is only exposed under `?bench=1`. Details are in [`docs/laws.md`](docs/laws.md).
+
 ## Voice
 
 Hold Space, speak, and release. Built-in lines apply at once and the combo stays. A custom world uses its themed recipe immediately when no LLM key is set. The lines in this table are examples, not a whitelist. A sentence that names a place can become that place.

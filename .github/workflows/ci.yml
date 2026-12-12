@@ -61,6 +61,7 @@ jobs:
           node --check web/cue.mjs
           node --check web/music.mjs
           node --check web/main.mjs
+          node --check web/evolver.mjs
           node --check web/hearts.mjs
           node --check web/race.mjs
           node --check bridge/server.mjs
@@ -103,6 +104,8 @@ jobs:
           node --check scripts/check-ready.mjs
           node --check web/i18n.mjs
           node --check scripts/check-i18n.mjs
+          node --check scripts/check-evolver.mjs
+          node --check scripts/check-style.mjs
       - name: Physics parity with the Aura golden
         run: node scripts/check-sim.mjs
       - name: Feel table, tune rollback, and the twin trace
@@ -153,6 +156,8 @@ jobs:
         run: node scripts/check-ready.mjs
       - name: Chinese words for a Chinese page, English unchanged
         run: node scripts/check-i18n.mjs
+      - name: ?evolver and ?daily parse
+        run: node scripts/check-evolver.mjs
 
   smoke:
     runs-on: ubuntu-latest
@@ -191,5 +196,7 @@ jobs:
         run: node scripts/check-setcode.mjs
       - name: A quiet client keeps the run
         run: node scripts/check-idle.mjs
+      - name: Style buckets are deterministic and optional
+        run: node scripts/check-style.mjs
       - name: Ten minute run with a hung model call
         run: node scripts/check-play.mjs

@@ -68,6 +68,7 @@
   (require "lib/pals")
   (boot-note! 54 "正在读卡片")
   (require "lib/cards")
+  (require "lib/style")
   (boot-note! 60 "正在读地方")
   (require "lib/biome")
   (boot-note! 66 "正在读追逐")
@@ -480,6 +481,14 @@
 (define chase (chase-blank))
 (define level-coins 0)
 (define level-swaps 0)
+; The style observer is read-only. ?evolver gates the counters and the
+; seal; LUMEN_SKIP_EVOLVER forces it off for a golden run. ?daily=1
+; keeps the observer on but seals the neutral bucket.
+(define evolver-on #f)
+(define daily-on #f)
+(define bench-on #f)
+(define style-st (style-blank))
+(define style-sent "")
 (define chase-recent (list))
 (define chase-phase 0)
 (define chase-plan #f)
@@ -1382,6 +1391,13 @@
          (scene-i (hash-ref cross "scene" -1))
          (gain (+ (hash-ref cross "gain" 0)
                   (if (and (number? bonus) (> bonus 0)) bonus 0))))
+    (if evolver-on
+      (set! style-st
+            (if daily-on
+              (style-neutral level-n)
+              (style-seal style-st level-n
+                          (max 1.0 (- (player-x player) level-x0)))))
+      #f)
     (set! pressure-now (hash-ref cross "pressure" pressure-now))
     (set! level-streak (hash-ref cross "streak" 0))
     (set! chase-recent (chase-remember chase-recent bumps))
@@ -1931,6 +1947,7 @@
   (set! level-overtakes 0)
   (set! level-coins 0)
   (set! level-swaps 0)
+  (set! style-st (if (and evolver-on daily-on) (style-neutral 1) (style-blank)))
   (load-coins!)
   (coin-reset-course!)
   (set! coin-params (coin-blank))
@@ -2071,6 +2088,17 @@
 
 ; The page hides the boot card on this message. Send it before the road
 ; is laid, and still send a small one if the full snapshot throws.
+(define (send-style! c)
+  (if (not (and bench-on evolver-on))
+    #f
+    (let ((b (style-bucket style-st)))
+      (if (string=? b style-sent)
+        #f
+        (begin
+          (set! style-sent b)
+          (send c (hash "op" "style" "bucket" b "primary" (style-primary style-st)))
+          #t)))))
+
 (define (send-welcome! c)
   (let ((msg (try (welcome-msg) (catch (e) #f))))
     (send c (if (hash? msg)
@@ -4575,6 +4603,7 @@
   (cond
     ((string=? ev "coin")
      (set! level-coins (+ level-coins 1))
+     (if evolver-on (set! style-st (style-note style-st "gather" 1)) #f)
      (if (or (< pick-at 0.0) (> (- run-ms pick-at) 2400.0))
        (set! pick-streak 1)
        (set! pick-streak (+ pick-streak 1)))
@@ -6680,6 +6709,7 @@
     (set! rival-for 0)
     (set! run-ms 0.0)
     (set! level-bumps 0)
+    (set! style-st (if (and evolver-on daily-on) (style-neutral 1) (style-blank)))
     (set! run-mult 1)
     (set! chal-coins 0)
     (set! chal-done #f)
@@ -6751,6 +6781,25 @@
       (set! mood-now m)
       #f)))
 
+; A query flag: #t, a positive number, or the string "1" is on.
+(define (msg-on? msg key)
+  (let ((v (hash-ref msg key 0)))
+    (or (equal? v #t)
+        (and (number? v) (> (exact->inexact v) 0.0))
+        (and (string? v) (string=? v "1")))))
+
+(define (evolve-sync! msg)
+  (set! evolver-on
+        (and (msg-on? msg "evolver")
+             (not (env-on? "LUMEN_SKIP_EVOLVER"))))
+  (set! daily-on (msg-on? msg "daily"))
+  (set! bench-on (msg-on? msg "bench"))
+  (set! style-sent "")
+  (cond
+    ((not evolver-on) (set! style-st (style-blank)))
+    (daily-on (set! style-st (style-neutral 1)))
+    (else (set! style-st (style-blank)))))
+
 ; Missing wave is off. 1 and #t are on. The field is not the felt band,
 ; which the state messages still call pace.
 (define (tick-wave? msg)
@@ -6776,6 +6825,7 @@
     (set! seed (if parsed parsed (exact->inexact (fresh-seed))))
     (set! speed-lock #f)
     (set! speed-now 8.0)
+    (evolve-sync! msg)
     (try (begin (reset-run!) (resume-run! msg) (take-hello-venue! msg))
          (catch (e) #f))
     (wave-sync! msg)
@@ -6784,6 +6834,7 @@
     (try (open-hello!) (catch (e) #f))
     (send-all-chunks c)
     (set! state-full #t)
+    (send-style! c)
     (send c (state-msg "ok"))
     (flush-notes! c)))
 
@@ -6792,6 +6843,7 @@
     (world-trunk!)
     (if parsed (set! seed parsed) #f)
     ; A resume row starts that level. Without one this is still a fresh level 1.
+    (evolve-sync! msg)
     (try (begin (reset-run!) (resume-run! msg) (take-hello-venue! msg))
          (catch (e) #f))
     (wave-sync! msg)
@@ -6800,6 +6852,7 @@
     (try (open-hello!) (catch (e) #f))
     (send-all-chunks c)
     (set! state-full #t)
+    (send-style! c)
     (send c (state-msg "ok"))
     (flush-notes! c)))
 
@@ -6807,6 +6860,7 @@
   (send c (hash "op" "resync" "seed" seed))
   (send-all-chunks c)
   (set! state-full #t)
+  (send-style! c)
   (send c (state-msg "ok"))
   (flush-notes! c))
 
@@ -6831,6 +6885,12 @@
             (near (skill-count (hash-ref msg "near" 0)))
             (overs (skill-count (hash-ref msg "overtakes" 0))))
         (if (> combo level-combo) (set! level-combo combo) #f)
+        (if (and evolver-on (> near level-near))
+          (set! style-st (style-note style-st "dare" (- near level-near)))
+          #f)
+        (if (and evolver-on (> overs level-overtakes))
+          (set! style-st (style-note style-st "dare" (- overs level-overtakes)))
+          #f)
         (if (> near level-near) (set! level-near near) #f)
         (if (> overs level-overtakes) (set! level-overtakes overs) #f))
       #f)))
@@ -7288,17 +7348,23 @@
   (note-hearts! msg)
   (absorb-skill! msg)
   (if (and (player-alive? player) (> (hash-ref msg "jump" 0) 0))
-    (set! player (press-jump player jump-buffer-now))
+    (begin
+      (set! player (press-jump player jump-buffer-now))
+      (if evolver-on (set! style-st (style-note style-st "hop" 1)) #f))
     #f)
   (if (and (player-alive? player) (> (hash-ref msg "slide" 0) 0))
-    (set! player (press-slide player slide-buffer-now))
+    (begin
+      (set! player (press-slide player slide-buffer-now))
+      (if evolver-on (set! style-st (style-note style-st "slide" 1)) #f))
     #f)
   (if (and (player-alive? player) (number? (hash-ref msg "lane" 0))
            (not (= (hash-ref msg "lane" 0) 0)))
     (let ((before (player-lane player)))
       (set! player (press-lane player (hash-ref msg "lane" 0)))
       (if (not (= (player-lane player) before))
-        (set! level-swaps (+ level-swaps 1))
+        (begin
+          (set! level-swaps (+ level-swaps 1))
+          (if evolver-on (set! style-st (style-note style-st "weave" 1)) #f))
         #f))
     #f)
   ; Let a worker take the token before this tick records a bump or a
@@ -7310,6 +7376,9 @@
   ; keeps the socket and the workers going but does not move the run.
   (idle-span! "pump")
   (let ((ev (pump! (if (tick-wait? msg) 0.0 (tick-slice msg)))))
+    (if (and evolver-on (or (string=? ev "bump") (string=? ev "oops")))
+      (set! style-st (style-note style-st "bump" 1))
+      #f)
     (if (or (string=? ev "bump") (string=? ev "oops"))
       (note! "BUMP" ev "run"
              (if (string=? ev "oops") "Back on the path" "Oops! Keep going"))
@@ -7355,6 +7424,7 @@
                 (if rules-dirty
                   (send-rules! c)
                   #f)
+                (send-style! c)
                 (send c (state-msg ev))
                 #f)
               (catch (e) e))))
