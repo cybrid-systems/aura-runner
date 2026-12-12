@@ -8,3 +8,6 @@ looks-cover 1
 coherent 1
 loots coin/star/gem/blossom/apple
 loots-cover 1
+at-zero 1
+at-join 1
+at-same 1

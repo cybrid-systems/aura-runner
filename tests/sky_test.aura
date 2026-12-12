@@ -92,3 +92,16 @@
 (show "coherent" (bit (coherent? 1 12)))
 (show "loots" (loots (list 1 2 3 4 5)))
 (show "loots-cover" (bit (= (length (loot-set (list 1 2 3 4 5))) 5)))
+
+(define (same-at? a b)
+  (and (same-step? a b)
+       (string=? (hash-ref a "next-mood") (hash-ref b "next-mood"))
+       (string=? (hash-ref a "next-body") (hash-ref b "next-body"))
+       (equal? (hash-ref a "next-sun") (hash-ref b "next-sun"))
+       (= (hash-ref a "next-shift") (hash-ref b "next-shift"))
+       (= (hash-ref a "ease") (hash-ref b "ease"))))
+
+(show "at-zero" (bit (same-step? (sky-step 42 1) (sky-at 42 1 0.0))))
+(show "at-join" (bit (equal? (hash-ref (sky-at 42 1 1.0) "sun")
+                              (hash-ref (sky-step 42 2) "sun"))))
+(show "at-same" (bit (same-at? (sky-at 42 3 0.4) (sky-at 42 3 0.4))))

@@ -1,4 +1,5 @@
-import { contrastInk, paintGrade } from "./grade.mjs";
+import { contrastInk, paintGrade, toLinear, toSrgb } from "./grade.mjs";
+import { skyAt } from "./sky.mjs";
 import { dressView } from "./dress.mjs";
 
 // The smallest city face is three cubes. Medium and High add one contact
@@ -634,20 +635,46 @@ export function gateBarDepth(w) {
   return Math.max(0.22, depth * 0.35);
 }
 
-// A world switch crossfades for about half a second. New props appear
-// past this arc first, then the wave walks back toward the runner so
-// scenery already beside the camera is not swapped in one frame.
-export const WORLD_BLEND_S = 0.52;
+// A biome gate eases sky, fog, and light over 4.5 s. Reduced motion keeps
+// a short crossfade and skips the full-frame flash. New props start in
+// the fog band, 36 m out, and the frontier walks back to the runner.
+export const WORLD_BLEND_S = 4.5;
+export const WORLD_BLEND_FAST = 0.52;
+export const FOG_BAND_M = 36;
 export function propWave(heroS, t) {
   const u = Math.max(0, Math.min(1, Number(t) || 0));
   const s = Number.isFinite(heroS) ? heroS : 0;
-  return s + 34 - u * 40;
+  return s + FOG_BAND_M - u * (FOG_BAND_M + 6);
 }
 
-function paletteId(p) {
-  if (!p) return "";
-  const sky = Array.isArray(p.sky0) ? p.sky0.map((n) => Number(n).toFixed(2)).join(",") : "";
-  return [p.biome || "", p.mood || "", p.custom ? 1 : 0, sky].join("|");
+function sceneryIdent(st, spoken) {
+  const spec = st && st.spec;
+  if (spec && spec.recipe === "mix" && spec.id) {
+    const sky = Array.isArray(spec.sky) ? spec.sky.map((n) => Number(n).toFixed(2)).join(",") : "";
+    const fog = Array.isArray(spec.fog) ? spec.fog.map((n) => Number(n).toFixed(2)).join(",") : "";
+    return ["mix", spec.id, sky, fog, spec.particles || ""].join("|");
+  }
+  return ["venue", (st && st.biome) || "garden", spoken ? ((st && st.mood) || "") : ""].join("|");
+}
+
+function arrivedLook(st) {
+  const base = palette(st.hue || 0, st.scene);
+  const seed = Number(st.seed);
+  const level = Number(st.level);
+  const known = Number.isFinite(seed) && Number.isFinite(level);
+  const here = known ? skyAt(seed, level, 0) : null;
+  const spoken = !!(here && typeof st.mood === "string" && st.mood.length && st.mood !== here.mood);
+  const shift = here && !spoken ? here.shift : (Number.isInteger(st.propshift) ? st.propshift : 0);
+  let pal;
+  if (!here || spoken) {
+    pal = dressPalette(base, st.biome, st.mood, st.spec, { body: st.skybody, uv: st.sunuv, shift: st.propshift });
+  } else {
+    const at = skyAt(seed, level, levelProgress(st.x, st.level0, st.goal));
+    const nowPal = dressPalette(base, st.biome, at.mood, st.spec, { body: at.body, uv: at.sun0, shift: at.shift });
+    const nextPal = dressPalette(base, st.biome, at.nextMood, st.spec, { body: at.nextBody, uv: at.nextSun, shift: at.nextShift });
+    pal = mixLook(nowPal, nextPal, at.ease);
+  }
+  return { pal, scenery: sceneryIdent(st, spoken), propKey: String(shift | 0) };
 }
 
 function hsvSat(rgb) {
@@ -663,6 +690,19 @@ function holdChroma(mixed, a, b) {
   return punch(mixed, Math.min(4, goal / sm));
 }
 
+function mixLinearColor(av, bv, u) {
+  if (av.every((n, i) => n === bv[i])) return av.slice();
+  const mixed = av.map((n, i) => toSrgb(toLinear(n) + (toLinear(bv[i]) - toLinear(n)) * u));
+  // A halfway mix of two saturated streets goes grey. Restore chroma
+  // toward the more saturated end, and fade that restore out at both
+  // ends so the first frame of a gate does not jump.
+  if (!(u > 0) || u >= 1) return mixed;
+  const held = holdChroma(mixed, av, bv);
+  const w = Math.min(1, Math.min(u, 1 - u) / 0.2);
+  if (w >= 1) return held;
+  return mixed.map((n, i) => n + (held[i] - n) * w);
+}
+
 export function mixPalette(a, b, t) {
   const u = Math.max(0, Math.min(1, Number(t) || 0));
   const left = a || {};
@@ -673,10 +713,8 @@ export function mixPalette(a, b, t) {
     const av = left[k];
     const bv = right[k];
     if (Array.isArray(av) && Array.isArray(bv) && av.length === bv.length && av.every((n) => typeof n === "number") && bv.every((n) => typeof n === "number")) {
-      const mixed = av.map((n, i) => n + (bv[i] - n) * u);
-      // A halfway mix of two saturated streets goes grey. Restore chroma
-      // toward the more saturated end while the blend is moving.
-      out[k] = mixed.length === 3 && u > 0.02 && u < 0.98 ? holdChroma(mixed, av, bv) : mixed;
+      // Colour triples mix in linear light. A sun position is not a colour.
+      out[k] = av.length === 3 ? mixLinearColor(av, bv, u) : av.map((n, i) => n + (bv[i] - n) * u);
     } else if (typeof av === "number" && typeof bv === "number") {
       out[k] = av + (bv - av) * u;
     } else {
@@ -684,6 +722,83 @@ export function mixPalette(a, b, t) {
     }
   }
   return out;
+}
+
+// The picture during a gate. Endpoints stay the dressed palettes, so a
+// finished blend matches the world the core just published.
+export function transitionPalette(from, to, t) {
+  const u = Math.max(0, Math.min(1, Number(t) || 0));
+  if (!(u > 0) || !to) return from || to;
+  if (u >= 1 || !from) return to;
+  const mixed = mixPalette(from, to, u);
+  // settleFog caps a bright fog in one step. Fade that cap in so the first
+  // frame of a gate does not drop the fog amount.
+  const rawAmt = mixed.fogAmt;
+  settleFog(mixed);
+  const w = Math.min(1, Math.min(u, 1 - u) / 0.2);
+  if (w < 1 && typeof rawAmt === "number" && typeof mixed.fogAmt === "number") {
+    mixed.fogAmt = rawAmt + (mixed.fogAmt - rawAmt) * w;
+  }
+  return mixed;
+}
+
+export function levelProgress(x, level0, goal) {
+  const s = Number(x);
+  const a = Number(level0);
+  const b = Number(goal);
+  if (!Number.isFinite(s) || !Number.isFinite(a) || !Number.isFinite(b) || !(b > a)) return 0;
+  return Math.max(0, Math.min(1, (s - a) / (b - a)));
+}
+
+// Colours ease toward the next look. The prop list and the mood name stay
+// on this level until the gate, so scenery does not pop at mid-mileage.
+function mixLook(nowPal, nextPal, ease) {
+  if (!(ease > 0)) return nowPal;
+  if (ease >= 1) return Object.assign({}, nextPal, { props: nowPal.props, mood: nowPal.mood });
+  const mixed = transitionPalette(nowPal, nextPal, ease);
+  mixed.props = nowPal.props;
+  mixed.mood = nowPal.mood;
+  return mixed;
+}
+
+export function dressMileage(seed, level, progress, biome, spec) {
+  const at = skyAt(seed, level, progress);
+  const base = palette(0, null);
+  const nowPal = dressPalette(base, biome, at.mood, spec || null, { body: at.body, uv: at.sun0, shift: at.shift });
+  const nextPal = dressPalette(base, biome, at.nextMood, spec || null, { body: at.nextBody, uv: at.nextSun, shift: at.nextShift });
+  return mixLook(nowPal, nextPal, at.ease);
+}
+
+// One slab's weather quads. The sum of the two sides stays inside the
+// larger side's own count, which is already at most 2.
+export function weatherSlots(amt) {
+  const n = Number(amt) || 0;
+  if (n < 0.05) return 0;
+  return Math.min(2, Math.max(1, Math.round(n * 3)));
+}
+
+export function weatherSplit(fromAmt, toAmt, u) {
+  const t = Math.max(0, Math.min(1, Number(u) || 0));
+  const fromN = weatherSlots(fromAmt);
+  const toN = weatherSlots(toAmt);
+  const cap = Math.max(fromN, toN);
+  if (cap === 0) return { out: 0, inn: 0, cap: 0 };
+  let inn = Math.round(toN * t);
+  let out = Math.round(fromN * (1 - t));
+  if (out + inn > cap) {
+    if (t >= 0.5) out = cap - inn;
+    else inn = cap - out;
+  }
+  return { out, inn, cap };
+}
+
+// High-tier motes share one cap. Incoming slots grow with the blend and
+// the rest stay on the world that is leaving. The total does not grow.
+export function moteSplit(count, u) {
+  const cap = Math.max(0, count | 0);
+  const t = Math.max(0, Math.min(1, Number(u) || 0));
+  const inn = Math.min(cap, Math.round(cap * t));
+  return { out: cap - inn, inn, cap };
 }
 
 // A gate bar that has already passed the runner sits in the camera's
@@ -2148,6 +2263,8 @@ export function createRenderer(canvas, hooks) {
   let blendFrom = null;
   let blendTo = null;
   let blendT = 1;
+  let blendScenery = "";
+  let blendProp = "";
   let worldFlash = 0;
   // World pose at anchor.s. A jump in arc length moves this anchor instead
   // of rewinding the curve back to the opening heading.
@@ -2721,13 +2838,8 @@ export function createRenderer(canvas, hooks) {
     if (quality.mode !== "low") kickWarm();
     pumpWarm();
     const pace = typeof window !== "undefined" ? Number(window.__lumenPace) : 0;
-    const arrived = dressPalette(
-      palette(st.hue || 0, st.scene),
-      st.biome,
-      st.mood,
-      st.spec,
-      { body: st.skybody, uv: st.sunuv, shift: st.propshift },
-    );
+    const look = arrivedLook(st);
+    const arrived = look.pal;
     const px = st.lx || 0;
     const py = st.y || 0;
     const pz = Number.isFinite(st.x) ? st.x : runS;
@@ -2738,27 +2850,33 @@ export function createRenderer(canvas, hooks) {
     const nowMs = Number.isFinite(st.now) ? st.now : 0;
     const frameDt = shownAt > 0 ? Math.min(0.05, Math.max(0.001, (nowMs - shownAt) / 1000)) : 1 / 60;
     if (nowMs > 0) shownAt = nowMs;
-    const arrivedId = paletteId(arrived);
     if (!blendTo) {
       blendTo = arrived;
+      blendScenery = look.scenery;
+      blendProp = look.propKey;
       blendT = 1;
-    } else if (arrivedId !== paletteId(blendTo)) {
-      blendFrom = blendT < 1 && blendFrom ? mixPalette(blendFrom, blendTo, blendT * blendT * (3 - 2 * blendT)) : blendTo;
+    } else if (look.scenery !== blendScenery || look.propKey !== blendProp) {
+      const u = blendT * blendT * (3 - 2 * blendT);
+      blendFrom = blendT < 1 && blendFrom ? transitionPalette(blendFrom, blendTo, u) : blendTo;
+      const flash = look.scenery !== blendScenery && !st.reduced;
       blendTo = arrived;
+      blendScenery = look.scenery;
+      blendProp = look.propKey;
       blendT = 0;
-      worldFlash = 1;
+      if (flash) worldFlash = 1;
+      if (st.reduced) worldFlash = 0;
+    } else {
+      blendTo = arrived;
     }
-    if (st.reduced) {
-      blendT = 1;
-      worldFlash = 0;
-      blendFrom = null;
-    } else if (blendT < 1) {
-      blendT = Math.min(1, blendT + frameDt / WORLD_BLEND_S);
+    const blendDur = st.reduced ? WORLD_BLEND_FAST : WORLD_BLEND_S;
+    if (blendT < 1) {
+      blendT = Math.min(1, blendT + frameDt / blendDur);
       if (blendT >= 1) blendFrom = null;
     }
-    if (worldFlash > 0) worldFlash = Math.max(0, worldFlash - frameDt / 0.45);
+    if (st.reduced) worldFlash = 0;
+    else if (worldFlash > 0) worldFlash = Math.max(0, worldFlash - frameDt / 0.45);
     const blendU = blendT * blendT * (3 - 2 * blendT);
-    let pal = blendFrom && blendT < 1 ? mixPalette(blendFrom, blendTo, blendU) : blendTo;
+    let pal = blendFrom && blendT < 1 ? transitionPalette(blendFrom, blendTo, blendU) : blendTo;
     if (!shownSeen) {
       shownS = pz;
       shownSeen = true;
@@ -3337,6 +3455,32 @@ export function createRenderer(canvas, hooks) {
         else drawFace(at, face, scale, look);
       }
     }
+    function tierParticleAmt(raw) {
+      const amt = Number(raw) || 0;
+      if (activeProfile.tier === "low") return Math.min(0.1, amt * 0.35);
+      if (activeProfile.tier === "medium") return amt * 0.72;
+      return amt;
+    }
+    function emitWeather(cz, kind, count, phase) {
+      if (!kind || kind === "none" || count <= 0 || reduced || n >= MAX - 24) return;
+      if (((cz / 2) | 0) % 2 !== 0) return;
+      for (let i = 0; i < count && n < MAX - 16; i++) {
+        const slot = i + phase;
+        const side = slot % 2 === 0 ? -1 : 1;
+        const at = onRoad(cz + slot * 0.4, side * (3.1 + (slot % 3) * 0.4));
+        const bob = Math.sin((st.time || 0) * 1.5 + cz + slot) * 0.15;
+        let y = 1.05 + (slot % 3) * 0.35 + bob;
+        let rgb = [0.85, 1, 0.5];
+        let shape = 1;
+        let sy = 0.06;
+        if (kind === "snow") { y = 1.6 + bob; rgb = [0.95, 0.97, 1]; }
+        else if (kind === "embers") { y = 0.45 + (slot % 3) * 0.4; rgb = [1, 0.42, 0.12]; }
+        else if (kind === "rain") { y = 1.7; rgb = [0.7, 0.84, 0.98]; shape = 0; sy = 0.28; }
+        else if (kind === "stardust") { y = 1.9 + bob; rgb = [0.85, 0.92, 1]; }
+        else if (kind === "sparkles") { rgb = slot % 2 ? [1, 0.7, 0.9] : [1, 0.95, 0.55]; }
+        push(at.x, y, at.z, 0.07, sy, 0.07, shape, rgb, 0.2, 0.82, at.psi);
+      }
+    }
     function drawMix(cz, dist) {
       drawCityStreet(cz);
       const plan = worldPlan(st.spec, activeProfile.tier);
@@ -3449,27 +3593,10 @@ export function createRenderer(canvas, hooks) {
           }
         }
       }
+      if (blendFrom && blendT < 1) return;
       const kind = pal.particles;
       const amt = usePlan ? plan.particleAmt : (Number(pal.particleAmt) || 0);
-      if (!kind || kind === "none" || amt < 0.05 || reduced || n >= MAX - 24) return;
-      if (((cz / 2) | 0) % 2 !== 0) return;
-      const count = Math.min(2, Math.max(1, Math.round(amt * 3)));
-      for (let i = 0; i < count && n < MAX - 16; i++) {
-        const side = i % 2 === 0 ? -1 : 1;
-        const at = onRoad(cz + i * 0.4, side * (3.1 + (i % 3) * 0.4));
-        const bob = Math.sin((st.time || 0) * 1.5 + cz + i) * 0.15;
-        let y = 1.05 + (i % 3) * 0.35 + bob;
-        let rgb = pal.flower;
-        let shape = 1;
-        let sy = 0.06;
-        if (kind === "snow") { y = 1.6 + bob; rgb = [0.95, 0.97, 1]; }
-        else if (kind === "embers") { y = 0.45 + (i % 3) * 0.4; rgb = [1, 0.42, 0.12]; }
-        else if (kind === "rain") { y = 1.7; rgb = [0.7, 0.84, 0.98]; shape = 0; sy = 0.28; }
-        else if (kind === "stardust") { y = 1.9 + bob; rgb = [0.85, 0.92, 1]; }
-        else if (kind === "sparkles") { rgb = i % 2 ? [1, 0.7, 0.9] : [1, 0.95, 0.55]; }
-        else { rgb = [0.85, 1, 0.5]; }
-        push(at.x, y, at.z, 0.07, sy, 0.07, shape, rgb, 0.2, 0.82, at.psi);
-      }
+      emitWeather(cz, kind, weatherSlots(amt), 0);
     }
     for (let z = Math.floor(z0 / 2) * 2; z < z1; z += 2) {
       const cz = z + 1;
@@ -3662,20 +3789,37 @@ export function createRenderer(canvas, hooks) {
       }
       pal = heldPal;
       deckLift = 0;
+      if (blendFrom && blendT < 1 && dist < 36) {
+        const split = weatherSplit(tierParticleAmt(blendFrom.particleAmt), tierParticleAmt(blendTo.particleAmt), blendU);
+        emitWeather(cz, blendFrom.particles, split.out, 0);
+        emitWeather(cz, blendTo.particles, split.inn, split.out);
+      }
     }
-    if (!pal.custom && !(pal.biome === "garden" && pal.mood === "day") && n < MAX - 12) {
-      const motes = reduced ? 3 : 6;
-      const moteRgb = pal.biome === "space" ? [0.7, 0.9, 1]
-        : pal.biome === "city" ? [1, 0.72, 0.38]
-        : pal.biome === "coast" ? [0.75, 0.95, 1]
-        : [1, 0.88, 0.55];
-      for (let i = 0; i < motes; i++) {
+    function venueMoteRgb(p) {
+      if (!p || p.custom || (p.biome === "garden" && p.mood === "day")) return null;
+      if (p.biome === "space") return [0.7, 0.9, 1];
+      if (p.biome === "city") return [1, 0.72, 0.38];
+      if (p.biome === "coast") return [0.75, 0.95, 1];
+      return [1, 0.88, 0.55];
+    }
+    function pushVenueMotes(rgb, from, count) {
+      if (!rgb || count <= 0 || n >= MAX - 12) return;
+      for (let k = 0; k < count; k++) {
+        const i = from + k;
         const along = pz + 3 + i * 4.2;
         const lat = (i % 2 ? 1 : -1) * (3.3 + (i % 3) * 0.35);
         const at = onRoad(along, lat);
         const bob = reduced ? 0 : Math.sin((st.time || 0) * 1.4 + i) * 0.18;
-        push(at.x, 1.1 + (i % 4) * 0.28 + bob, at.z, 0.06, 0.06, 0.06, 1, moteRgb, 0.2, 0.85, at.psi);
+        push(at.x, 1.1 + (i % 4) * 0.28 + bob, at.z, 0.06, 0.06, 0.06, 1, rgb, 0.2, 0.85, at.psi);
       }
+    }
+    const venueCap = reduced ? 3 : 6;
+    if (blendFrom && blendT < 1) {
+      const split = moteSplit(venueCap, blendU);
+      pushVenueMotes(venueMoteRgb(blendFrom), 0, split.out);
+      pushVenueMotes(venueMoteRgb(blendTo), split.out, split.inn);
+    } else {
+      pushVenueMotes(venueMoteRgb(pal), 0, venueCap);
     }
     function drawLoot(at, y, s, kind) {
       contactShadow(at.x, at.z, at.psi || spin, Math.max(0, y - s * 0.45), Math.max(0.28, s * 1.35));
@@ -4468,11 +4612,14 @@ export function createRenderer(canvas, hooks) {
         push(coinTrail[slot], coinTrail[slot + 1], coinTrail[slot + 2], s, s, s * 1.8, 1, [1, 0.9, 0.45], 0.12, 0.7 + life, 0);
       }
       const moteN = Math.min(MOTE_MAX, activeProfile.mote | 0);
-      const moteKind = pal.surface === "ice" || pal.biome === "aurora-ice" || pal.particles === "snow" ? "snow"
-        : pal.biome === "space" || pal.particles === "stardust" ? "star"
-        : pal.biome === "city" ? "dust"
+      const moteKindOf = (p) => !p ? "petal"
+        : p.surface === "ice" || p.biome === "aurora-ice" || p.particles === "snow" ? "snow"
+        : p.biome === "space" || p.particles === "stardust" ? "star"
+        : p.biome === "city" ? "dust"
         : "petal";
+      const moteIn = blendFrom && blendT < 1 ? moteSplit(moteN, blendU).inn : moteN;
       for (let i = 0; i < moteN && n < MAX - 4; i++) {
+        const moteKind = i < moteIn ? moteKindOf(blendTo || pal) : moteKindOf(blendFrom || pal);
         const o = i * 8;
         let life = motes[o + 6];
         if (life <= 0) {

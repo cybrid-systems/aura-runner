@@ -1,10 +1,14 @@
 ; One deterministic world step per level: the sky body, the mood, the
 ; pickup kind, and where the sun or moon sits on the screen. The run
-; calls this at every gate it did not pin to a spoken world, so the
+; calls sky-step at every gate it did not pin to a spoken world, so the
 ; venue's extras move with the child instead of standing still.
 ;
-; The step is a pure function of (seed, level). The same pair always
-; returns the same hash. No model, no fiber, no clock.
+; sky-at is a pure function of (seed, level, progress). progress is the
+; mileage inside the level, 0 to 1. The body, mood, loot, and prop shift
+; stay on this level until the gate. The disc eases toward the next
+; level, and progress 1 lands on sky-step of the next level. sky-step is
+; that function at progress 0, so a save or a rollback still paints the
+; same picture. No model, no fiber, no clock.
 
 (define sky-moods (list "day" "sunset" "night" "neon"))
 (define sky-bodies (list "sun" "moon" "stars" "aurora"))
@@ -43,7 +47,7 @@
 ; The look walks its six entries; the seed only decides where it starts
 ; and where the disc sits, so two runs of the same length differ while
 ; one run stays repeatable.
-(define (sky-step seed level)
+(define (sky-look seed level)
   (let* ((lv (if (and (number? level) (>= level 1)) (floor level) 1))
          (h (sky-mix seed lv))
          (start (modulo (quotient (sky-mix seed 0) 3) 6))
@@ -58,3 +62,55 @@
           "sun" (list x y)
           "start" start
           "shift" (modulo h 7))))
+
+(define (sky-clamp p)
+  (let ((u (if (number? p) (exact->inexact p) 0.0)))
+    (max 0.0 (min 1.0 u))))
+
+; Smoothstep. The slope is 0 at both ends, so the next level's progress
+; 0 continues this level's progress 1 without a kink.
+(define (sky-smooth p)
+  (let ((u (sky-clamp p)))
+    (* u (* u (- 3.0 (* 2.0 u))))))
+
+(define (sky-lerp a b u)
+  (+ a (* (- b a) u)))
+
+(define (sky-ease-sun a b u)
+  (if (<= u 0.0)
+    a
+    (if (>= u 1.0)
+      b
+      (list (sky-round (sky-lerp (car a) (car b) u))
+            (sky-round (sky-lerp (car (cdr a)) (car (cdr b)) u))))))
+
+(define (sky-at seed level progress)
+  (let* ((now (sky-look seed level))
+         (lv (hash-ref now "level"))
+         (next (sky-look seed (+ lv 1)))
+         (u (sky-smooth progress))
+         (sun (hash-ref now "sun"))
+         (nsun (hash-ref next "sun")))
+    (hash "level" lv
+          "mood" (hash-ref now "mood")
+          "body" (hash-ref now "body")
+          "loot" (hash-ref now "loot")
+          "sun" (sky-ease-sun sun nsun u)
+          "start" (hash-ref now "start")
+          "shift" (hash-ref now "shift")
+          "ease" u
+          "next-mood" (hash-ref next "mood")
+          "next-body" (hash-ref next "body")
+          "next-sun" nsun
+          "next-shift" (hash-ref next "shift"))))
+
+; Progress 0. The discrete fields match the look the gate stores.
+(define (sky-step seed level)
+  (let ((at (sky-at seed level 0.0)))
+    (hash "level" (hash-ref at "level")
+          "mood" (hash-ref at "mood")
+          "body" (hash-ref at "body")
+          "loot" (hash-ref at "loot")
+          "sun" (hash-ref at "sun")
+          "start" (hash-ref at "start")
+          "shift" (hash-ref at "shift"))))

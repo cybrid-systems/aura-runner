@@ -335,11 +335,11 @@ function evalExpr(expr) {
 // upward face under the key; the runner gain is the lit front of the body
 // plus a little emit. Fog is the same mix the framebuffer shows. The
 // resulting luminance ratio matches the pixels, not the raw swatches.
-function toLinear(u) {
+export function toLinear(u) {
   return u <= 0.04045 ? u / 12.92 : ((u + 0.055) / 1.055) ** 2.4;
 }
 
-function toSrgb(u) {
+export function toSrgb(u) {
   const x = Math.max(0, u);
   return x <= 0.0031308 ? x * 12.92 : 1.055 * (x ** (1 / 2.4)) - 0.055;
 }

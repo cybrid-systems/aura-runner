@@ -34,11 +34,14 @@ import { readFileSync } from "node:fs";
 import {
   CITY_STYLES,
   NAMED_CITIES,
+  acceptSpec,
+  dressMileage,
   dressPalette,
   fogStrength,
   mixRgb,
   obstacleFog,
   palette,
+  transitionPalette,
 } from "../web/render.mjs";
 import {
   DISTS,
@@ -237,6 +240,71 @@ if (!coinRow.why) throw new Error("coin-coloured fog still reads");
 const garden = worlds.find((row) => row.id === "garden");
 const clear = readFail(garden.road, garden.fog, garden.amt, 36);
 if (clear.why) throw new Error("garden failed " + clear.why);
+
+const MARK_KEYS = ["hurdle", "hurdleTop", "gate", "coin", "pot", "potRim"];
+function marksMoved(a, b) {
+  for (const k of MARK_KEYS) {
+    const av = a[k];
+    const bv = b[k];
+    if (!av || !bv || av.length !== bv.length || av.some((n, i) => n !== bv[i])) return k;
+  }
+  return "";
+}
+
+function checkTransition(label, from, to) {
+  const ends = marksMoved(from, to);
+  if (ends) throw new Error(`transition endpoints differ on ${label} ${ends}`);
+  for (const u of [0.25, 0.5, 0.75]) {
+    const mixed = transitionPalette(from, to, u);
+    const moved = marksMoved(from, mixed);
+    if (moved) throw new Error(`transition ${label} @${u} recolored ${moved}`);
+    const zenith = skyFail(mixed.sky0);
+    if (zenith) throw new Error(`transition ${label} @${u} sky ${zenith}`);
+    maxSky = Math.max(maxSky, sat(mixed.sky0));
+    for (const part of ["grass", "hill", "hill2"]) {
+      if (!mixed[part]) continue;
+      const why = farFail(mixed[part]);
+      maxFar = Math.max(maxFar, sat(farChroma(mixed[part], 36)));
+      if (why) throw new Error(`transition ${label} @${u} ${part} ${why}`);
+    }
+    for (const d of DISTS) {
+      const row = readFail(mixed.path, mixed.fog, mixed.fogAmt, d);
+      note(row);
+      if (row.why) throw new Error(`transition ${label} @${u}/${d} ${row.why}`);
+    }
+  }
+}
+
+const bare = palette(0, null);
+checkTransition("garden-city", dressPalette(bare, "garden", "day"), dressPalette(bare, "city", "day"));
+checkTransition("garden-mood", dressPalette(bare, "garden", "day"), dressPalette(bare, "garden", "night"));
+for (const p of [0.25, 0.5, 0.75]) {
+  const mixed = dressMileage(42, 1, p, "garden");
+  const zenith = skyFail(mixed.sky0);
+  if (zenith) throw new Error(`mileage @${p} sky ${zenith}`);
+  maxSky = Math.max(maxSky, sat(mixed.sky0));
+  for (const d of DISTS) {
+    const row = readFail(mixed.path, mixed.fog, mixed.fogAmt, d);
+    note(row);
+    if (row.why) throw new Error(`mileage @${p}/${d} ${row.why}`);
+  }
+}
+const desert = acceptSpec({
+  id: "sand-gate", label: "sand", recipe: "mix",
+  sky: [0.86, 0.72, 0.46], horizon: [0.96, 0.78, 0.52], fog: [0.9, 0.78, 0.58], fogAmt: 0.16,
+  body: "sun", road: [0.84, 0.68, 0.4], curb: [0.62, 0.46, 0.28], ground: [0.72, 0.58, 0.32],
+  surface: "sand", light: 0.84, mood: 0.6, particles: "dust", particleAmt: 0.2,
+  props: [{ kind: "cactus", density: 0.2, scale: 1 }],
+});
+const rainy = acceptSpec({
+  id: "rain-tokyo", label: "rain", recipe: "mix",
+  sky: [0.46, 0.52, 0.62], horizon: [0.62, 0.66, 0.74], fog: [0.55, 0.6, 0.68], fogAmt: 0.2,
+  body: "moon", road: [0.42, 0.4, 0.4], curb: [0.28, 0.26, 0.28], ground: [0.22, 0.28, 0.26],
+  surface: "stone", light: 0.7, mood: 0.35, particles: "rain", particleAmt: 0.28,
+  props: [{ kind: "tower", density: 0.2, scale: 1 }],
+});
+if (!desert || !rainy) throw new Error("transition specs were rejected");
+checkTransition("voice", dressPalette(bare, "garden", "day", desert), dressPalette(bare, "city", "night", rainy));
 
 console.log(
   `matrix biomes=${BIOMES.length} moods=${MOODS.length} cities=${NAMED_CITIES.length} dists=${DISTS.length}`,

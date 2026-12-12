@@ -3,6 +3,7 @@
 // Left press the runner's screen x, under a camera that stays on the centre
 // lane, must decrease.
 import { DT, bodyLane, makePlayer, pressJump, pressLane, rulesOf, step } from "../web/sim.mjs";
+import { toSrgb } from "../web/grade.mjs";
 import { DEFAULT_BEND, WEAVE_SPAN, barBlocksHero, drawsKeeper, extendWeave, gapSpans, gateBarDepth, glideS, integrateRoad, mixPalette, poseOnRoad, propWave, rebaseAnchor, roadPoint, screenX, trimRoadKeys, weaveBend } from "../web/render.mjs";
 
 const rules = rulesOf(32, 11.2, 5, 0.48, 0.12, 0.12);
@@ -200,11 +201,12 @@ if (Math.abs(gateBarDepth(0.7) - 0.245) > 1e-9) {
 if (barBlocksHero(0.2) || barBlocksHero(8) || !barBlocksHero(2.4)) {
   throw new Error("a passed gate bar no longer stays out of the hero");
 }
-if (propWave(100, 0) !== 134 || propWave(100, 1) !== 94) {
+if (propWave(100, 0) !== 136 || propWave(100, 1) !== 94) {
   throw new Error(`world prop wave drifted ${propWave(100, 0)} ${propWave(100, 1)}`);
 }
 const mixed = mixPalette({ sky0: [0, 0, 0], biome: "garden", stars: 0 }, { sky0: [1, 1, 1], biome: "space", stars: 1 }, 0.5);
-if (mixed.sky0[0] !== 0.5 || mixed.stars !== 0.5 || mixed.biome !== "space") {
+const linearMid = toSrgb(0.5);
+if (Math.abs(mixed.sky0[0] - linearMid) > 1e-9 || mixed.sky0[1] !== mixed.sky0[0] || mixed.sky0[2] !== mixed.sky0[0] || mixed.stars !== 0.5 || mixed.biome !== "space") {
   throw new Error(`palette crossfade drifted ${JSON.stringify(mixed)}`);
 }
 const edge = makePlayer(5);
