@@ -69,6 +69,7 @@
   (boot-note! 54 "正在读卡片")
   (require "lib/cards")
   (require "lib/style")
+  (require "lib/law")
   (boot-note! 60 "正在读地方")
   (require "lib/biome")
   (boot-note! 66 "正在读追逐")
@@ -489,6 +490,24 @@
 (define bench-on #f)
 (define style-st (style-blank))
 (define style-sent "")
+; The evolver's law phase. 0 off, 1 proving, 2 offer shown, 3 confirm,
+; 4 waiting for a safe landing to publish. The offer and active lists
+; are small; they never ride the tick state hash.
+(define law-phase 0)
+(define law-proof (list))
+(define law-cards (list))
+(define law-offer-level 0)
+(define law-offer-at 0.0)
+(define law-offer-sent #f)
+(define law-choice "")
+(define law-active (list))
+(define law-pending #f)
+(define law-safe #f)
+(define law-safe-wait 0.0)
+(define law-quiet 0)
+(define law-gap 2)
+(define law-next 2)
+(define law-via "offer")
 (define chase-recent (list))
 (define chase-phase 0)
 (define chase-plan #f)
@@ -529,6 +548,7 @@
            (string=? arm "scene")
            (string=? arm "pals")
            (string=? arm "cards")
+           (string=? arm "laws")
            (string=? arm "chaser")
            (string=? arm "rule")
            (string=? arm "wish")
@@ -588,6 +608,7 @@
         "loot" loot-now
         "bend" bend-now
         "deck" deck-ids
+        "laws" law-active
         "chase-speed" (chase-snap-speed speed-now)
         "chase-cool" (chase-get chase "cool" 0.42)
         "chase-at" (chase-get chase "at" 0.42)
@@ -926,7 +947,8 @@
                      (if (and (> level-n 1) slow-mods)
                        (adapt-span speed-now (player-score player) level-n)
                        (level-span speed-now)))))
-  (coin-open-level! level-x0 level-x1))
+  (coin-open-level! level-x0 level-x1)
+  (law-level-enter!))
 
 ; A known-fair garden, painted at once. The rebind waits while a chat is up.
 (define (raise-banner! kind text gain)
@@ -1396,6 +1418,7 @@
          (scene-i (hash-ref cross "scene" -1))
          (gain (+ (hash-ref cross "gain" 0)
                   (if (and (number? bonus) (> bonus 0)) bonus 0))))
+    (if evolver-on (law-gate!) #f)
     (if evolver-on
       (set! style-st
             (if daily-on
@@ -1693,9 +1716,12 @@
          (x1 (+ next-x span))
          (toss (popper-for id x0 span pressure-now bomb-params))
          (rival (rival-for-chunk x0 x1))
-         (with (append placed
-                       (if toss (list toss) (list))
-                       (if rival (list rival) (list))))
+         (with0 (append placed
+                        (if toss (list toss) (list))
+                        (if rival (list rival) (list))))
+         (with (if (law-plaza-chunk? x0 x1)
+                 (law-plaza-pieces with0 x0 x1)
+                 with0))
          (installed (thing-boundary! id))
           (thing (thing-for-chunk id)))
       (set! chunks (append chunks (list (hash "id" id "x0" x0 "x1" x1
@@ -1955,6 +1981,7 @@
   (set! level-coins 0)
   (set! level-swaps 0)
   (set! style-st (if (and evolver-on daily-on) (style-neutral 1) (style-blank)))
+  (law-reset!)
   (load-coins!)
   (coin-reset-course!)
   (set! coin-params (coin-blank))
@@ -3271,6 +3298,424 @@
   (if (or (= card-phase 0) (> hold-phase 0) (> primer-phase 0))
     #f
     (step-cards!)))
+
+; --------------------------------------------------------------- laws
+; The evolver's offer, proof, confirm, and atomic publish. All of it is
+; gated by evolver-on; ?evolver=0 leaves the old path byte-identical.
+(define (law-close? a b)
+  (and (number? a) (number? b) (< (world-abs (- (exact->inexact a) (exact->inexact b))) 0.0001)))
+
+(define (law-plaza-start)
+  (- level-x1 28.0))
+
+(define (law-plaza-chunk? x0 x1)
+  (and evolver-on
+       (or (= law-phase 1) (= law-phase 2))
+       (> level-x1 level-x0)
+       (> x1 (law-plaza-start))))
+
+(define (law-plaza-pieces pieces x0 x1)
+  (let* ((cut (law-plaza-start))
+         (kept (let loop ((xs pieces) (out (list)))
+                 (if (or (not (pair? xs)) (null? xs))
+                   (reverse out)
+                   (if (< (piece-x (car xs)) cut)
+                     (loop (cdr xs) (cons (car xs) out))
+                     (loop (cdr xs) out))))))
+    (append kept (list (piece 1.0 cut (max 0.1 (- x1 cut)) 0.45 0.0)))))
+
+(define (law-gap-now)
+  (let ((raw (try (getenv "LUMEN_LAW_EVERY") (catch (e) ""))))
+    (let ((n (if (and (string? raw) (> (string-length raw) 0)) (string->number raw) 0)))
+      (if (and (number? n) (>= n 1))
+        (min 10 (floor n))
+        2))))
+
+(define (law-reset!)
+  (set! law-phase 0)
+  (set! law-proof (list))
+  (set! law-cards (list))
+  (set! law-offer-level 0)
+  (set! law-offer-at 0.0)
+  (set! law-offer-sent #f)
+  (set! law-choice "")
+  (set! law-active (list))
+  (set! law-pending #f)
+  (set! law-safe #f)
+  (set! law-safe-wait 0.0)
+  (set! law-gap (law-gap-now))
+  (set! law-next law-gap)
+  (set! law-via "offer"))
+
+(define (law-base-rules)
+  (let ((f (feel-for band)))
+    (rules-of (feel-g f) (feel-jump f) speed-now (feel-slide f)
+              coyote-now forgive-now (loot-worth loot-now)
+              0.0 0.0 pad-now jump-buffer-now slide-buffer-now)))
+
+(define (law-cells)
+  (hash "g" g-now "jump" jump-now "slide" slide-now "air" air-now
+        "magnet" magnet-now "pickup-pad" pad-now
+        "coyote" coyote-now "jump-buffer" jump-buffer-now
+        "slide-buffer" slide-buffer-now))
+
+(define (law-set-cells! rules)
+  (set! g-now (hash-ref rules "g" g-now))
+  (set! jump-now (hash-ref rules "jump" jump-now))
+  (set! slide-now (hash-ref rules "slide" slide-now))
+  (set! air-now (hash-ref rules "air" air-now))
+  (set! magnet-now (hash-ref rules "magnet" magnet-now))
+  (set! pad-now (hash-ref rules "pickup-pad" pad-now))
+  (set! coyote-now (hash-ref rules "coyote" coyote-now))
+  (set! jump-buffer-now (hash-ref rules "jump-buffer" jump-buffer-now))
+  (set! slide-buffer-now (hash-ref rules "slide-buffer" slide-buffer-now))
+  (set! g-lock #t)
+  (set! g-held #f)
+  (set! tuned #t)
+  (set! tick-rules #f))
+
+(define (law-pub-one name current next)
+  (if (or (not (number? next)) (law-close? current next))
+    #t
+    (publish-ok? (publish-named! name next))))
+
+(define (law-publish! rules)
+  (and (law-pub-one "rule-gravity" g-now (hash-ref rules "g" g-now))
+       (law-pub-one "rule-jump-v" jump-now (hash-ref rules "jump" jump-now))
+       (law-pub-one "rule-slide-s" slide-now (hash-ref rules "slide" slide-now))
+       (law-pub-one "rule-double-jump" air-now (hash-ref rules "air" air-now))
+       (law-pub-one "rule-magnet" magnet-now (hash-ref rules "magnet" magnet-now))
+       (law-pub-one "rule-pickup-pad" pad-now (hash-ref rules "pickup-pad" pad-now))
+       (law-pub-one "rule-coyote-s" coyote-now (hash-ref rules "coyote" coyote-now))
+       (law-pub-one "rule-jump-buffer-s" jump-buffer-now (hash-ref rules "jump-buffer" jump-buffer-now))
+       (law-pub-one "rule-slide-buffer-s" slide-buffer-now (hash-ref rules "slide-buffer" slide-buffer-now))))
+
+(define (law-send-active! c)
+  (if (not evolver-on)
+    #f
+    (send c (hash "op" "laws" "active" law-active))))
+
+(define (law-face-row id)
+  (law-face id (if (string=? wish-locale "en") "en" "zh")))
+
+(define (law-card-row id lane)
+  (let ((f (law-face-row id)))
+    (hash "id" id "lane" lane
+          "label" (hash-ref f "label" "?")
+          "icon" (hash-ref f "icon" "feather")
+          "say" (hash-ref f "say" "")
+          "tier" (hash-ref f "tier" 1))))
+
+(define (law-send-offer! c)
+  (if (and evolver-on (= law-phase 2) (pair? law-cards) (not law-offer-sent))
+    (begin
+      (set! law-offer-sent #t)
+      (send c (hash "op" "offer" "level" law-offer-level "at" law-offer-at
+                    "cards" law-cards))
+      #t)
+    #f))
+
+(define (law-proof-find id)
+  (let loop ((xs law-proof))
+    (if (or (not (pair? xs)) (null? xs))
+      #f
+      (if (string=? (hash-ref (car xs) "id" "") id)
+        (car xs)
+        (loop (cdr xs))))))
+
+(define (law-force-rollback?)
+  (env-on? "LUMEN_LAW_FORCE_ROLLBACK"))
+
+(define (law-proof-ok? p)
+  (and (hash? p)
+       (= (hash-ref p "phase" 0) 2)
+       (hash-ref p "ok" #f)
+       (<= (hash-ref p "geom" 1.0) 0.0)
+       (<= (hash-ref p "budget" 1.0) 0.0)
+       (>= (hash-ref p "margin" 0.0) SPARE-S)))
+
+(define (law-proof-start!)
+  (if (not evolver-on)
+    #f
+    (let* ((active (law-active-tick law-active))
+           (ids (law-offer seed level-n (style-bucket style-st)
+                           (law-active-ids active) band))
+           (base (law-base-rules))
+           (proofs (let loop ((xs ids) (out (list)))
+                     (if (or (not (pair? xs)) (null? xs))
+                       (reverse out)
+                       (let* ((id (car xs))
+                              (rules (law-compose base (append (law-active-ids active) (list id)))))
+                         (loop (cdr xs)
+                               (cons (hash "id" id "rules" rules "phase" 0
+                                           "pieces" (list) "sim" (list) "body" #f
+                                           "i" 0 "geom" 1.0 "budget" 1.0
+                                           "margin" 0.0 "ok" #f)
+                                     out)))))))
+      (set! law-active active)
+      (set! law-proof proofs)
+      (set! law-phase 1)
+      (set! law-cards (list))
+      (set! law-offer-level level-n)
+      (set! law-offer-at level-x1)
+      (set! law-offer-sent #f)
+      (set! law-choice "")
+      #t)))
+
+(define (law-proof-window?)
+  (let ((ok (and (> level-x1 level-x0)
+                 (>= (player-x player) level-x0))))
+    ok))
+
+(define (law-proof-one! p)
+  (let ((phase (hash-ref p "phase" 0)))
+    (cond
+      ((= phase 0)
+       (let* ((form (if (and (string? motif-now) (> (string-length motif-now) 0))
+                      motif-now
+                      (pattern-form seed next-id band)))
+              (laid (layout-form form (hash-ref p "rules"))))
+         (if (layout-fair? laid)
+           (begin
+             (hash-set! p "pieces" (hash-ref laid "pieces"))
+             (hash-set! p "sim" (hash-ref laid "pieces"))
+             (hash-set! p "body" (make-player 0.4))
+             (hash-set! p "i" 0)
+             (hash-set! p "geom" (hash-ref laid "geometry" 0.0))
+             (hash-set! p "budget" (hash-ref laid "budget" 0.0))
+             (hash-set! p "margin" (hash-ref laid "margin" 0.0))
+             (hash-set! p "phase" 1))
+           (begin
+             (hash-set! p "phase" 2)
+             (hash-set! p "ok" #f)
+             (hash-set! p "geom" (if (hash? laid) (hash-ref laid "geometry" 1.0) 1.0)))))
+       #t)
+      ((= phase 1)
+       (let ((r (autopilot-slice (hash-ref p "pieces") (hash-ref p "rules")
+                                 (hash-ref p "body") (hash-ref p "sim")
+                                 (hash-ref p "i") 12)))
+         (hash-set! p "i" (lref r 1))
+         (hash-set! p "body" (lref r 2))
+         (hash-set! p "sim" (lref r 3))
+         (cond
+           ((not (lref r 0))
+            (hash-set! p "phase" 2)
+            (hash-set! p "ok" #f))
+           ((or (lref r 4) (>= (lref r 1) 48))
+            (hash-set! p "phase" 2)
+            (hash-set! p "ok" #t))
+           (else #f)))
+       #t)
+      (else #f))))
+
+(define (law-fill-ids ids)
+  (let loop ((xs (law-fallback)) (out ids))
+    (if (or (not (pair? xs)) (null? xs) (>= (length out) 3))
+      (take-n out 3)
+      (if (law-member? out (car xs))
+        (loop (cdr xs) out)
+        (loop (cdr xs) (append out (list (car xs))))))))
+
+(define (law-offer-build!)
+  (let* ((active (law-active-ids law-active))
+         (base (law-base-rules))
+         (good (let loop ((xs law-proof) (out (list)))
+                 (if (or (not (pair? xs)) (null? xs))
+                   (reverse out)
+                   (if (law-proof-ok? (car xs))
+                     (loop (cdr xs) (cons (hash-ref (car xs) "id") out))
+                     (loop (cdr xs) out)))))
+         (ids (law-fill-ids good))
+         (proofs (let loop ((xs ids) (out law-proof))
+                   (if (or (not (pair? xs)) (null? xs))
+                     out
+                     (if (law-proof-find (car xs))
+                       (loop (cdr xs) out)
+                       (loop (cdr xs)
+                             (cons (hash "id" (car xs)
+                                         "rules" (law-compose base (append active (list (car xs))))
+                                         "phase" 2 "pieces" (list) "sim" (list) "body" #f
+                                         "i" 0 "geom" 0.0 "budget" 0.0
+                                         "margin" SPARE-S "ok" #t)
+                                   out)))))))
+    (set! law-proof proofs)
+    (set! law-cards
+          (let loop ((xs ids) (lane 0) (out (list)))
+            (if (or (not (pair? xs)) (null? xs))
+              (reverse out)
+              (loop (cdr xs) (+ lane 1)
+                    (cons (law-card-row (car xs) lane) out)))))
+    (set! law-phase 2)
+    (set! law-offer-sent #f)
+    #t))
+
+(define (law-proof-step!)
+  (if (not (= law-phase 1))
+    #f
+    (begin
+      (let loop ((xs law-proof))
+        (if (or (not (pair? xs)) (null? xs))
+          #t
+          (begin
+            (if (not (= (hash-ref (car xs) "phase" 0) 2))
+              (law-proof-one! (car xs))
+              #f)
+            (loop (cdr xs)))))
+      (let all ((ys law-proof))
+        (if (or (not (pair? ys)) (null? ys))
+          (begin (law-offer-build!) #t)
+          (if (= (hash-ref (car ys) "phase" 0) 2)
+            (all (cdr ys))
+            #f))))))
+
+(define (law-card-by-id offer id)
+  (let loop ((xs offer))
+    (if (or (not (pair? xs)) (null? xs))
+      #f
+      (if (string=? (hash-ref (car xs) "id" "") id)
+        (car xs)
+        (loop (cdr xs))))))
+
+(define (law-card-by-lane offer lane)
+  (let loop ((xs offer))
+    (if (or (not (pair? xs)) (null? xs))
+      #f
+      (if (= (hash-ref (car xs) "lane" -1) lane)
+        (car xs)
+        (loop (cdr xs))))))
+
+(define (law-pick-card offer)
+  (if (not (pair? offer))
+    #f
+    (let ((by-id (if (> (string-length law-choice) 0)
+                   (law-card-by-id offer law-choice)
+                   #f))
+          (by-lane (law-card-by-lane offer (floor (player-lane player)))))
+      (or by-id
+          by-lane
+          (law-card-by-lane offer 1)
+          (car offer)))))
+
+(define (law-gate!)
+  (if (not evolver-on)
+    #f
+    (let ((offer law-cards))
+      (set! law-cards (list))
+      (set! law-offer-sent #f)
+      (if (and (= law-phase 2) (pair? offer))
+        (let ((card (law-pick-card offer)))
+          (if (hash? card)
+            (begin
+              (set! law-pending card)
+              (set! law-phase 3)
+              (set! gate-followups (cons (lambda () (law-confirm!)) gate-followups)))
+            (set! law-phase 0)))
+        (set! law-phase 0))
+      (set! law-next (+ law-next law-gap))
+      #t)))
+
+(define (law-confirm!)
+  (if (or (not evolver-on) (not (= law-phase 3)) (not (hash? law-pending)))
+    #f
+    (if (or (chat-open?) trial-open)
+      (begin
+        (set! gate-followups (cons (lambda () (law-confirm!)) gate-followups))
+        #f)
+      (let* ((id (hash-ref law-pending "id"))
+             (proof (law-proof-find id))
+             (fair (and (hash? proof) (hash-ref proof "ok" #f) (not (law-force-rollback?))))
+             (active (law-active-join law-active id))
+             (rules (law-active-compose (law-base-rules) active))
+             (label (law-join (law-active-ids active)))
+             (cand (evo:candidate label (hash "id" (string-append "l" (int-str level-n))
+                                                "target" "rule-gravity")))
+             (trial (open-trial cand
+                                (hash "timeout-ms" 1500
+                                      "apply" (lambda (c) #t)
+                                      "evaluate"
+                                      (lambda (c)
+                                        (hash "status" "ok"
+                                              "objectives" (hash "fair" (if fair 1.0 0.0))
+                                              "constraints"
+                                              (hash "budget" (if (hash? proof) (hash-ref proof "budget" 1.0) 1.0)
+                                                    "geometry" (if (hash? proof) (hash-ref proof "geom" 1.0) 1.0)
+                                                    "reachable" (if fair 0.0 1.0)
+                                                    "safe" 0.0)
+                                              "behavior" (hash "band" (exact->inexact band))))))))
+        (cond
+          ((trial-wait? trial)
+           (set! gate-followups (cons (lambda () (law-confirm!)) gate-followups))
+           #f)
+          ((trial-busy? trial) #f)
+          ((or (not fair) (not trial) (not (evo:trial-ok? trial)) (not (evo:feasible? trial)))
+           (note! "ROLLBACK" "reachable" "laws" "这样合在一起过不去" "laws")
+           (set! law-phase 0)
+           (set! law-pending #f)
+           #f)
+          (else
+           (set! law-safe (hash "active" active "rules" rules "saved" (law-cells) "before" law-active))
+           (set! law-safe-wait 0.0)
+           (set! law-phase 4)
+           #t))))))
+
+(define (law-apply-safe! c)
+  (if (or (not evolver-on) (not (= law-phase 4)) (not (hash? law-safe)))
+    #f
+    (if (and (<= (player-y player) 0.001) (<= (pxs player 3) 0.0))
+      (let* ((job law-safe)
+             (active (hash-ref job "active"))
+             (rules (hash-ref job "rules")))
+        ; The rule readers are cells. Writing the cells is the live update;
+        ; no mutate:rebind is needed, so the next tick never waits on a
+        ; workspace move.
+        (law-set-cells! rules)
+        (set! published-g g-now)
+        (set! published-jump jump-now)
+        (set! published-slide slide-now)
+        (set! published-speed speed-now)
+        (set! published-air air-now)
+        (set! published-magnet magnet-now)
+        (set! law-active active)
+        (set! law-pending #f)
+        (set! law-safe #f)
+        (set! law-phase 0)
+        (set! law-quiet 4)
+        (set! rule-rev (+ rule-rev 1))
+        (set! rules-dirty #t)
+        (note! "KEEP" "fair" "laws" "这几条法则可以一起用" "laws")
+        (law-send-active! c)
+        #t)
+      (begin (set! law-safe-wait (+ law-safe-wait 0.05)) #f))))
+
+(define (law-level-enter!)
+  (if (and evolver-on (= law-phase 0) (= law-quiet 0) (= level-n law-next)
+           (>= (player-x player) (+ level-x0 8.0)))
+    (law-proof-start!)
+    #f))
+
+(define (on-laws c msg)
+  (let ((action (hash-ref msg "action" "")))
+    (cond
+      ((and (string? action) (string=? action "pick"))
+       (let ((id (hash-ref msg "id" ""))
+             (idx (hash-ref msg "idx" #f)))
+         (let ((card (cond
+                       ((and (string? id) (> (string-length id) 0))
+                        (law-card-by-id law-cards id))
+                       ((number? idx)
+                        (law-card-by-lane law-cards (floor idx)))
+                       (else #f))))
+           (if (not (hash? card))
+             (send c (hash "op" "err" "why" "bad-laws"))
+             (begin
+               (set! law-choice (hash-ref card "id"))
+               (send c (hash "op" "laws" "active" law-active "choice" law-choice)))))))
+      ((and (string? action) (string=? action "export"))
+       (send c (hash "op" "laws" "action" "export"
+                     "active" law-active
+                     "offer" law-cards)))
+      (else
+       (send c (hash "op" "rules" "laws" law-active))))))
 
 ; One number from the card's advanced line. Twelve steps, then one trial.
 ; The live gravity does not move until that trial keeps it.
@@ -6434,7 +6879,7 @@
         "flower" flower-now "density" density-now "light" light-now "fog" fog-now
         "pals" pals-now "rows" pals-rows "hero" hero-now
         "bend" bend-now "loot" loot-now
-        "deck" deck-ids "g-lock" g-lock "g-held" g-held "speed-lock" speed-lock
+        "deck" deck-ids "laws" law-active "g-lock" g-lock "g-held" g-held "speed-lock" speed-lock
         "seed" seed "level" level-n "form" form "pace" pace "band" band
         "mult" run-mult "biome" biome-now "mood" mood-now "edsl" edsl-form "pin" biome-pin
         "chal-coins" chal-coins "chal-done" chal-done
@@ -6494,6 +6939,12 @@
   (set! bend-now (hash-ref saved "bend"))
   (set! loot-now (hash-ref saved "loot"))
   (set! deck-ids (hash-ref saved "deck"))
+  (set! law-active (let ((xs (hash-ref saved "laws" (list))))
+                     (if (and (pair? xs) (law-active-ok? xs)) xs (list))))
+  (set! law-phase 0)
+  (set! law-cards (list))
+  (set! law-pending #f)
+  (set! law-safe #f)
   (set! g-lock (hash-ref saved "g-lock"))
   (set! g-held (hash-ref saved "g-held"))
   (set! speed-lock (hash-ref saved "speed-lock"))
@@ -6674,6 +7125,12 @@
       (let ((ids (world-deck snap)))
         (set! deck-ids (if (pair? ids) ids (list)))
         (set! g-lock (has-id? deck-ids "light")))
+      (set! law-active (let ((xs (hash-ref snap "laws" (list))))
+                         (if (and (pair? xs) (law-active-ok? xs)) xs (list))))
+      (set! law-phase 0)
+      (set! law-cards (list))
+      (set! law-pending #f)
+      (set! law-safe #f)
       (set! g-held
         (if (and g-lock (> (world-abs (- g-now CARD-LIGHT-G)) 0.05))
           g-now
@@ -6719,6 +7176,7 @@
     (set! run-ms 0.0)
     (set! level-bumps 0)
     (set! style-st (if (and evolver-on daily-on) (style-neutral 1) (style-blank)))
+    (law-reset!)
     (set! run-mult 1)
     (set! chal-coins 0)
     (set! chal-done #f)
@@ -6850,6 +7308,8 @@
     (send-all-chunks c)
     (set! state-full #t)
     (send-style! c)
+    (law-send-active! c)
+    (law-send-offer! c)
     (send c (state-msg "ok"))
     (flush-notes! c)))
 
@@ -6869,6 +7329,8 @@
     (send-all-chunks c)
     (set! state-full #t)
     (send-style! c)
+    (law-send-active! c)
+    (law-send-offer! c)
     (send c (state-msg "ok"))
     (flush-notes! c)))
 
@@ -6877,6 +7339,8 @@
   (send-all-chunks c)
   (set! state-full #t)
   (send-style! c)
+  (law-send-active! c)
+  (law-send-offer! c)
   (send c (state-msg "ok"))
   (flush-notes! c))
 
@@ -7400,6 +7864,7 @@
              (if (string=? ev "oops") "Back on the path" "Oops! Keep going"))
       #f)
     (thing-watch! ev)
+    (law-apply-safe! c)
     (thing-poll! c)
     (advance-pace!)
     (idle-span! "hold")
@@ -7413,7 +7878,7 @@
         #f
         (maybe-chase!))
       (ensure-ahead! hint 1))
-    (idle-span! "poll")
+(idle-span! "poll")
     (maybe-primer!)
     (poll-llm! c)
     (idle-span! "send")
@@ -7441,6 +7906,7 @@
                   (send-rules! c)
                   #f)
                 (send-style! c)
+                (law-send-offer! c)
                 (send c (state-msg ev))
                 #f)
               (catch (e) e))))
@@ -7464,7 +7930,10 @@
   ; build still win: the commit stays queued and retries the next quiet
   ; window.
   (idle-mark!)
-  (if (pair? tell-later)
+  (law-level-enter!)
+  (if (and evolver-on (= law-phase 1) (law-proof-window?))
+    (begin (set! idle-phase "law-proof") (law-proof-step!))
+    (if (pair? tell-later)
     (begin (set! idle-phase "tell") (flush-tell!))
     (if (or tick-built road-job)
       (set! idle-phase "skip")
@@ -7477,7 +7946,7 @@
           ((= chase-phase 2) (set! idle-phase "chase") (chase-seal-step!))
           ((maybe-dream!) (set! idle-phase "dream-arm"))
           ((maybe-model!) (set! idle-phase "model"))
-          (else (set! idle-phase "guests") (maybe-guests!))))))
+          (else (set! idle-phase "guests") (maybe-guests!)))))))
   (idle-trace!))
 
 (define (on-cards c msg)
@@ -7986,6 +8455,7 @@
       ((string=? op "rebind") (on-rebind c msg))
       ((string=? op "feel") (on-feel c msg))
       ((string=? op "cards") (on-cards c msg))
+      ((string=? op "laws") (on-laws c msg))
       ((string=? op "primer") (on-primer c msg))
       ((string=? op "propose") (on-propose c msg))
       ((string=? op "wish") (on-wish c msg))

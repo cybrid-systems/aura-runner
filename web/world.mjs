@@ -1,5 +1,7 @@
 // The badge tree. Layout runs only when the panel is open. A kept node
 // can be asked for again. A turned-away node stays, with its reason.
+import { lawSpec } from "./law.mjs";
+
 export const WORLD_CAP = 24;
 export const WORLD_KEY = "lumen-world";
 
@@ -66,6 +68,20 @@ function deckOf(raw) {
   return ["light", "double", "magnet"].filter((id) => got[id]);
 }
 
+function lawsOf(raw) {
+  if (raw == null) return [];
+  if (!Array.isArray(raw) || raw.length > 3) return null;
+  const out = [];
+  for (const row of raw) {
+    if (!row || typeof row !== "object") return null;
+    const spec = lawSpec(row.id);
+    const ttl = row.ttl;
+    if (!spec.ok || !Number.isFinite(ttl) || ttl < 0 || ttl > 2) return null;
+    out.push({ id: spec.id, ttl });
+  }
+  return out;
+}
+
 function channels(v) {
   return Array.isArray(v) && v.length === 3 && v.every((n) => numIn(n, 0, 1));
 }
@@ -113,9 +129,10 @@ export function snapOk(snap) {
     return false;
   }
   const deck = deckOf(snap.deck);
+  const laws = lawsOf(snap.laws);
   const speed = snap.speed;
   const chase = snap["chase-speed"];
-  if (!deck) return false;
+  if (!deck || !laws) return false;
   return numIn(snap.seed, 0.001, 1e12)
     && intIn(snap.level, 1, 40)
     && intIn(snap.form, 0, 4)
@@ -160,6 +177,7 @@ export function snapOk(snap) {
 export function cleanSnap(snap) {
   if (!snapOk(snap)) return null;
   const deck = deckOf(snap.deck);
+  const laws = lawsOf(snap.laws);
   return {
     seed: snap.seed,
     level: Math.floor(snap.level),
@@ -184,6 +202,7 @@ export function cleanSnap(snap) {
     loot: snap.loot,
     bend: snap.bend,
     deck,
+    laws,
     "chase-speed": snap["chase-speed"],
     "chase-cool": snap["chase-cool"],
     "chase-at": snap["chase-at"],

@@ -1,0 +1,30 @@
+; The active-law state machine: one slot per archetype, highest tier,
+; TTL=2 cycles, max three, FIFO, and the composed knobs.
+(require "lib/law")
+
+(define (show k v) (display k) (display " ") (display v) (newline))
+(define (ok v) (if v 1 0))
+(define base (hash "g" 32.0 "jump" 11.2 "slide" 0.48 "air" 0.0 "magnet" 0.0
+                   "pickup-pad" 0.10 "coyote" 0.12 "jump-buffer" 0.14 "slide-buffer" 0.14))
+
+(define a1 (law-active-join (list) "feather.1.1"))
+(show "one" (ok (and (= (length a1) 1) (= (hash-ref (car a1) "ttl") 2)
+                     (string=? (hash-ref (car a1) "id") "feather.1.1"))))
+(define a2 (law-active-join a1 "feather.2.1"))
+(show "upgrade" (ok (and (= (length a2) 1)
+                         (string=? (hash-ref (car a2) "id") "feather.2.1")
+                         (= (hash-ref (car a2) "ttl") 2))))
+(define a3 (law-active-join a2 "magnet.1.1"))
+(define a4 (law-active-join a3 "spring.1.1"))
+(define a5 (law-active-join a4 "pocket.1.1"))
+(show "max-three" (ok (and (= (length a5) 3)
+                           (not (member? "feather.2.1" (law-active-ids a5))))))
+(show "ttl2" (ok (and (= (hash-ref (car (law-active-tick a5)) "ttl") 1)
+                      (= (length (law-active-tick (law-active-tick (law-active-tick a5)))) 0))))
+(define al (law-active-join (list) "light.1"))
+(define am (law-active-join (list) "magnet.1.1"))
+(show "compose-light" (ok (= (hash-ref (law-active-compose base al) "g") 22.0)))
+(show "compose-magnet" (ok (= (hash-ref (law-active-compose base am) "magnet") 2.4)))
+(show "bad-active" (ok (not (law-active-ok? (list (hash "id" "nope.1.1" "ttl" 1))))))
+(show "bad-ttl" (ok (not (law-active-ok? (list (hash "id" "feather.1.1" "ttl" 3))))))
+(void)
