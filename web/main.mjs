@@ -11,7 +11,7 @@ import { readQualityMode, writeQualityMode } from "./quality.mjs";
 import { createInput } from "./input.mjs";
 import { createLatency, LATENCY_BUDGET_MS } from "./latency.mjs";
 import { clampAlpha, createPresent, poseFrom } from "./present.mjs";
-import { CATCH_CAP, JUICE_ON, armFreeze, noteFlash, planCatchup, takeDue, tickFreeze } from "./feel.mjs";
+import { CATCH_CAP, JUICE_ON, armFreeze, dangerVignette, noteFlash, planCatchup, takeDue, tickFreeze } from "./feel.mjs";
 import { createAudio } from "./audio.mjs";
 import { volumeFromStore } from "./music.mjs";
 import { installWish, mentionsSong } from "./wish.mjs";
@@ -23,7 +23,7 @@ import { nextHear } from "./cue.mjs";
 import { pickLang, readyNeeded, readyStep, readyText } from "./ready.mjs";
 import { bannerLine, challengeText, cueText, gradeName, saidLine, zh } from "./i18n.mjs";
 import { mountTune } from "./tune.mjs";
-import { MOTION_KEYS, feelDefaults, feelNum, feelValues } from "./feel-table.mjs";
+import { MOTION_KEYS, feelDefaults, feelNum, feelValues, gradeEvent } from "./feel-table.mjs";
 
 const canvas = document.getElementById("view");
 const scoreEl = document.getElementById("score");
@@ -39,6 +39,7 @@ const benchEl = document.getElementById("bench");
 const saidEl = document.getElementById("said");
 const toastEl = document.getElementById("toast");
 const flashEl = document.getElementById("flash");
+const dangerEl = document.getElementById("danger");
 const comboEl = document.getElementById("combo");
 const multEl = document.getElementById("mult");
 const evoEl = document.getElementById("evo");
@@ -223,6 +224,10 @@ let freezeOwed = 0;
 let freezeMark = 0;
 let heldInput = [];
 let catching = false;
+let replayCursor = 0;
+let gradeTraumaAmt = 0;
+let gradeZoom = null;
+let gradeFlash = 0;
 let takeoffFrame = false;
 let flashAmt = 0;
 let flashStamps = [];
@@ -760,6 +765,10 @@ function resetLocal() {
   freezeOwed = 0;
   heldInput = [];
   catching = false;
+  replayCursor = 0;
+  gradeTraumaAmt = 0;
+  gradeZoom = null;
+  gradeFlash = 0;
   takeoffFrame = false;
   flashAmt = 0;
   flashStamps = [];
@@ -903,6 +912,8 @@ function noteRace(goal) {
 
 function onLevelChange(prev, goal) {
   const ch = challengeFor(prev);
+  noteGrade("gate", performance.now());
+  audio.cheer(gradeEvent("gate").layers);
   noteRace(goal);
   if (levelBumps === 0) {
     record.cleanRuns = (record.cleanRuns | 0) + 1;
@@ -911,7 +922,8 @@ function onLevelChange(prev, goal) {
       hearts = healed;
       pulseHearts();
       showCue("Heart back");
-      audio.rise();
+      noteGrade("heal", performance.now());
+      audio.rise(gradeEvent("heal").layers);
     }
   }
   if (levelMaxCombo > (record.bestCombo | 0)) record.bestCombo = levelMaxCombo;
@@ -1854,7 +1866,16 @@ function publishProbe() {
 
 let stepping = false;
 
+function pictureTier() {
+  const snap = renderer && renderer.qualitySnapshot && renderer.qualitySnapshot();
+  const tier = snap && snap.tier;
+  if (tier === "low" || tier === "medium" || tier === "high") return tier;
+  return "low";
+}
+
 function holdFreeze(kind, now) {
+  const graded = kind === "light" || kind === "medium" || kind === "heavy" || kind === "slow";
+  if (graded && (catching || reduced || pictureTier() === "low")) return;
   const next = armFreeze(freezeLeft, kind);
   if (!(next > freezeLeft)) return;
   freezeLeft = next;
@@ -1862,6 +1883,24 @@ function holdFreeze(kind, now) {
   freezeOwed = 0;
   heldInput = [];
   catching = false;
+  replayCursor = 0;
+}
+
+// One success moment. The table picks the pause, the shake, the punch,
+// and the flash. Gate and combo cap take the slow window instead of the
+// short heavy pause. A freeze that is already running does not grow.
+function noteGrade(event, now) {
+  const g = gradeEvent(event);
+  const tier = pictureTier();
+  const slow = g.slow && !reduced && tier !== "low";
+  holdFreeze(slow ? "slow" : g.name, now);
+  if (!reduced && tier !== "low") gradeTraumaAmt = Math.max(gradeTraumaAmt, g.trauma);
+  if (!reduced) {
+    if (!gradeZoom || g.zoom >= gradeZoom.amp) {
+      gradeZoom = { amp: g.zoom, inn: g.zoomIn, out: g.zoomOut };
+    }
+  }
+  gradeFlash = Math.max(gradeFlash, g.flash);
 }
 
 function paintHitFlash() {
@@ -1874,6 +1913,19 @@ function paintHitFlash() {
     flashEl.hidden = true;
     flashEl.style.background = "";
   }
+}
+
+function paintDanger(now) {
+  if (!dangerEl) return;
+  const tier = pictureTier();
+  const amt = tier === "low" && !reduced ? dangerVignette(hearts.hearts, now / 1000, { reduced }) : 0;
+  if (!(amt > 0)) {
+    dangerEl.hidden = true;
+    dangerEl.style.opacity = "";
+    return;
+  }
+  dangerEl.hidden = false;
+  dangerEl.style.opacity = amt.toFixed(3);
 }
 
 function frame(now) {
@@ -1949,10 +2001,9 @@ function frame(now) {
         laneQ = laneEvents[li].dir;
         if (li === 0) latency.markSim("lane", now);
       }
-      acc = Math.min(0.25, Math.max(0, acc + dt));
+      acc = Math.min(catching ? 0.45 : 0.25, Math.max(0, acc + dt));
     }
     let guard = 0;
-    let replayed = 0;
     // Stay on the road that has been sent. Stepping past it draws an
     // empty track, and once past the end the picture would not come back.
     const roadStop = roadEnd > 24 ? roadEnd - 10 : Infinity;
@@ -1961,7 +2012,7 @@ function frame(now) {
     // run past the road that has actually been sent.
     while (!(freezeLeft > 0) && acc >= DT && guard < (catching ? CATCH_CAP : 4)) {
       if (catching) {
-        const queued = takeDue(heldInput, replayed, DT);
+        const queued = takeDue(heldInput, replayCursor, DT);
         heldInput = queued.rest;
         for (let qi = 0; qi < queued.due.length; qi++) {
           const evq = queued.due[qi];
@@ -2005,8 +2056,9 @@ function frame(now) {
         takeoffFrame = true;
       }
       if (ev === "coin") {
-        if (loot === "gem" || loot === "star") holdFreeze("rare", now);
-        audio.pickup(loot);
+        const rareLoot = loot === "gem" || loot === "star" ? loot : "coin";
+        noteGrade(rareLoot, now);
+        audio.pickup(loot, gradeEvent(rareLoot).layers);
         spark = "coin";
         const worth = takeCoinWorth(pieces) || rules.worth;
         const got = awardPickup(worth, combo, comboUntil, now, grade, gradeBank, runMult);
@@ -2019,12 +2071,16 @@ function frame(now) {
         if (got.combo > (record.bestCombo | 0)) record.bestCombo = got.combo;
         if (got.combo >= COMBO_HEART && !levelComboHeart && !hearts.over) {
           levelComboHeart = true;
+          noteGrade("combo", now);
           const healed = heartsRecover(hearts, "combo");
           if (healed.recovered) {
             hearts = healed;
             pulseHearts();
             showCue("Heart back");
-            audio.rise();
+            noteGrade("heal", now);
+            audio.rise(gradeEvent("heal").layers);
+          } else {
+            audio.cheer(gradeEvent("combo").layers);
           }
         }
         const rose = got.grade > grade;
@@ -2036,7 +2092,8 @@ function frame(now) {
       }
       if (!ward.held && ev !== "bump" && ev !== "oops" && scanPraise()) {
         paySkill(praise(grade, gradeBank, runMult), false);
-        audio.nice();
+        noteGrade("nice", now);
+        audio.nice(gradeEvent("nice").layers);
         nearSpark = true;
       }
       if (ev === "spring") { audio.spring(); spark = "spring"; }
@@ -2074,22 +2131,41 @@ function frame(now) {
         paySkill(nearMiss(grade, gradeBank, runMult), false);
         levelNear += 1;
         nearSpark = true;
-        audio.near();
+        noteGrade("near", now);
+        audio.near(gradeEvent("near").layers);
       }
       const passes = scanOvertakes();
       for (let pass = 0; pass < passes; pass++) {
         paySkill(overtake(grade, gradeBank, runMult), false);
         levelOvertakes += 1;
-        audio.nice();
+        noteGrade("overtake", now);
+        audio.nice(gradeEvent("overtake").layers);
       }
       maybeClearChallenge();
       player[5] = 1;
       acc -= DT;
       guard++;
-      replayed += DT;
+      if (catching) replayCursor += DT;
       if (freezeLeft > 0) break;
     }
-    catching = false;
+    if (!(acc >= DT)) {
+      if (catching && heldInput.length) {
+        for (let qi = 0; qi < heldInput.length; qi++) {
+          const evq = heldInput[qi];
+          if (evq.kind === "jump") { pressJump(player, rules["jump-buffer"]); jumpQ = 1; }
+          else if (evq.kind === "slide") { pressSlide(player, rules["slide-buffer"]); slideQ = 1; latency.markSim("slide", now); }
+          else if (evq.kind === "lane") { pressLane(player, evq.lane); laneQ = evq.lane; latency.markSim("lane", now); }
+        }
+        heldInput = [];
+      }
+      catching = false;
+    }
+    if (gradeFlash > 0) {
+      const flashed = noteFlash(flashStamps, now);
+      flashStamps = flashed.stamps;
+      if (flashed.fire) flashAmt = Math.max(flashAmt, reduced ? Math.min(gradeFlash, 0.35) : gradeFlash);
+      gradeFlash = 0;
+    }
     prune();
   }
   sendAcc += dt;
@@ -2102,6 +2178,7 @@ function frame(now) {
   if (freezeLeft === 0) stumble = Math.max(0, stumble - dt * 1000);
   if (freezeLeft === 0) flashAmt = Math.max(0, flashAmt - dt / 0.22);
   paintHitFlash();
+  paintDanger(now);
   if (rewardUntil && now > rewardUntil) {
     rewardUntil = 0;
     document.documentElement.dataset.reward = "0";
@@ -2143,6 +2220,9 @@ function frame(now) {
       renderer.frame({
         x: shown.pose.x, y: shown.pose.y, vy: player[2], lx: shown.pose.lx,
         slide: player[3], hue, time: drawNow / 1000, now: drawNow, reduced,
+        hearts: hearts.hearts | 0,
+        gradeAdd: reduced ? 0 : gradeTraumaAmt,
+        zoom: reduced ? null : gradeZoom,
         gapMs: freezeLeft > 0 ? 0 : dt * 1000,
         visible: document.visibilityState !== "hidden",
         event: spark, alive: true, speed: rules.speed, g: rules.g, pieces: drawPieces,
@@ -2175,6 +2255,8 @@ function frame(now) {
     }
     spark = "";
     nearSpark = false;
+    gradeTraumaAmt = 0;
+    gradeZoom = null;
     if (window.__lumenForceNearCue && !window.__lumenForceNearCue.hold) window.__lumenForceNearCue = null;
     rejectSpark = false;
     evoCue = "";

@@ -7,14 +7,18 @@ import {
   JUICE,
   JUICE_ON,
   armFreeze,
+  dangerVignette,
   feedbackMask,
   heroShape,
   noteFlash,
   planCatchup,
+  stackZoom,
   takeDue,
   tickFreeze,
+  zoomPunch,
 } from "../web/feel.mjs";
-import { DT, makePlayer, pressJump, rulesOf, step } from "../web/sim.mjs";
+import { feelNum, gradeRow } from "../web/feel-table.mjs";
+import { DT, makePlayer, pressJump, pressSlide, rulesOf, step } from "../web/sim.mjs";
 
 function fail(msg) {
   throw new Error(msg);
@@ -243,6 +247,113 @@ assert(render.includes("st.takeoff && mask.dust"), "takeoff dust is on that fram
 assert(render.includes("st.pop !== false"), "the pickup mark can stay on when motion is reduced");
 assert(render.includes("Math.floor((st.time || 0) * 3)"), "a leftover blink stays under three a second");
 assert(!render.includes("st.blink && Math.floor((st.time || 0) * 8)"), "the 8 Hz blink is gone");
+
+const light = gradeRow("light");
+const midGrade = gradeRow("medium");
+const heavy = gradeRow("heavy");
+for (const key of ["steps", "trauma", "zoom", "zoomIn", "zoomOut", "flash", "layers"]) {
+  assert(light[key] <= midGrade[key] && midGrade[key] <= heavy[key], "grade " + key + " is not ordered");
+}
+assert(heavy.steps === Math.round(heavy.steps), "heavy hit stop is not a step count");
+assert(heavy.steps / 60 <= 0.2 + 1e-9, "heavy hit stop is past 200 ms");
+assert(heavy.steps <= 12, "heavy hit stop can pass 12 steps");
+const slowSteps = Math.round(feelNum("slow-steps"));
+assert(slowSteps <= 24 && slowSteps / 60 <= 0.4 + 1e-9, "slow motion is past 400 ms");
+assert(armFreeze(0, "slow") > armFreeze(0, "heavy"), "the slow window is not longer than the heavy pause");
+
+const reducedMask = feedbackMask({ tier: "high", reduced: true });
+assert(!reducedMask.shake && !reducedMask.zoom && !reducedMask.slow && !reducedMask.vignette, "reduced motion still moves");
+assert(reducedMask.flash, "reduced motion dropped the flash");
+assert(dangerVignette(1, 0.25, { reduced: true }) === 0, "reduced motion still vignettes");
+assert(zoomPunch({ age: 0.05, amp: 0.05, inn: 0.06, out: 0.25 }, 0.016, null, { reduced: true }).fov === 0, "reduced motion still punches");
+const lowMask = feedbackMask({ tier: "low", reduced: false });
+assert(lowMask.flash && lowMask.zoom && !lowMask.shake && !lowMask.slow && !lowMask.vignette, "low kept more than flash and a small zoom");
+let punch = zoomPunch(null, 0, { amp: heavy.zoom, inn: heavy.zoomIn, out: heavy.zoomOut }, { tier: "high" });
+punch = zoomPunch(punch, heavy.zoomIn, null, { tier: "high" });
+let tiny = zoomPunch(null, 0, { amp: heavy.zoom, inn: heavy.zoomIn, out: heavy.zoomOut }, { tier: "low" });
+tiny = zoomPunch(tiny, heavy.zoomIn, null, { tier: "low" });
+assert(punch.fov > 0 && tiny.fov > 0 && tiny.fov < punch.fov, "low zoom is not the small punch");
+assert(stackZoom(0.07, heavy.zoom, feelNum("zoom-cap")) <= feelNum("zoom-cap") + 1e-9, "zoom punch is not clamped");
+const dangerHi = dangerVignette(1, 0.25, {});
+const dangerLo = dangerVignette(1, 0.75, {});
+assert(dangerHi <= feelNum("danger-hi") + 1e-9 && dangerLo >= feelNum("danger-lo") - 1e-9, "danger band");
+assert(Math.abs(dangerVignette(1, 0, {}) - dangerVignette(1, 1, {})) < 1e-9, "danger pulse is not 1 Hz");
+assert(dangerVignette(2, 0.25, {}) === 0, "two hearts still darken the edge");
+assert(dangerHi !== dangerLo, "danger pulse is flat");
+
+{
+  const text = readFileSync(new URL("../tests/replays/slow-key.replay", import.meta.url), "utf8");
+  let windowN = 0;
+  let pressAt = -1;
+  let pressKind = "";
+  for (const raw of text.split("\n")) {
+    const line = raw.trim();
+    if (!line || line.startsWith(";")) continue;
+    const tok = line.split(/\s+/);
+    if (tok[0] === "window") windowN = Number(tok[1]);
+    if (tok[0] === "press") { pressAt = Number(tok[1]); pressKind = tok[2]; }
+  }
+  assert(windowN === slowSteps, "slow-key window is " + windowN + " not " + slowSteps);
+  assert(pressAt >= 0 && pressAt < windowN, "the press is outside the slow window");
+  assert(pressKind === "jump", "slow-key press");
+  const frozenHero = makePlayer(1.2);
+  const held = [];
+  let left = armFreeze(0, "slow");
+  let owed = 0;
+  let frames = 0;
+  const x0 = frozenHero[0];
+  while (left > 0 && frames < windowN + 2) {
+    owed += DT;
+    if (frames === pressAt) held.push({ kind: "jump", at: owed });
+    assert(frozenHero[0] === x0, "the hero moved during the slow window");
+    left = tickFreeze(left, DT);
+    frames += 1;
+  }
+  assert(frames === windowN && left === 0, "slow window lasted " + frames + " frames");
+  let acc = planCatchup(0, owed, DT).acc;
+  let cursor = 0;
+  let jumped = false;
+  const catchRules = rulesOf(32, 11.2, 8, 0.48, 0.12, 0.12);
+  const ground = [[1, 0, 80, 0.45, 0]];
+  let catchFrames = 0;
+  while (acc >= DT && catchFrames < 8) {
+    let guard = 0;
+    while (acc >= DT && guard < 8) {
+      const queued = takeDue(held, cursor, DT);
+      held.length = 0;
+      for (let i = 0; i < queued.rest.length; i++) held.push(queued.rest[i]);
+      for (let i = 0; i < queued.due.length; i++) {
+        if (queued.due[i].kind === "jump") pressJump(frozenHero, catchRules["jump-buffer"]);
+        if (queued.due[i].kind === "slide") pressSlide(frozenHero, catchRules["slide-buffer"]);
+      }
+      step(frozenHero, ground, catchRules, DT);
+      if (frozenHero[2] > 0) jumped = true;
+      acc -= DT;
+      cursor += DT;
+      guard += 1;
+    }
+    catchFrames += 1;
+    if (acc >= DT) acc = Math.min(0.45, acc + DT);
+  }
+  if (!jumped && held.length) {
+    pressJump(frozenHero, catchRules["jump-buffer"]);
+    step(frozenHero, ground, catchRules, DT);
+    if (frozenHero[2] > 0) jumped = true;
+    held.length = 0;
+  }
+  assert(jumped, "the key pressed during slow motion was dropped");
+  assert(held.length === 0, "a buffered press was left behind");
+}
+
+const post = readFileSync(new URL("../web/post.mjs", import.meta.url), "utf8");
+assert(post.split("gl.drawArrays").length - 1 === 11, "a full-screen pass was added");
+assert(post.includes("uniform float uDanger"), "danger has no uniform");
+const finishHigh = post.slice(post.indexOf("const FINISH_HIGH_FS"), post.indexOf("const REFLECT_FS"));
+assert(finishHigh.includes("uDanger"), "high finish missed the vignette");
+assert(!finishHigh.includes("vec3(1.0, 0.0, 0.0)"), "danger vignette is a red flash");
+assert(main.includes("noteGrade("), "graded events are not armed");
+assert(main.includes('holdFreeze("hit"'), "a bump arms the freeze");
+assert(main.includes("guard < (catching ? CATCH_CAP : 4)"), "catch-up cap changed");
 
 console.log(
   "juice ok  freeze " + (JUICE.hitStop * 1000).toFixed(1) + " ms  spring " + spring.toFixed(2) +

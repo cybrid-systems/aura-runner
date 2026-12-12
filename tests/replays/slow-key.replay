@@ -1,0 +1,8 @@
+;
+; A key pressed during the slow-motion window. Presentation only:
+; lib/phys does not see this file. The window is exactly N sim frames.
+; The press is buffered and applied on the catch-up, not dropped.
+name slow-key
+run buffered
+window 18
+press 9 jump

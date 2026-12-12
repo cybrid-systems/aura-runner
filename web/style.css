@@ -838,6 +838,15 @@ html, body {
   display: block;
   animation: stumble 1.5s linear both;
 }
+#danger[hidden] { display: none; }
+#danger {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  background: radial-gradient(ellipse at center, rgba(36, 24, 16, 0) 46%, rgba(36, 24, 16, 1) 100%);
+  opacity: 0;
+}
+html[data-motion="reduce"] #danger { display: none; }
 @keyframes stumble {
   0% { background: rgba(255, 244, 214, 0.55); }
   18% { background: rgba(255, 244, 214, 0.0); }

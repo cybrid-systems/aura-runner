@@ -257,3 +257,53 @@ export function proposeApex(t, fair) {
 export function motionKey(name) {
   return MOTION_KEYS.includes(name);
 }
+
+// Success grades. Light is an ordinary coin. Medium is a near miss, a
+// Nice, or an overtake. Heavy is a gem, a star, a gate, the combo cap,
+// or a heart back. A tune writes the same cells as the rest of the table.
+const GRADE_EVENT = {
+  coin: "light",
+  near: "medium",
+  nice: "medium",
+  overtake: "medium",
+  gem: "heavy",
+  star: "heavy",
+  gate: "heavy",
+  combo: "heavy",
+  heal: "heavy",
+};
+
+export function gradeName(event) {
+  return GRADE_EVENT[event] || "light";
+}
+
+export function gradeRow(name) {
+  const g = name === "light" || name === "medium" || name === "heavy" ? name : gradeName(name);
+  return {
+    name: g,
+    steps: feelNum(`grade-${g}-stop`),
+    trauma: feelNum(`grade-${g}-trauma`),
+    zoom: feelNum(`grade-${g}-zoom`),
+    zoomIn: feelNum(`grade-${g}-zoom-in`),
+    zoomOut: feelNum(`grade-${g}-zoom-out`),
+    flash: feelNum(`grade-${g}-flash`),
+    layers: feelNum(`grade-${g}-layers`),
+  };
+}
+
+// Gate clear and the combo cap are the only slow moments.
+export function gradeEvent(event) {
+  const row = gradeRow(gradeName(event));
+  return {
+    event,
+    slow: event === "gate" || event === "combo",
+    name: row.name,
+    steps: row.steps,
+    trauma: row.trauma,
+    zoom: row.zoom,
+    zoomIn: row.zoomIn,
+    zoomOut: row.zoomOut,
+    flash: row.flash,
+    layers: row.layers,
+  };
+}

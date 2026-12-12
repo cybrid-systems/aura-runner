@@ -477,43 +477,86 @@ export function createAudio() {
   function jump() { tone(520, 0.12, "triangle", 0.5); }
   function slide() { tone(180, 0.14, "sine", 0.35); }
   function coin() { tone(880, 0.08, "sine", 0.4); tone(1320, 0.12, "sine", 0.25); }
+  function playCount(n, rows, fallback) {
+    const count = n === undefined || n === null
+      ? (fallback > 0 ? fallback : rows.length)
+      : Math.max(0, Math.min(rows.length, n | 0));
+    for (let i = 0; i < count; i++) tone(rows[i][0], rows[i][1], rows[i][2], rows[i][3]);
+  }
   function clockS() {
     return (typeof performance !== "undefined" ? performance.now() : Date.now()) / 1000;
   }
 
-  function pickup(kind) {
+  function pickup(kind, n) {
     pitch = comboStep(pitch, clockS());
     const ratio = comboRatio(pitch.n);
+    let rows;
+    let fallback;
     if (kind === "gem") {
-      tone(660 * ratio, 0.08, "sine", 0.36);
-      tone(880 * ratio, 0.1, "triangle", 0.4);
-      tone(1320 * ratio, 0.16, "sine", 0.32);
+      rows = [
+        [660 * ratio, 0.08, "sine", 0.36],
+        [880 * ratio, 0.1, "triangle", 0.4],
+        [1320 * ratio, 0.16, "sine", 0.32],
+      ];
+      fallback = 3;
     } else if (kind === "star") {
-      tone(784 * ratio, 0.08, "sine", 0.38);
-      tone(1176 * ratio, 0.14, "triangle", 0.32);
+      rows = [
+        [784 * ratio, 0.08, "sine", 0.38],
+        [1176 * ratio, 0.14, "triangle", 0.32],
+        [1568 * ratio, 0.18, "sine", 0.24],
+      ];
+      fallback = 2;
     } else if (kind === "apple") {
-      tone(620 * ratio, 0.08, "sine", 0.36);
-      tone(880 * ratio, 0.12, "triangle", 0.26);
+      rows = [
+        [620 * ratio, 0.08, "sine", 0.36],
+        [880 * ratio, 0.12, "triangle", 0.26],
+      ];
+      fallback = 2;
     } else if (kind === "blossom") {
-      tone(740 * ratio, 0.08, "sine", 0.34);
-      tone(988 * ratio, 0.12, "sine", 0.24);
+      rows = [
+        [740 * ratio, 0.08, "sine", 0.34],
+        [988 * ratio, 0.12, "sine", 0.24],
+      ];
+      fallback = 2;
     } else {
-      tone(880 * ratio, 0.08, "sine", 0.4);
-      tone(1320 * ratio, 0.12, "sine", 0.25);
+      rows = [
+        [880 * ratio, 0.08, "sine", 0.4],
+        [1320 * ratio, 0.12, "sine", 0.25],
+      ];
+      fallback = 2;
     }
+    playCount(n, rows, fallback);
   }
-  function cheer() {
-    tone(523, 0.1, "triangle", 0.4);
-    tone(659, 0.12, "triangle", 0.34);
-    tone(784, 0.18, "sine", 0.3);
+  function cheer(n) {
+    playCount(n, [
+      [523, 0.1, "triangle", 0.4],
+      [659, 0.12, "triangle", 0.34],
+      [784, 0.18, "sine", 0.3],
+    ], 3);
   }
-  function rise() { tone(392, 0.08, "sine", 0.28); tone(523, 0.14, "triangle", 0.32); }
-  function nice() { tone(660, 0.08, "triangle", 0.36); tone(880, 0.12, "sine", 0.28); }
+  function rise(n) {
+    playCount(n, [
+      [392, 0.08, "sine", 0.28],
+      [523, 0.14, "triangle", 0.32],
+      [659, 0.18, "sine", 0.22],
+    ], 2);
+  }
+  function nice(n) {
+    playCount(n, [
+      [660, 0.08, "triangle", 0.36],
+      [880, 0.12, "sine", 0.28],
+    ], 2);
+  }
   function spring() { tone(420, 0.16, "triangle", 0.4); }
   function die() { tone(392, 0.18, "sine", 0.28); tone(330, 0.28, "sine", 0.22); }
   function keep() { tone(523, 0.1, "triangle", 0.3); tone(659, 0.14, "triangle", 0.25); }
   function land() { tone(140, 0.07, "sine", 0.3); }
-  function near() { tone(740, 0.06, "sine", 0.22); tone(980, 0.08, "triangle", 0.12); }
+  function near(n) {
+    playCount(n, [
+      [740, 0.06, "sine", 0.22],
+      [980, 0.08, "triangle", 0.12],
+    ], 2);
+  }
   function pop() { tone(180, 0.09, "sine", 0.4); tone(520, 0.12, "triangle", 0.28); }
   function ward() { tone(494, 0.09, "sine", 0.14); tone(740, 0.14, "triangle", 0.1); }
 

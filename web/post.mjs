@@ -99,6 +99,7 @@ uniform float uAoAmt;
 uniform float uKeep;
 uniform float uBack;
 uniform float uHit;
+uniform float uDanger;
 uniform float uDirect;
 uniform vec2 uRes;
 in vec2 vUv;
@@ -174,6 +175,14 @@ void main() {
       col = mix(col, (a + b) * 0.5, edge * 0.06);
     }
     col += (fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715)))) - 0.5) / 255.0;
+  }
+  // Danger is a dark edge, not a red flash. Medium draws this composite
+  // straight to the screen. High leaves the uniform at 0 and darkens in
+  // its own finish, so this is not a second full-screen pass.
+  if (uDanger > 0.001) {
+    vec2 dangerQ = (vUv - vec2(0.5)) * vec2(1.05, 1.2);
+    float dangerV = smoothstep(0.42, 0.98, length(dangerQ));
+    col *= mix(1.0, 0.42, dangerV * clamp(uDanger, 0.0, 0.35));
   }
   o = vec4(col, 1.0);
 }`;
@@ -289,6 +298,7 @@ uniform sampler2D uDepth;
 uniform vec2 uRes;
 uniform float uFxaa;
 uniform float uBlur;
+uniform float uDanger;
 uniform vec2 uHero;
 in vec2 vUv;
 out vec4 o;
@@ -343,6 +353,11 @@ void main() {
     c = mix(c, tail, (1.0 - sharp) * clamp(uBlur, 0.0, 1.0) * 0.04 * reach);
   }
   c += (fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715)))) - 0.5) / 255.0;
+  if (uDanger > 0.001) {
+    vec2 dangerQ = (vUv - vec2(0.5)) * vec2(1.05, 1.2);
+    float dangerV = smoothstep(0.42, 0.98, length(dangerQ));
+    c *= mix(1.0, 0.42, dangerV * clamp(uDanger, 0.0, 0.35));
+  }
   o = vec4(clamp(c, 0.0, 1.0), 1.0);
 }`;
 
@@ -689,6 +704,7 @@ export function createPost(gl, compiler) {
     keep: gl.getUniformLocation(composite, "uKeep"),
     back: gl.getUniformLocation(composite, "uBack"),
     hit: gl.getUniformLocation(composite, "uHit"),
+    danger: gl.getUniformLocation(composite, "uDanger"),
     direct: gl.getUniformLocation(composite, "uDirect"),
     directRes: gl.getUniformLocation(composite, "uRes"),
     aoDepth: gl.getUniformLocation(aoProg, "uDepth"),
@@ -934,6 +950,7 @@ export function createPost(gl, compiler) {
         keep: gl.getUniformLocation(compositeHigh, "uKeep"),
         back: gl.getUniformLocation(compositeHigh, "uBack"),
         hit: gl.getUniformLocation(compositeHigh, "uHit"),
+        danger: gl.getUniformLocation(compositeHigh, "uDanger"),
         direct: gl.getUniformLocation(compositeHigh, "uDirect"),
         directRes: gl.getUniformLocation(compositeHigh, "uRes"),
         reveal: gl.getUniformLocation(compositeHigh, "uReveal"),
@@ -947,6 +964,7 @@ export function createPost(gl, compiler) {
         blur: gl.getUniformLocation(finishHigh, "uBlur"),
         hero: gl.getUniformLocation(finishHigh, "uHero"),
         soft: gl.getUniformLocation(finishHigh, "uSoft"),
+        danger: gl.getUniformLocation(finishHigh, "uDanger"),
       };
       locR = {
         scene: gl.getUniformLocation(reflectProg, "uScene"),
@@ -1136,6 +1154,8 @@ export function createPost(gl, compiler) {
     gl.uniform1f(L.keep, keep);
     gl.uniform1f(L.back, tone.back > 0 ? tone.back : 0);
     gl.uniform1f(L.hit, tone.hit > 0 ? tone.hit : 0);
+    const dangerAmt = tone.danger > 0 ? tone.danger : 0;
+    if (L.danger) gl.uniform1f(L.danger, dest ? 0 : dangerAmt);
     if (L.direct) gl.uniform1f(L.direct, directTone ? 1 : 0);
     if (L.directRes) gl.uniform2f(L.directRes, viewW, viewH);
     if (highPic) {
@@ -1169,6 +1189,7 @@ export function createPost(gl, compiler) {
         gl.uniform2f(locF.res, flat.w, flat.h);
         gl.uniform1f(locF.fxaa, profile && profile.fxaa ? 1 : 0);
         gl.uniform1f(locF.blur, softTex ? (tone.blur > 0 ? tone.blur : 0) : 0);
+        if (locF.danger) gl.uniform1f(locF.danger, dangerAmt);
         const hero = tone.hero || [0.5, 0.42];
         gl.uniform2f(locF.hero, hero[0], hero[1]);
       } else {

@@ -19,7 +19,7 @@ import { roadGrade, roadHeight } from "./road.mjs";
 import { drawThing, growOf, animOf, showBox } from "./thing.mjs";
 import { DEPTH_FS, highFragment, highSky, litFragment, litSky } from "./lit.mjs";
 import { POST_SOURCES, createPost, probeFloat, shaderCompiler } from "./post.mjs";
-import { absorbTrauma, applyViewShake, approachExp, blurAmount, decayLinear, decayTrauma, feedbackMask, fovKick, glossFor, groundId, heroShape, JUICE, JUICE_ON, laneEase, PRESENT, sceneGrade, SHAKE, shakeAngles, sunScreen, whooshNudge } from "./feel.mjs";
+import { absorbTrauma, applyViewShake, approachExp, blurAmount, dangerVignette, decayLinear, decayTrauma, feedbackMask, fovKick, glossFor, gradeTrauma, groundId, heroShape, JUICE, JUICE_ON, laneEase, PRESENT, sceneGrade, SHAKE, shakeAngles, stackZoom, sunScreen, whooshNudge, zoomPunch } from "./feel.mjs";
 import { feelNum } from "./feel-table.mjs";
 import { skimmed } from "./score.mjs";
 import {
@@ -2094,6 +2094,7 @@ export function createRenderer(canvas, hooks) {
   let camLatVel = 0;
   let trauma = 0;
   let hitStop = 0;
+  let zoomState = null;
   let whooshT = 1;
   let whooshSide = 0;
   let rimFlash = null;
@@ -2762,6 +2763,7 @@ export function createRenderer(canvas, hooks) {
         held: heldHit,
       });
       trauma = absorbed.trauma;
+      if (st.gradeAdd > 0 && JUICE_ON.shake) trauma = gradeTrauma(trauma, st.gradeAdd, {});
       const sparked = st.near || (struck && !heldHit);
       heldHit = absorbed.held;
       if (sparked && JUICE_ON.fov) {
@@ -2831,8 +2833,14 @@ export function createRenderer(canvas, hooks) {
     const floaty = Math.max(0, (32 - grav) * 0.03);
     const wantY = CAM_EYE_Y + floaty * 0.45 + (rel > 0.4 ? 0.1 : 0) - land * 0.1;
     camY = approachExp(camY, wantY, reduced ? 0 : PRESENT.camYK, frameDt);
+    const zoomed = zoomPunch(zoomState, frameDt, st.reduced ? null : st.zoom, {
+      reduced: !!st.reduced,
+      tier: activeProfile.tier,
+    });
+    zoomState = zoomed;
+    const kick = !st.reduced && gpuFeel ? fovKick(speed, activeProfile.fovKick) : 0;
     const wantFov = (rel > 0.35 ? CAM_FOV + 0.06 : CAM_FOV) + Math.min(0.04, Math.max(0, speed - 5) * 0.005) + pulse * 0.02
-      + (gpuFeel ? fovKick(speed, activeProfile.fovKick) : 0);
+      + stackZoom(kick, zoomed.fov, feelNum("zoom-cap"));
     camFov = approachExp(camFov, wantFov, reduced ? 0 : PRESENT.camFovK, frameDt);
     const bob = reduced || !alive ? 0 : Math.sin(st.time * (8 + speed * 0.25)) * 0.02;
     const basis = sample(camS, 0);
@@ -4668,6 +4676,7 @@ export function createRenderer(canvas, hooks) {
         keep: keepT * (activeProfile.keep || 0),
         back: backT * (activeProfile.back || 0),
         hit: hitStop > 0 ? hitStop / 0.07 : 0,
+        danger: (st.reduced || activeProfile.tier === "low") ? 0 : dangerVignette(st.hearts, st.time || 0, { reduced: !!st.reduced }),
         blur: reduced ? 0 : blurAmount(speed, activeProfile.blur || 0),
         reflect: activeProfile.tier === "high" ? (activeProfile.reflect || 0) * glossFor(pal) : 0,
         reveal: activeProfile.tier === "high" ? (worldFlash || 0) : 0,

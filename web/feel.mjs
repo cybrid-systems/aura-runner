@@ -3,7 +3,7 @@
 // are presentation only: they do not move the runner, the rival, or a hit box.
 // The rates are the feel table. A tune reads through on the next frame.
 
-import { feelNum } from "./feel-table.mjs";
+import { feelNum, gradeRow } from "./feel-table.mjs";
 
 const GRADE = {
   // Higher tiers mix this in. Most families stay above 1 so the grade
@@ -355,6 +355,7 @@ export const JUICE_ON = {
   pop: true,
   shake: true,
   fov: true,
+  slow: true,
 };
 
 export const CATCH_CAP = 8;
@@ -364,11 +365,21 @@ function juiceOn(on) {
 }
 
 // A second hit while a freeze is running does not extend it.
+// light / medium / heavy are success pauses, counted in sim steps and
+// capped at 200 ms. slow is the gate and combo-cap highlight, capped
+// at 400 ms. Neither changes the hurt pause or the rare pickup pause.
 export function armFreeze(left, kind, on) {
   const enable = juiceOn(on);
-  const want = kind === "hit" ? (enable.hitStop ? JUICE.hitStop : 0)
-    : kind === "rare" ? (enable.pickupStop ? JUICE.pickupStop : 0)
-    : 0;
+  let want = 0;
+  if (kind === "hit") want = enable.hitStop ? JUICE.hitStop : 0;
+  else if (kind === "rare") want = enable.pickupStop ? JUICE.pickupStop : 0;
+  else if (kind === "light" || kind === "medium" || kind === "heavy") {
+    const steps = Math.min(12, Math.max(0, Math.round(gradeRow(kind).steps)));
+    want = enable.hitStop ? steps / 60 : 0;
+  } else if (kind === "slow") {
+    const steps = Math.min(24, Math.max(0, Math.round(feelNum("slow-steps"))));
+    want = enable.slow ? steps / 60 : 0;
+  }
   const cur = left > 0 ? left : 0;
   if (!(want > 0) || cur > 0) return cur;
   return want;
@@ -382,10 +393,11 @@ export function tickFreeze(left, dt) {
 }
 
 // Steps owed after a freeze. The rest stays in the accumulator.
+// 0.45 s covers a 400 ms slow window. A four-step hit stop stays under it.
 export function planCatchup(acc, owed, dt, cap) {
   const step = dt > 0 ? dt : 1 / 60;
   const limit = cap > 0 ? cap : CATCH_CAP;
-  let left = Math.min(0.25, Math.max(0, (acc > 0 ? acc : 0) + (owed > 0 ? owed : 0)));
+  let left = Math.min(0.45, Math.max(0, (acc > 0 ? acc : 0) + (owed > 0 ? owed : 0)));
   const sum = left;
   let n = 0;
   while (left + 1e-12 >= step && n < limit) {
@@ -417,6 +429,10 @@ export function feedbackMask(opts) {
   return {
     shake: !still && !!enable.shake,
     fov: !still && !!enable.fov,
+    // Low keeps a small punch. Reduced motion drops punch, slow, and the vignette.
+    zoom: !reduced && (o.tier === "low" || !!enable.fov),
+    slow: !reduced && o.tier !== "low" && !!enable.slow,
+    vignette: !reduced && o.tier !== "low",
     dust: !reduced && !!enable.takeoff,
     squash: !!enable.squash,
     flash: !!enable.flash,
@@ -424,6 +440,69 @@ export function feedbackMask(opts) {
     hitStop: !!enable.hitStop,
     pickupStop: !!enable.pickupStop,
   };
+}
+
+// Extra trauma from a success grade. Hurt and near-miss stay on noteTrauma.
+export function gradeTrauma(trauma, amount, opts) {
+  const src = opts || {};
+  if (src.reduced || src.off) return 0;
+  const base = Math.max(0, Math.min(1, Number(trauma) || 0));
+  const add = amount > 0 ? amount : 0;
+  if (!(add > 0)) return base;
+  return Math.min(1, base + add);
+}
+
+// Field-of-view punch stacked on fovKick. age 0 is the start of the
+// 60 ms attack. The release is the grade's zoom-out. Low is a small
+// fraction of the same curve. The caller clamps the sum.
+export function zoomPunch(state, dt, request, opts) {
+  const o = opts || {};
+  if (o.reduced || o.off) return { age: -1, amp: 0, inn: 0.06, out: 0.25, fov: 0, on: false };
+  const s = state || { age: -1, amp: 0, inn: 0.06, out: 0.25 };
+  let age = Number.isFinite(s.age) ? s.age : -1;
+  let amp = s.amp > 0 ? s.amp : 0;
+  let inn = s.inn > 0 ? s.inn : 0.06;
+  let out = s.out > 0 ? s.out : 0.25;
+  const req = request || null;
+  if (req && req.amp > 0 && !(age >= 0 && req.amp < amp)) {
+    age = 0;
+    amp = req.amp;
+    if (req.inn > 0) inn = req.inn;
+    if (req.out > 0) out = req.out;
+  }
+  if (!(age >= 0) || !(amp > 0)) return { age: -1, amp: 0, inn, out, fov: 0, on: false };
+  const next = age + (dt > 0 ? dt : 0);
+  if (next > inn + out) return { age: -1, amp: 0, inn, out, fov: 0, on: false };
+  let k = 0;
+  if (next < inn) k = inn > 0 ? next / inn : 1;
+  else k = 1 - Math.min(1, (next - inn) / (out > 0 ? out : 0.25));
+  const scale = o.tier === "low" ? 0.35 : 1;
+  const fov = Math.max(0, amp * Math.max(0, k) * scale);
+  return { age: next, amp, inn, out, fov, on: true };
+}
+
+export function stackZoom(kick, punch, cap) {
+  const k = kick > 0 ? kick : 0;
+  const p = punch > 0 ? punch : 0;
+  const limit = cap > 0 ? cap : feelNum("zoom-cap");
+  const sum = k + p;
+  return sum > limit ? limit : sum;
+}
+
+// One-hertz edge darkening while a single heart (or none) remains.
+// The amount stays inside the tuned band. It is not a red flash.
+export function dangerVignette(hearts, time, opts) {
+  const o = opts || {};
+  if (o.reduced || o.off) return 0;
+  if (hearts === undefined || hearts === null || hearts === "") return 0;
+  const h = hearts | 0;
+  if (h > 1) return 0;
+  const lo = feelNum("danger-lo");
+  const hi = feelNum("danger-hi");
+  const a = lo <= hi ? lo : hi;
+  const b = lo <= hi ? hi : lo;
+  const pulse = 0.5 + 0.5 * Math.sin((Number(time) || 0) * Math.PI * 2);
+  return a + (b - a) * pulse;
 }
 
 // Inputs queued during a freeze. `at` is seconds since the freeze began.
