@@ -3,6 +3,7 @@
 ; the current tip. Secrets are refused, not stored.
 (require "std/string" all:)
 (require "lib/cards")
+(require "lib/law")
 (require "lib/biome")
 
 (define WORLD-CAP 24)
@@ -175,6 +176,7 @@
           (magnet (hash-ref snap "magnet" #f))
           (chase (hash-ref snap "chase-speed" #f)))
       (and (or (null? deck) (pair? deck))
+           (law-active-ok? (hash-ref snap "laws" (list)))
            (world-num-in? (hash-ref snap "seed" #f) 0.001 1000000000000.0)
            (world-int-in? (hash-ref snap "level" #f) 1 40)
            (world-int-in? (hash-ref snap "form" #f) 0 4)

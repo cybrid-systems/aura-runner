@@ -63,3 +63,22 @@ return the blank state.
   deterministic fallback triple always exists.
 - `web/law.mjs` is the JS twin for parse/compose/face; `scripts/check-law.mjs`
   compares 14 sets and all 30 ids against the Aura output.
+
+## Gate, transaction, and protocol (S3)
+
+- `?evolver=1` starts a proposal every `LUMEN_LAW_EVERY` levels (default 2).
+- The last 28 m of a proposal level is a ground-only plaza. The offer's
+  `at` is `level-x1`; the lane the runner crosses is the pick.
+- Preverify runs in the idle tail from 8 m into the level: one
+  `layout-form` + a bounded autopilot slice per candidate, with a
+  fallback triple when a candidate is not fair.
+- `offer` = `{op:"offer", level, at, cards:[{id,lane,label,icon,say,tier}]}`;
+  `laws` = `{op:"laws", active:[{id,ttl}], choice}`. The page sends
+  `{op:"laws", action:"pick", idx|id}` or `{op:"laws", action:"export"}`.
+- The selected law runs `evo:trial`; KEEP writes the cell readers and
+  sends rules on the same tick. The active list is capped at 3, upgrades
+  one archetype slot, and a law lives two proposals (`ttl` 2).
+- World snapshots carry `laws`; the JS `snapOk`/`lawsOf` twin validates
+  it. A rewind restores the active list with the saved cells.
+- `?evolver=0` sends no offer and changes no cell; all existing goldens
+  stay byte-identical.

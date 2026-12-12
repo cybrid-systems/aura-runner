@@ -717,7 +717,9 @@
   (let loop ((xs active) (acc (list)))
     (if (or (not (pair? xs)) (null? xs))
       (reverse acc)
-      (let ((s (law-spec (car xs))))
+      (let* ((h (car xs))
+             (id (if (hash? h) (hash-ref h "id" "") h))
+             (s (law-spec id)))
         (loop (cdr xs) (if (hash-ref s "ok" #f)
                          (cons (hash-ref s "archetype") acc) acc))))))
 
