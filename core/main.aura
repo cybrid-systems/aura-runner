@@ -1886,8 +1886,10 @@
   (set! tune-due #f)
   (set! gate-followups (list))
   (set! next-dream 1500.0)
+  (set! dream-slice #f)
   (set! model-at 0.0)
   (set! model-i 0)
+  (set! model-slice #f)
   (set! cast-open #f)
   (set! cast-out 0)
   (set! cast-pending #f)
@@ -2720,22 +2722,35 @@
 ; record a decision on every tick.
 (define dream-open #f)
 (define dream-laid #f)
+; The obstacle search, one swarm generation per idle window. The slice
+; holds the only swarm user until it is done; dream-open stays "consider"
+; and maybe-model! / maybe-dream! already stand down while it is set.
+(define dream-slice #f)
+(define (dream-take-form! form)
+  (if (not (string? form))
+    (begin
+      (set! dream-open #f)
+      (set! dream-phase 0)
+      (set! next-dream (+ run-ms 8000.0))
+      #f)
+    (begin
+      (set! dream-form form)
+      (set! dream-phase 1)
+      (set! dream-open "layout")
+      #t)))
 (define (dream-open-step!)
   (cond
     ((string=? dream-open "consider")
      (load-slow!)
-     (let ((form (model-obstacle seed (+ next-id 1) band (rules-hash))))
-       (if (not (string? form))
-         (begin
-           (set! dream-open #f)
-           (set! dream-phase 0)
-           (set! next-dream (+ run-ms 8000.0))
-           #f)
-         (begin
-           (set! dream-form form)
-           (set! dream-phase 1)
-           (set! dream-open "layout")
-           #t))))
+     (if dream-slice
+       (let ((r (model-obstacle-step dream-slice)))
+         (if (car r)
+           (begin (set! dream-slice #f) (dream-take-form! (car (cdr r))))
+           (begin (set! dream-slice (car (cdr r))) #t)))
+       (let ((r (model-obstacle-start seed (+ next-id 1) band (rules-hash))))
+         (if (car r)
+           (dream-take-form! (car (cdr r)))
+           (begin (set! dream-slice (car (cdr r))) #t)))))
     ((string=? dream-open "form")
      (set! dream-form (pattern-form seed (+ next-id 1) band))
      (set! dream-open "layout"))
@@ -3943,8 +3958,27 @@
 ; One domain a turn. Obstacles offline stay with the dream. With a
 ; model, this turn asks the cast fibers and the ant picks after they
 ; answer. LUMEN_SKIP_DREAM leaves the clocked asks on their own workers.
+; The world search is the one model turn that costs ~90 ms. It runs one
+; swarm generation per idle window; while the slice is live, no other
+; swarm user (dream open, another model turn) may start.
+(define model-slice #f)
+(define (model-world-slice!)
+  (if model-slice
+    (let ((r (model-world-step model-slice)))
+      (if (car r)
+        (begin
+          (set! model-slice #f)
+          (model-install! "world" (car (cdr r)) (model-line "world" "")))
+        (begin (set! model-slice (car (cdr r))) #t)))
+    (let ((r (model-world-start (+ seed (floor level-n)) edsl-pool)))
+      (if (car r)
+        (model-install! "world" (car (cdr r)) (model-line "world" ""))
+        (begin (set! model-slice (car (cdr r))) #t)))))
+
 (define (maybe-model!)
-  (if (or (env-on? "LUMEN_SKIP_DREAM")
+  (if model-slice
+    (model-world-slice!)
+    (if (or (env-on? "LUMEN_SKIP_DREAM")
           (not (player-alive? player))
           (< run-ms 1500.0)
           (chat-open?)
@@ -3974,10 +4008,12 @@
             ((and (string=? arm "world") biome-pin) #f)
             ((and (string=? arm "obstacle") (not (cast-ready?))) #f)
             ((cast-ready?) (cast-start! arm))
-            (else (model-apply-local! arm))))))))
+            (else (if (string=? arm "world")
+                    (model-world-slice!)
+                    (model-apply-local! arm))))))))))
 
 (define (maybe-dream!)
-  (if (or tick-built dream-open (env-on? "LUMEN_SKIP_DREAM") (> hold-phase 0) (> card-phase 0) (> primer-phase 0) (llm-posting?) (chat-open?))
+  (if (or tick-built dream-open model-slice (env-on? "LUMEN_SKIP_DREAM") (> hold-phase 0) (> card-phase 0) (> primer-phase 0) (llm-posting?) (chat-open?))
     #f
     (cond
       ((= dream-phase 1) (begin (step-dream!) #t))
@@ -6205,6 +6241,9 @@
   (set! card-spec #f)
   (set! hold-form "")
   (set! dream-form "")
+  (set! dream-open #f)
+  (set! dream-slice #f)
+  (set! model-slice #f)
   (set! gate-followups (list))
   (set! grade-job #f))
 
@@ -6847,7 +6886,31 @@
 (define (tick-wait? msg)
   (and (hash? msg) (number? (hash-ref msg "wait" 0)) (> (hash-ref msg "wait" 0) 0)))
 
+; The page sends one tick every 50 ms. The idle tail runs one unit per
+; tick at that cadence, so a single 10-40 ms slice always fits between
+; two ticks. A 60 Hz soak is faster than the page and does not get one
+; unit per tick: it gets one every ninth, which keeps the evolution
+; moving without stacking a slice on every frame.
+(define last-tick-at 0)
+(define tick-gap 0.0)
+(define idle-token 0)
+(define idle-tick-mod 8)
+(define (note-tick-time!)
+  (let ((now (monotonic-ms)))
+    (if (> last-tick-at 0)
+      (let ((d (- now last-tick-at)))
+        (if (and (> d 0) (< d 250))
+          (set! tick-gap (if (> tick-gap 0.0)
+                           (+ (* tick-gap 0.7) (* d 0.3))
+                           d)))))
+    (set! last-tick-at now)
+    (if (>= tick-gap 40.0)
+      (begin (set! idle-token 1) (set! idle-tick-mod 8))
+      (if (<= idle-tick-mod 0)
+        (begin (set! idle-token 1) (set! idle-tick-mod 8))
+        (set! idle-tick-mod (- idle-tick-mod 1))))))
 (define (on-tick c msg)
+  (note-tick-time!)
   (proxy-expire!)
   (set! gate-tick #f)
   (flush-publish-later!)
@@ -6932,20 +6995,28 @@
       (if send-err
         (begin (send c (hash "op" "err" "why" "drop")) #f)
         #f))
-    ; The archive write is not a verdict. Do it after the snapshot, and
-    ; do not also walk a friend or a tune on that same gap.
-    (if (pair? tell-later)
-      (flush-tell!)
-      (if (or tick-built road-job)
-        #f
-        (cond
-          ((or pals-job (pair? pals-queue)) (pals-step!))
-          (tune-job (tune-step!))
-          (dream-open (dream-open-step!))
-          ((= chase-phase 2) (chase-seal-step!))
-          ((maybe-dream!) #t)
-          ((maybe-model!) #t)
-          (else (maybe-guests!)))))))
+    #t))
+
+; The evolution tail runs between ticks, never inside one. The tick's
+; state answer is already on the wire; a trial, a model turn, or a dream
+; step that lands in the idle window can no longer delay the next state.
+; The order is the same one the tick used, so a phrase, a deck, or a
+; dream that is already walking still goes first.
+(define (tick-tail!)
+  ; The archive write is not a verdict. Do it after the snapshot, and do
+  ; not also walk a friend or a tune on that same gap.
+  (if (pair? tell-later)
+    (flush-tell!)
+    (if (or tick-built road-job)
+      #f
+      (cond
+        ((or pals-job (pair? pals-queue)) (pals-step!))
+        (tune-job (tune-step!))
+        (dream-open (dream-open-step!))
+        ((= chase-phase 2) (chase-seal-step!))
+        ((maybe-dream!) #t)
+        ((maybe-model!) #t)
+        (else (maybe-guests!))))))
 
 (define (on-cards c msg)
   (let ((act (hash-ref msg "action" "equip")))
@@ -7443,9 +7514,32 @@
 ; short read timeout gives a waiting tick priority: the slice starts
 ; only when no line is ready, so the state send never waits on it.
 ; grade-step! is one grade-eval per slice; the other jobs are one thunk.
+(define idle-turn #f)
 (define (idle-step!)
-  (maybe-gate-followup!)
-  #t)
+  ; One unit per idle window at the page's 50 ms cadence. A gate
+  ; follow-up and an evolution step used to be able to stack in the
+  ; same gap; alternating keeps one window to one slice. The tick still
+  ; has priority: this only runs after a 1 ms read timeout, and a line
+  ; already in the socket is handled by read-msg before the next window.
+  ; A fast-forward test (LUMEN_TICK_MS) bypasses the token and runs
+  ; every window, as before.
+  (if (or (> (tick-force-ms) 0.0) (> idle-token 0))
+    (begin
+      (if (<= (tick-force-ms) 0.0)
+        (set! idle-token (- idle-token 1))
+        #f)
+      (if (or dream-slice model-slice)
+        ; A slice owns the one swarm population. A gate follow-up can
+        ; call evolve-ant (a friend's motion), so it waits until the
+        ; slice lands rather than clobbering its population.
+        (tick-tail!)
+        (begin
+          (set! idle-turn (not idle-turn))
+          (if idle-turn
+            (maybe-gate-followup!)
+            (tick-tail!))))
+      #t)
+    #f))
 
 ; tcp-accept sets SO_RCVTIMEO to 10s, and tcp-recv returns void for both
 ; that deadline and a peer that has gone. Treating the deadline as EOF

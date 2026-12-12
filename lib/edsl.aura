@@ -21,6 +21,8 @@
 ; A proposal is kept only after evo:trial (edsl-gate).
 (require "std/string" all:)
 (require "std/evo-core" all:)
+(require "std/swarm" all:)
+(require "lib/evolve")
 (require "lib/sexp")
 (require "lib/gen")
 (require "lib/live")
@@ -1154,6 +1156,113 @@
                     (if (and (hash? chk2) (hash-ref chk2 "ok" #f))
                       soft
                       #f)))))))))))
+
+; The same search split over idle windows. Start matches the first half
+; of edsl-evolve (two checks, the mix, the base score, the PSO init);
+; each step pays one swarm generation, so a 90 ms world proposal becomes
+; units of ~10-30 ms. The caller owns the slice and must not run another
+; swarm user until it is done.
+(define (edsl-pso-init seed dim pop)
+  (swarm:init (hash "kind" "pso"
+                    "dim" dim "pop" pop
+                    "bounds" (evolve-bounds dim)
+                    "seed" (evolve-seed seed)
+                    "parallel" #f "w" 0.7 "c1" 1.4 "c2" 1.4)))
+
+(define (edsl-evolve-start pool seed)
+  (let ((n (edsl-len pool)))
+    (if (< n 1)
+      (list #t #f)
+      (let ((a (edsl-check (edsl-nth pool (modulo seed n))))
+            (b (edsl-check (edsl-nth pool (modulo (+ seed 1) n)))))
+        (if (not (and (hash? a) (hash-ref a "ok" #f)
+                      (hash? b) (hash-ref b "ok" #f)))
+          (list #t #f)
+          (let* ((id (string-append "evo-" (edsl-int (modulo seed 9000))))
+                 (mixed (edsl-emit
+                          id
+                          (hash-ref a "sky") (hash-ref a "fog")
+                          (hash-ref a "body")
+                          (hash-ref b "road") (hash-ref b "curb")
+                          (hash-ref b "ground") (hash-ref b "surface")
+                          (hash-ref a "light") (hash-ref b "mood")
+                          (edsl-next-part (hash-ref a "particles") seed)
+                          (hash-ref a "pamt") (hash-ref b "props")
+                          "mix"))
+                 (checked (edsl-check mixed))
+                 (base (if (and (hash? checked) (hash-ref checked "ok" #f))
+                         checked a))
+                 (seen (edsl-seen pool))
+                 (score-of (lambda (text)
+                             (edsl-fit (edsl-check text) a b seen)))
+                 (slot (edsl-better mixed (score-of mixed) #f -1.0)))
+            (edsl-pso-init seed 3 4)
+            (list #f (hash "a" a "b" b "id" id "base" base "seen" seen
+                           "score" score-of "slot" slot "seed" seed
+                           "ops" (list "hold" "particles" "surface" "props")
+                           "phase" 0))))))))
+
+(define (edsl-ant-init seed ops)
+  (let* ((n (evolve-len ops))
+         (cap (evolve-len evolve-trails))
+         (use (if (> n cap) cap n))
+         (trails (evolve-keep evolve-trails use))
+         (pairs (evolve-pairs trails (evolve-keep ops use))))
+    (swarm:init (hash "kind" "ant" "pop" use "ops" trails
+                      "seed" (evolve-seed (+ seed 17))
+                      "parallel" #f "evaporate" 1.0))
+    (list use pairs)))
+
+(define (edsl-evolve-step job)
+  (let* ((phase (hash-ref job "phase" 0))
+         (seed (hash-ref job "seed" 0))
+         (base (hash-ref job "base" (hash)))
+         (id (hash-ref job "id" "evo-0"))
+         (a (hash-ref job "a" (hash)))
+         (b (hash-ref job "b" (hash)))
+         (score-of (hash-ref job "score" (lambda (t) 0.0))))
+    (cond
+      ((= phase 0)
+       (swarm:step! (lambda (knob)
+                      (score-of (edsl-knob base id knob))))
+       (list #f (hash-set job "phase" 1)))
+      ((= phase 1)
+       (swarm:step! (lambda (knob)
+                      (score-of (edsl-knob base id knob))))
+       (let* ((ind (swarm:best))
+              (pso-text (if (pair? ind) (edsl-knob base id ind) #f))
+              (slot (hash-ref job "slot" (list #f -1.0)))
+              (slot2 (edsl-better pso-text
+                                  (if (string? pso-text) (score-of pso-text) 0.0)
+                                  (car slot) (car (cdr slot))))
+              (ant (edsl-ant-init seed (hash-ref job "ops" (list)))))
+         (list #f (hash-set (hash-set (hash-set job "slot2" slot2)
+                                      "pairs" (car (cdr ant)))
+                            "phase" 2))))
+      (else
+       (let* ((pairs (hash-ref job "pairs" (list)))
+              (ops (hash-ref job "ops" (list))))
+         (swarm:step! (lambda (trail)
+                        (let ((name (evolve-meaning pairs trail)))
+                          (score-of (edsl-apply-op base b id name seed)))))
+         (let* ((best (swarm:best))
+                (op (if (string? best) (evolve-meaning pairs best) #f))
+                (ant-text (if (string? op)
+                            (edsl-apply-op base b id op seed)
+                            #f))
+                (slot2 (hash-ref job "slot2" (list #f -1.0)))
+                (slot3 (edsl-better ant-text
+                                    (if (string? ant-text) (score-of ant-text) 0.0)
+                                    (car slot2) (car (cdr slot2))))
+                (winner (car slot3)))
+           (if (string? winner)
+             (list #t winner)
+             (let ((soft (edsl-vary a seed)))
+               (let ((chk2 (edsl-check soft)))
+                 (list #t
+                       (if (and (hash? chk2) (hash-ref chk2 "ok" #f))
+                         soft
+                         #f)))))))))))
 
 (define (edsl-banner label)
   (string-append "A new world: " label))

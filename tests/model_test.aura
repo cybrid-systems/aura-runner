@@ -80,3 +80,38 @@
       (bit (and (string-contains? ask "fiber 1 of 4")
                 (string-contains? ask "(seq (ground 4)")
                 (string-contains? ask "Change the rhythm."))))
+
+; The idle slice must return exactly the form the atomic search returns;
+; a drift here changes a run's KEEPs without any gate noticing.
+(define (slice-obstacle seed band index)
+  (let loop ((r (model-obstacle-start seed band index rules)) (n 0))
+    (if (car r)
+      (car (cdr r))
+      (if (> n 6)
+        'too-many
+        (loop (model-obstacle-step (car (cdr r))) (+ n 1))))))
+
+(show "obstacle-slice"
+      (bit (let loop ((i 0) (ok #t))
+             (if (> i 9)
+               ok
+               (let ((seed (+ i 3)) (band (modulo i 5)) (index (+ i 2)))
+                 (loop (+ i 1)
+                       (and ok (equal? (model-obstacle seed band index rules)
+                                       (slice-obstacle seed band index)))))))))
+
+(define (slice-world seed)
+  (let loop ((r (edsl-evolve-start pool seed)) (n 0))
+    (if (car r)
+      (car (cdr r))
+      (if (> n 10)
+        'too-many
+        (loop (edsl-evolve-step (car (cdr r))) (+ n 1))))))
+
+(show "world-slice"
+      (bit (let loop ((i 1) (ok #t))
+             (if (> i 8)
+               ok
+               (loop (+ i 1)
+                     (and ok (equal? (edsl-evolve pool i)
+                                     (slice-world i))))))))

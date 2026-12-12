@@ -5,6 +5,7 @@
 ; child with the forms the chat fibers return, then the existing gate
 ; is the only install.
 (require "std/string" all:)
+(require "std/swarm" all:)
 (require "lib/evolve")
 (require "lib/gen")
 (require "lib/pals")
@@ -22,6 +23,60 @@
 (define model-thing-lines
   (list "画一条龙" "一座粉色的房子" "画个机器人" "一朵云"
         "一颗星星" "一朵花" "一艘船" "一条鱼"))
+
+; The searches below are deterministic in their inputs. A repeated dream
+; or model turn used to pay the same PSO again; a bounded memo makes the
+; second call free. It is pure: the key carries every input the result
+; depends on, so a memo hit is the same form the search would return.
+(define model-memo-cap 8)
+(define *model-obstacle-memo* (list))
+(define *model-world-memo* (list))
+
+(define (model-keep-n xs n)
+  (let loop ((ys xs) (k 0) (acc (list)))
+    (if (or (not (pair? ys)) (null? ys) (>= k n))
+      (reverse acc)
+      (loop (cdr ys) (+ k 1) (cons (car ys) acc)))))
+
+(define (model-str x)
+  (cond
+    ((string? x) x)
+    ((number? x) (number->string x))
+    (#t "")))
+
+; A memo hit is (value), including a cached #f; an absent key is #f.
+(define (model-memo-get memo key)
+  (let loop ((xs memo))
+    (if (or (not (pair? xs)) (null? xs))
+      #f
+      (if (string=? (car (car xs)) key)
+        (list (cdr (car xs)))
+        (loop (cdr xs))))))
+
+(define (model-memo-put memo key value)
+  (cons (cons key value) (model-keep-n memo (- model-memo-cap 1))))
+
+(define (model-key parts)
+  (let loop ((xs parts) (acc ""))
+    (if (or (not (pair? xs)) (null? xs))
+      acc
+      (loop (cdr xs) (string-append acc "|" (model-str (car xs)))))))
+
+(define (model-rules-key rules)
+  (list (hash-ref rules "g" 0) (hash-ref rules "jump" 0)
+        (hash-ref rules "speed" 0) (hash-ref rules "slide" 0)
+        (hash-ref rules "coyote" 0) (hash-ref rules "forgive" 0)
+        (hash-ref rules "pickup-pad" 0)
+        (hash-ref rules "jump-buffer" 0) (hash-ref rules "slide-buffer" 0)
+        (hash-ref rules "air" 0) (hash-ref rules "magnet" 0)))
+
+(define (model-pool-last pool)
+  (if (or (not (pair? pool)) (null? pool))
+    ""
+    (let loop ((xs pool))
+      (if (pair? (cdr xs))
+        (loop (cdr xs))
+        (model-str (car xs))))))
 
 (define (model-domain i)
   (evolve-nth model-domains (modulo (evolve-seed i) (evolve-len model-domains))))
@@ -79,6 +134,17 @@
 ; The band's seeded phrase, then one PSO step on hurdle height and gap
 ; width. A nudge that the layout refuses loses to the phrase itself.
 (define (model-obstacle seed band index rules)
+  (let* ((key (model-key (append (list seed band index)
+                                 (model-rules-key rules))))
+         (hit (model-memo-get *model-obstacle-memo* key)))
+    (if hit
+      (car hit)
+      (let ((form (model-obstacle-raw seed band index rules)))
+        (set! *model-obstacle-memo*
+              (model-memo-put *model-obstacle-memo* key form))
+        form))))
+
+(define (model-obstacle-raw seed band index rules)
   (let* ((base (pattern-form seed index band))
          (parsed (sexp-parse base))
          (specs (if parsed (specs-of-form parsed) #f))
@@ -104,6 +170,67 @@
     (if (and (string? nudged) (> nscore base-score) (> nscore 0.0))
       nudged
       (if (> base-score 0.0) base #f))))
+
+; The same search as model-obstacle-raw, split so one idle window pays
+; at most one swarm generation. The dream opening used to run the whole
+; PSO in one tick-adjacent call (51-80 ms). The caller owns the slice
+; and must not run another swarm user until it is done.
+(define (model-bounds dim)
+  (let loop ((i 0) (acc (list)))
+    (if (>= i dim)
+      (reverse acc)
+      (loop (+ i 1) (cons (list -1.0 1.0) acc)))))
+
+(define (model-obstacle-fit specs rules)
+  (lambda (knob)
+    (if (not (and (pair? knob) (pair? (cdr knob))
+                  (number? (car knob)) (number? (car (cdr knob)))))
+      0.0
+      (let ((form (model-phrase specs
+                                (model-unit (car knob) 0.22 0.82)
+                                (model-unit (car (cdr knob)) 0.55 1.7))))
+        (if (string? form) (model-obstacle-score form rules) 0.0)))))
+
+(define (model-obstacle-nudged specs ind)
+  (if (and (pair? ind) (pair? (cdr ind))
+           (number? (car ind)) (number? (car (cdr ind))))
+    (model-phrase specs
+                  (model-unit (car ind) 0.22 0.82)
+                  (model-unit (car (cdr ind)) 0.55 1.7))
+    #f))
+
+(define (model-obstacle-start seed band index rules)
+  (let* ((base (pattern-form seed index band))
+         (parsed (sexp-parse base))
+         (specs (if parsed (specs-of-form parsed) #f))
+         (base-score (model-obstacle-score base rules)))
+    (if (not specs)
+      (list #t (if (> base-score 0.0) base #f))
+      (begin
+        (swarm:init (hash "kind" "pso"
+                          "dim" 2 "pop" 3 "bounds" (model-bounds 2)
+                          "seed" (evolve-seed (+ (evolve-seed seed)
+                                                 (evolve-seed index) 3))
+                          "parallel" #f "w" 0.7 "c1" 1.4 "c2" 1.4))
+        (list #f (hash "base" base "specs" specs
+                       "base-score" base-score "rules" rules "gen" 0
+                       "fit" (model-obstacle-fit specs rules)))))))
+
+(define (model-obstacle-step job)
+  (let ((gen (hash-ref job "gen" 0)))
+    (if (< gen 2)
+      (begin
+        (swarm:step! (hash-ref job "fit"))
+        (list #f (hash-set job "gen" (+ gen 1))))
+      (let* ((specs (hash-ref job "specs" (list)))
+             (rules (hash-ref job "rules" (hash)))
+             (base-score (hash-ref job "base-score" 0.0))
+             (nudged (model-obstacle-nudged specs (swarm:best)))
+             (nscore (if (string? nudged) (model-obstacle-score nudged rules) 0.0)))
+        (list #t
+              (if (and (string? nudged) (> nscore base-score) (> nscore 0.0))
+                nudged
+                (if (> base-score 0.0) (hash-ref job "base" #f) #f)))))))
 
 ; Restyle the newest friend, then pick a motion with the ant. The roster
 ; does not grow. #f means this seed would not change the line.
@@ -160,7 +287,43 @@
 ; One PSO step on light, fog, and density, and one ant step on the
 ; world's credits. edsl-evolve owns that search. #f when the pool is empty.
 (define (model-world seed pool)
-  (edsl-evolve (if (pair? pool) pool (list)) (evolve-seed seed)))
+  (let* ((use (if (pair? pool) pool (list)))
+         (key (model-key (list seed (evolve-len use) (model-pool-last use))))
+         (hit (model-memo-get *model-world-memo* key)))
+    (if hit
+      (car hit)
+      (let ((form (edsl-evolve use (evolve-seed seed))))
+        (set! *model-world-memo*
+              (model-memo-put *model-world-memo* key form))
+        form))))
+
+; The world search in idle slices. Start returns (done form-or-job);
+; each step returns the same shape. The caller must not run another
+; swarm user until the job is done.
+(define (model-world-start seed pool)
+  (let* ((use (if (pair? pool) pool (list)))
+         (key (model-key (list seed (evolve-len use) (model-pool-last use))))
+         (hit (model-memo-get *model-world-memo* key)))
+    (if hit
+      (list #t (car hit))
+      (let ((r (edsl-evolve-start use (evolve-seed seed))))
+        (if (car r)
+          (let ((form (car (cdr r))))
+            (set! *model-world-memo*
+                  (model-memo-put *model-world-memo* key form))
+            (list #t form))
+          (let ((job (car (cdr r))))
+            (list #f (hash-set job "memo-key" key))))))))
+
+(define (model-world-step job)
+  (let ((r (edsl-evolve-step job)))
+    (if (car r)
+      (let ((form (car (cdr r))))
+        (set! *model-world-memo*
+              (model-memo-put *model-world-memo*
+                              (hash-ref job "memo-key" "") form))
+        (list #t form))
+      (list #f (car (cdr r))))))
 
 (define (model-balanced s mark)
   (extract-balanced s mark))
