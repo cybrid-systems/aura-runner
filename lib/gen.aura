@@ -224,6 +224,15 @@
        (if (and (>= amp 0.12) (<= amp 0.65))
          (list (list) x h)
          #f)))
+    ; A name for a gem or star line. It does not move the cursor and it
+    ; does not add a piece, so the main path, the sixteen-move budget, and
+    ; the autopilot stay the phrase that was already fair. The line itself
+    ; is laid later, off to the side, and only when the run asked for it.
+    ((string=? kind "risk-line")
+     (let ((name (spec-sym sp 1)))
+       (if (or (string=? name "gem") (string=? name "star"))
+         (list (list) x h)
+         #f)))
     (else #f)))
 
 (define BLOCK-INSET 0.15)
@@ -854,6 +863,7 @@
       (string=? s "hurdle") (string=? s "gate") (string=? s "coin")
       (string=? s "spring") (string=? s "block") (string=? s "coin-lane")
       (string=? s "loot") (string=? s "bend") (string=? s "slope")
+      (string=? s "risk-line")
       (string=? s "star") (string=? s "gem") (string=? s "blossom")
       (string=? s "apple")
       (string=? s "flyer") (string=? s "plane") (string=? s "bubble")
@@ -1543,3 +1553,81 @@
     (hash "build" (pace-fold seed band 1 chunks speed)
           "peak" (pace-fold seed band 2 chunks speed)
           "breather" (pace-fold seed band 3 chunks speed))))
+
+; The autopilot keeps the centre and the safe jump. This one stays
+; with that pilot until the line is close, then steps onto its lane
+; and jumps late. The beads sit just above a standing reach, so a full
+; apex flies over them. The skim is the short rise, about a tenth of a
+; second before the first bead. A chunk with no line falls back.
+(define (daring-press p pieces rules)
+  (let ((q (coin-risk-ahead pieces (player-x p))))
+    (if (not q)
+      (autopilot-press p pieces rules)
+      (let* ((pace (pace-of rules))
+             (dx (- (piece-x q) (player-x p)))
+             (t (if (> pace 0.1) (/ dx pace) 99.0)))
+        (if (> t 0.48)
+          (autopilot-press p pieces rules)
+          (let* ((want (piece-lane q))
+                 (have (player-lane p))
+                 (p1 (if (= have want)
+                       p
+                       (press-lane p (if (< have want) 1.0 -1.0))))
+                 (skim (and (= (body-lane p1) want) (> t 0.05) (< t 0.10))))
+            (if skim (press-jump p1) p1)))))))
+
+; One seeded chunk with the coin table, then the side line when asked.
+; enabled #f returns the table the chunk already had.
+(define (risk-laid seed band index enabled kids)
+  (load-coins!)
+  (let* ((speed (feel-speed (feel-for band)))
+         (ch (chunk-or-fallback (pattern-chunk seed index band speed) speed))
+         (span (hash-ref ch "x1" 8.0))
+         (raw (hash-ref ch "pieces" (list)))
+         (laid (string-pickups raw band span 1 25.0
+                               (coin-chunk-seed seed index band)
+                               (coin-blank))))
+    (coin-risk-attach laid band index enabled kids speed)))
+
+; (alive? taken offer). taken is how many risk coins left the list.
+(define (risk-run pieces rules press)
+  (let ((offer (coin-risk-count pieces))
+        (rules (strict-rules rules))
+        (x-end (chunk-end pieces)))
+    (let loop ((i 0) (p (make-player 0.4)) (sim pieces))
+      (if (or (>= i 900) (not (player-alive? p)) (>= (player-x p) x-end))
+        (list (if (and (player-alive? p) (>= (player-x p) (- x-end 0.05))) 1 0)
+              (- offer (coin-risk-count sim))
+              offer)
+        (let* ((p1 (press p sim rules))
+               (r (step p1 sim rules PHYS-DT)))
+          (loop (+ i 1) (car r) (car (cdr r))))))))
+
+; Bands 0 through 4, chunk indexes 0, 3 and 6. Each row is
+; (band seen auto dare offer). Band 0 must stay empty. The autopilot
+; is not trying to take the line. The daring press is.
+(define (risk-sample seed band index)
+  (let* ((pieces (risk-laid seed band index #t #f))
+         (n (coin-risk-count pieces)))
+    (if (<= n 0)
+      (list 0 0 0 0)
+      (let* ((rules (feel-rules band))
+             (a (risk-run pieces rules autopilot-press))
+             (d (risk-run pieces rules daring-press)))
+        (list 1 (car (cdr a)) (car (cdr d)) (car (cdr (cdr d))))))))
+
+(define (risk-add-row row acc)
+  (list (+ (car acc) (car row))
+        (+ (car (cdr acc)) (car (cdr row)))
+        (+ (car (cdr (cdr acc))) (car (cdr (cdr row))))
+        (+ (car (cdr (cdr (cdr acc)))) (car (cdr (cdr (cdr row)))))))
+
+(define (risk-survey seed)
+  (load-coins!)
+  (let loop-band ((band 0) (rows (list)))
+    (if (> band 4)
+      (reverse rows)
+      (let* ((a0 (risk-sample seed band 0))
+             (a3 (risk-add-row (risk-sample seed band 3) a0))
+             (a6 (risk-add-row (risk-sample seed band 6) a3)))
+        (loop-band (+ band 1) (cons (cons band a6) rows))))))

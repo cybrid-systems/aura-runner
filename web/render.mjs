@@ -4299,14 +4299,25 @@ export function createRenderer(canvas, hooks) {
         const ripple = reduced ? 1 : 1 + Math.sin(st.time * 4.6 - q[1] * 1.7) * 0.08;
         const s = 0.34 * sc * ripple;
         spin = here.psi;
-        drawLoot(here, (q[4] + bobc) * sc, s, lootKind);
-        const mate = nextCoin(pieces, q);
-        if (mate) {
-          const mateS = mate[1] + mate[2] * 0.5;
-          const midS = (zc + mateS) / 2;
-          const midY = (q[4] + bobc + mate[4]) * 0.5;
-          const bead = onRoad(midS, laneX(lane < 0 ? 1 : lane));
-          drawLoot(bead, midY * sc, s * 0.42, lootKind);
+        const risk = q.length > 7 && q[7] > 0.5;
+        if (risk) {
+          // Same reward disc the readability halo already wraps. A wider
+          // one, still kind 5, so the side line reads before the jump.
+          const riskKind = (q[6] || 0) >= 100 ? "gem" : "star";
+          const y = (q[4] + bobc) * sc;
+          const tint = riskKind === "gem" ? [0.62, 0.9, 1] : [1, 0.9, 0.45];
+          push(here.x, y, here.z, s * 2.6, s * 2.6, Math.max(0.08, s * 0.45), 0, tint, 0.18, 0.42, here.psi, 0.35, 0.55, 5);
+          drawLoot(here, y, s * 1.22, riskKind);
+        } else {
+          drawLoot(here, (q[4] + bobc) * sc, s, lootKind);
+          const mate = nextCoin(pieces, q);
+          if (mate) {
+            const mateS = mate[1] + mate[2] * 0.5;
+            const midS = (zc + mateS) / 2;
+            const midY = (q[4] + bobc + mate[4]) * 0.5;
+            const bead = onRoad(midS, laneX(lane < 0 ? 1 : lane));
+            drawLoot(bead, midY * sc, s * 0.42, lootKind);
+          }
         }
         spin = 0;
       } else if (k === 6) {

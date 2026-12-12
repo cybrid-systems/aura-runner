@@ -1257,3 +1257,227 @@
                                                  "params" proposal))
                   "engage" (+ (* 0.55 fit) (* 0.45 (if (number? engage) engage 0.0)))
                   "fit" fit)))))))
+
+; Optional side line. The main phrase does not grow: these coins are
+; appended after the fairness gate, on a side lane, at the top of a
+; jump. Band 0 never asks. Band 1 and up ask about every third chunk.
+; Kids mode waits twice as long. A run that does not ask gets the same
+; list back, so a golden that never sets the flag cannot move.
+(define RISK-EVERY 3)
+(define RISK-N 3)
+(define RISK-MARK 1.0)
+(define RISK-STEP 0.48)
+(define RISK-LO 1.24)
+(define RISK-HI 1.32)
+
+(define (coin-risk? q)
+  (and (pair? q) (= (piece-k q) 5.0) (> (piece-nth q 7 0.0) 0.5)))
+
+(define (coin-risk-kind? s)
+  (and (string? s) (or (string=? s "gem") (string=? s "star"))))
+
+(define (coin-risk-worth-of kind)
+  (if (and (string? kind) (string=? kind "star")) 80.0 120.0))
+
+(define (coin-risk-kind-of index)
+  (if (and (number? index) (= (modulo (floor index) 6) 3)) "star" "gem"))
+
+(define (coin-risk-period kids)
+  (if kids (* RISK-EVERY 2) RISK-EVERY))
+
+(define (coin-risk-due? band index enabled kids)
+  (and enabled
+       (number? band)
+       (>= band 1)
+       (number? index)
+       (>= index 0)
+       (= (modulo (floor index) (coin-risk-period kids)) 0)))
+
+(define (coin-risk-int-count counts lane extra)
+  (let ((l (car counts))
+        (c (car (cdr counts)))
+        (r (car (cdr (cdr counts)))))
+    (cond
+      ((< lane 0.5) (list (+ l extra) c r))
+      ((< lane 1.5) (list l (+ c extra) r))
+      (else (list l c (+ r extra))))))
+
+; Entropy of the lane counts after the line joins one side. The weight
+; gate (coin-weight-why) is unchanged: this only chooses which open
+; side leaves the spread wider. A zero total stays at 0.
+(define (coin-risk-entropy counts extra lane)
+  (let* ((row (coin-risk-int-count counts lane extra))
+         (n (+ (car row) (car (cdr row)) (car (cdr (cdr row))))))
+    (if (<= n 0)
+      0.0
+      (let ((den (exact->inexact n)))
+        (coin-entropy (/ (exact->inexact (car row)) den)
+                      (/ (exact->inexact (car (cdr row))) den)
+                      (/ (exact->inexact (car (cdr (cdr row)))) den))))))
+
+; Both sides open: the higher entropy wins. A tie stays on the left.
+; A closed side is not a candidate. Neither open is -1.
+(define (coin-risk-pick-lane counts open0 open2)
+  (cond
+    ((and open0 open2)
+     (if (> (coin-risk-entropy counts RISK-N 2.0)
+            (coin-risk-entropy counts RISK-N 0.0))
+       2.0
+       0.0))
+    (open0 0.0)
+    (open2 2.0)
+    (else -1.0)))
+
+(define (coin-risk-ys i)
+  (if (= i 1) RISK-HI RISK-LO))
+
+(define (coin-risk-xs anchor mode)
+  (if (string=? mode "gap")
+    (list (- anchor RISK-STEP) anchor (+ anchor RISK-STEP))
+    (let ((right (- anchor 0.55)))
+      (list (- right (* RISK-STEP 2.0)) (- right RISK-STEP) right))))
+
+(define (coin-risk-span pieces)
+  (let loop ((ps pieces) (m 8.0))
+    (if (null? ps)
+      m
+      (let ((e (+ (piece-x (car ps)) (piece-w (car ps)))))
+        (loop (cdr ps) (if (> e m) e m))))))
+
+; Gaps first, then hurdles and gates. Too close to the start and a
+; lane change cannot finish, so those hosts wait.
+(define (coin-risk-hosts pieces)
+  (let loop ((ps pieces) (acc (list)))
+    (if (null? ps)
+      (reverse acc)
+      (let ((q (car ps)))
+        (cond
+          ((and (= (piece-k q) 2.0) (> (piece-x q) 6.0))
+           (loop (cdr ps) (cons (list "gap" q) acc)))
+          ((and (or (= (piece-k q) 3.0) (= (piece-k q) 4.0)) (> (piece-x q) 8.0))
+           (loop (cdr ps) (cons (list "rail" q) acc)))
+          (else (loop (cdr ps) acc)))))))
+
+(define (coin-risk-free? pieces x lane)
+  (let loop ((ps pieces))
+    (if (null? ps)
+      #t
+      (let ((q (car ps)))
+        (if (and (= (piece-k q) 5.0)
+                 (< (coin-abs (- (piece-lane q) lane)) 0.1)
+                 (< (coin-abs (- (piece-x q) x)) 0.45))
+          #f
+          (loop (cdr ps)))))))
+
+; A crate on the way in, or a flyer that can drift back onto the
+; skim, is not a fair line. The pilot is on that lane before the hop.
+(define (coin-risk-blocked? pieces x0 x1 lane pace)
+  (let ((fly (+ x1 (if (and (number? pace) (> pace 0.1)) (* pace 1.2) 8.0))))
+    (let loop ((ps pieces))
+      (if (null? ps)
+        #f
+        (let ((q (car ps)))
+          (let ((k (piece-k q)))
+            (if (and (< (coin-abs (- (piece-lane q) lane)) 0.1)
+                     (or (and (= k 7.0)
+                              (< (piece-x q) x1)
+                              (> (+ (piece-x q) (piece-w q)) x0))
+                         (and (= k 8.0)
+                              (< (piece-x q) fly)
+                              (> (+ (piece-x q) (piece-w q)) x0))))
+              #t
+              (loop (cdr ps)))))))))
+
+(define (coin-risk-lane-open? pieces haz pace table xs lane)
+  (let ((x0 (if (pair? xs) (- (car xs) (* pace 0.55)) 0.0))
+        (x1 (if (pair? xs) (+ (car (cdr (cdr xs))) 0.3) 0.0)))
+    (if (coin-risk-blocked? pieces x0 x1 lane pace)
+      #f
+      (let loop ((i 0) (ys xs))
+        (if (null? ys)
+          #t
+          (let ((x (car ys))
+                (y (coin-risk-ys i)))
+            (if (and (coin-risk-free? pieces x lane)
+                     (coin-spot-ok? haz pace table x lane y "jump"))
+              (loop (+ i 1) (cdr ys))
+              #f)))))))
+
+(define (coin-risk-beads xs lane kind)
+  (let ((worth (coin-risk-worth-of kind)))
+    (let loop ((i 0) (ys xs) (acc (list)))
+      (if (null? ys)
+        (reverse acc)
+        (loop (+ i 1)
+              (cdr ys)
+              (cons (piece 5.0 (car ys) 0.42 0.42 (coin-risk-ys i) lane worth RISK-MARK)
+                    acc))))))
+
+(define (coin-risk-make pieces pace kind)
+  (let* ((haz (coin-drop pieces))
+         (table (coin-reach-table haz (coin-risk-span pieces) pace))
+         (counts (coin-share pieces))
+         (row (list (car counts) (car (cdr counts)) (car (cdr (cdr counts))))))
+    (let loop ((hosts (coin-risk-hosts pieces)))
+      (if (null? hosts)
+        (list)
+        (let* ((host (car hosts))
+               (mode (car host))
+               (q (car (cdr host)))
+               (anchor (if (string=? mode "gap")
+                         (+ (piece-x q) (* (piece-w q) 0.5))
+                         (piece-x q)))
+               (xs (coin-risk-xs anchor mode))
+               (open0 (coin-risk-lane-open? pieces haz pace table xs 0.0))
+               (open2 (coin-risk-lane-open? pieces haz pace table xs 2.0))
+               (lane (coin-risk-pick-lane row open0 open2)))
+          (if (< lane -0.1)
+            (loop (cdr hosts))
+            (coin-risk-beads xs lane kind)))))))
+
+; Every risk coin sits in the jump arc: high enough that standing misses
+; it, low enough that coin-reachable?'s window still holds, and on a
+; lane the reach table can stand on.
+(define (coin-risk-line-ok? pieces pace)
+  (let* ((haz (coin-drop pieces))
+         (speed (if (and (number? pace) (> pace 0.1)) pace 8.0))
+         (table (coin-reach-table haz (coin-risk-span pieces) speed)))
+    (let loop ((ps pieces) (n 0))
+      (if (null? ps)
+        (>= n RISK-N)
+        (let ((q (car ps)))
+          (if (not (coin-risk? q))
+            (loop (cdr ps) n)
+            (if (and (>= (piece-y q) 1.16)
+                     (<= (piece-y q) 1.40)
+                     (coin-spot-ok? haz speed table (piece-x q) (piece-lane q)
+                                    (piece-y q) "jump"))
+              (loop (cdr ps) (+ n 1))
+              #f)))))))
+
+(define (coin-risk-attach pieces band index enabled kids pace . rest)
+  (if (or (not (pair? pieces)) (not (coin-risk-due? band index enabled kids)))
+    pieces
+    (let ((speed (if (and (number? pace) (> pace 0.1)) pace 8.0))
+          (kind (if (and (pair? rest) (coin-risk-kind? (car rest)))
+                  (car rest)
+                  (coin-risk-kind-of index))))
+      (let ((line (coin-risk-make pieces speed kind)))
+        (if (null? line) pieces (append pieces line))))))
+
+(define (coin-risk-ahead pieces x)
+  (let loop ((ps pieces) (best #f) (best-x 100000.0))
+    (if (null? ps)
+      best
+      (let ((q (car ps)))
+        (if (and (coin-risk? q)
+                 (> (+ (piece-x q) 0.2) x)
+                 (< (piece-x q) best-x))
+          (loop (cdr ps) q (piece-x q))
+          (loop (cdr ps) best best-x))))))
+
+(define (coin-risk-count pieces)
+  (let loop ((ps pieces) (n 0))
+    (if (null? ps)
+      n
+      (loop (cdr ps) (if (coin-risk? (car ps)) (+ n 1) n)))))

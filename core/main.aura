@@ -838,6 +838,11 @@
 ; so a test that never sends it lays today's sequence. The page sends 1
 ; unless the address is ?pace=0.
 (define wave-on #f)
+; The side line is off until a hello asks. Missing risk stays off, so a
+; golden that never sends it lays today's chunks. The page sends 1
+; unless the address is ?risk=0. Kids mode halves how often it shows.
+(define risk-on #f)
+(define kids-on #f)
 (define wave-phase "")
 ; The multiplier climbs at a gate and when the three-coin challenge lands.
 ; A gate does not put it back to one. Restart does. The pickup combo on
@@ -1673,14 +1678,16 @@
                    (exact->inexact (car rest))
                    9.0))
          (ready? (and (pair? rest) (pair? (cdr rest)) (eq? (car (cdr rest)) #t)))
+         (coins (if ready?
+                  pieces
+                  (string-pickups pieces b span pressure-now (loot-worth loot-now)
+                                  (coin-chunk-seed seed next-id b) coin-params)))
+         (risked (coin-risk-attach coins b next-id risk-on kids-on
+                                   (feel-speed (feel-for b))))
          (placed (begin
                    (coin-set-origin! next-x)
                    (coin-span! level-x1)
-                   (shift-onto (if ready?
-                                 pieces
-                                 (string-pickups pieces b span pressure-now (loot-worth loot-now)
-                                                 (coin-chunk-seed seed next-id b) coin-params))
-                               next-x)))
+                   (shift-onto risked next-x)))
          (id next-id)
          (x0 next-x)
          (x1 (+ next-x span))
@@ -1956,6 +1963,8 @@
   (set! level-streak 0)
   (set! wave-on #f)
   (set! wave-phase "")
+  (set! risk-on #f)
+  (set! kids-on #f)
   (set! pressure-now 1)
   (set! skill-seen 0.0)
   (set! run-mult 1)
@@ -6819,6 +6828,11 @@
   (set! wave-on (tick-wave? msg))
   (wave-note!))
 
+; Missing risk stays off. 1 and #t are on. Kids is only the slower clock.
+(define (risk-sync! msg)
+  (set! risk-on (msg-on? msg "risk"))
+  (set! kids-on (msg-on? msg "kids")))
+
 (define (on-hello c msg)
   (let ((parsed (parse-seed (hash-ref msg "seed" #f))))
     (world-trunk!)
@@ -6829,6 +6843,7 @@
     (try (begin (reset-run!) (resume-run! msg) (take-hello-venue! msg))
          (catch (e) #f))
     (wave-sync! msg)
+    (risk-sync! msg)
     (try (if (hash? edsl-spec) #f (sky-advance! #f)) (catch (e) #f))
     (send-welcome! c)
     (try (open-hello!) (catch (e) #f))
@@ -6847,6 +6862,7 @@
     (try (begin (reset-run!) (resume-run! msg) (take-hello-venue! msg))
          (catch (e) #f))
     (wave-sync! msg)
+    (risk-sync! msg)
     (try (if (hash? edsl-spec) #f (sky-advance! #f)) (catch (e) #f))
     (send-welcome! c)
     (try (open-hello!) (catch (e) #f))

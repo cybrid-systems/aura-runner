@@ -85,6 +85,16 @@ export function overtake(grade, bank, mult = 1) {
   return { points, grade: rated.grade, bank: rated.bank, text: "Overtake! +" + points };
 }
 
+// One grab from the side line. The gem's own worth is already in the
+// pickup. This is the extra skill mark, on the same multiplier as Nice.
+export const DARING_POINTS = 24;
+
+export function daring(grade, bank, mult = 1) {
+  const points = Math.round(DARING_POINTS * clampMult(mult));
+  const rated = takePoints(grade, bank, points);
+  return { points, grade: rated.grade, bank: rated.bank, text: "Daring! +" + points };
+}
+
 // The spark already uses this window. A pot one lane over, or a hurdle
 // just cleared, counts. q[3] is the height the spark compares against.
 export function skimmed(x, y, lane, q) {
@@ -140,6 +150,7 @@ export const FLOW_NEAR = 16;
 export const FLOW_NICE = 22;
 export const FLOW_OVERTAKE = 30;
 export const FLOW_LINE = 42;
+export const FLOW_DARING = 18;
 export const FLOW_DECAY = 12;
 export const FEVER_S = 8;
 export const FEVER_FRAMES = 480;
@@ -192,6 +203,7 @@ function flowAdd(kind) {
   if (kind === "nice") return FLOW_NICE;
   if (kind === "overtake") return FLOW_OVERTAKE;
   if (kind === "line") return FLOW_LINE;
+  if (kind === "daring") return FLOW_DARING;
   return 0;
 }
 

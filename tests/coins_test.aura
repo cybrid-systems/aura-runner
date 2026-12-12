@@ -465,3 +465,51 @@
 (expect "shape-kept" (string=? (hash-ref shaped-state "shape" "") "zig"))
 (expect "shape-undo" (string=? (hash-ref (coin-undo shaped-state) "shape" "") ""))
 
+; The side line is not part of the authored phrase. The spec names it
+; and leaves the main pieces, the gate, and the autopilot where they were.
+(define risk-row (car patterns-1))
+(define risk-woven (append risk-row (list (list "risk-line" "gem"))))
+(define risk-plain (layout-specs risk-row 0.0))
+(define risk-extra (layout-specs risk-woven 0.0))
+(expect "risk-spec"
+        (and risk-plain risk-extra
+             (= (length (car risk-plain)) (length (car risk-extra)))
+             (= (car (cdr risk-plain)) (car (cdr risk-extra)))
+             (specs-have-gate? risk-woven)
+             (autopilot-clear? (car risk-extra) (feel-rules 1))))
+(expect "risk-entropy-keeps" (string=? (coin-weight-why 0.34 0.33 0.33) ""))
+(expect "risk-lane" (= (coin-risk-pick-lane (list 5 1 1) #t #t) 2.0))
+(expect "risk-lane-only" (= (coin-risk-pick-lane (list 5 1 1) #t #f) 0.0))
+(expect "risk-lane-none" (< (coin-risk-pick-lane (list 0 0 0) #f #f) 0.0))
+
+(define (risk-prefix? short long)
+  (if (null? short)
+    #t
+    (if (or (null? long) (not (equal? (car short) (car long))))
+      #f
+      (risk-prefix? (cdr short) (cdr long)))))
+
+; The share walk above leaves the course window open. A second lay
+; would then see those notes and move. Each sample starts from a shut
+; window, which is how a fresh process lays one chunk.
+(define (risk-fresh seed band index enabled kids)
+  (coin-reset-course!)
+  (risk-laid seed band index enabled kids))
+
+(define risk-off (risk-fresh 7 1 0 #f #f))
+(define risk-on (risk-fresh 7 1 0 #t #f))
+(expect "risk-off" (and (= (coin-risk-count risk-off) 0) (equal? risk-off (risk-fresh 7 1 0 #f #f))))
+(expect "risk-band0" (= (coin-risk-count (risk-fresh 7 0 0 #t #f)) 0))
+(expect "risk-kids" (= (coin-risk-count (risk-fresh 7 1 3 #t #t)) 0))
+(expect "risk-reach" (and (coin-risk-line-ok? risk-on (feel-speed (feel-for 1)))
+                          (risk-prefix? risk-off risk-on)))
+(expect "risk-side"
+        (let loop ((ps risk-on))
+          (if (null? ps)
+            #f
+            (if (coin-risk? (car ps))
+              (let ((lane (piece-lane (car ps))))
+                (or (< (coin-abs (- lane 0.0)) 0.1)
+                    (< (coin-abs (- lane 2.0)) 0.1)))
+              (loop (cdr ps))))))
+

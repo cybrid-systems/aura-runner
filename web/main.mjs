@@ -1,5 +1,5 @@
 import { DT, bodyLane, clearVarJump, makePlayer, praiseClear, pressJump, pressLane, pressSlide, rulesOf, step } from "./sim.mjs";
-import { awardPickup, challengeFor, challengeMet, dropGrade, feverMagnet, feverPickupMult, flowBlank, flowFill, flowHit, flowTick, gradeLabel, lineCleared, lootWorth, nearMiss, overtake, praise, skimmed, stampCoinLines, trackOvertake } from "./score.mjs";
+import { awardPickup, challengeFor, challengeMet, daring, dropGrade, feverMagnet, feverPickupMult, flowBlank, flowFill, flowHit, flowTick, gradeLabel, lineCleared, lootWorth, nearMiss, overtake, praise, skimmed, stampCoinLines, trackOvertake } from "./score.mjs";
 import { clampMult } from "./runstate.mjs";
 import { COMBO_HEART, HEART_IFRAME, HEARTS_MAX, heartsBlank, heartsHit, heartsRecover, heartsTick } from "./hearts.mjs";
 import { raceGate, raceRead } from "./race.mjs";
@@ -78,6 +78,14 @@ function waveFlag() {
 // ?mercy=0 spends the heart and keeps the burst.
 const feverEnabled = params.get("fever") !== "0";
 const mercyOn = params.get("mercy") !== "0";
+// On unless the address is ?risk=0. The core lays today's chunks when
+// the hello omits it. ?kids=1 halves how often the side line shows up.
+function riskFlag() {
+  return params.get("risk") === "0" ? 0 : 1;
+}
+function kidsFlag() {
+  return params.get("kids") === "1" ? 1 : 0;
+}
 // zh or en for the words a child reads. See i18n.mjs.
 const LANG = pickLang(params, navigator.language);
 if (LANG === "zh") document.documentElement.lang = "zh-CN";
@@ -1449,6 +1457,8 @@ function connect() {
         evolver: evolverFlag(params),
         daily: dailyFlag(params),
         bench: params.has("bench") ? 1 : 0,
+        risk: riskFlag(),
+        kids: kidsFlag(),
       };
       const resumeWorld = record.level > 1 || record.form > 0 || record.points > 0
         || (record.spec && record.spec.id)
@@ -1814,6 +1824,8 @@ function restart() {
       evolver: evolverFlag(params),
       daily: dailyFlag(params),
       bench: params.has("bench") ? 1 : 0,
+      risk: riskFlag(),
+      kids: kidsFlag(),
     };
     if (fromHere) {
       again.resume = {
@@ -2118,7 +2130,10 @@ function frame(now) {
         takeoffFrame = true;
       }
       if (ev === "coin") {
-        const rareLoot = loot === "gem" || loot === "star" ? loot : "coin";
+        const riskTake = takeDaring(pieces);
+        const rareLoot = riskTake.n > 0
+          ? (riskTake.worth >= 100 ? "gem" : "star")
+          : (loot === "gem" || loot === "star" ? loot : "coin");
         noteGrade(rareLoot, now);
         audio.pickup(loot, gradeEvent(rareLoot).layers);
         spark = "coin";
@@ -2153,6 +2168,11 @@ function frame(now) {
         comboText = got.text;
         showGain(got.text, got.combo >= 3);
         if (rose) celebrateGrade();
+        if (riskTake.n > 0) {
+          paySkill(daring(grade, gradeBank, runMult), true);
+          noteFlow("daring");
+          showCue("Daring!");
+        }
       }
       if (!ward.held && ev !== "bump" && ev !== "oops" && scanPraise()) {
         paySkill(praise(grade, gradeBank, runMult), false);
@@ -2697,6 +2717,22 @@ function scanPraise() {
     return true;
   }
   return false;
+}
+
+// Field 7 marks a side-line pickup. Cleared once, so the same coin
+// cannot pay Daring again after the worth is taken.
+function takeDaring(list) {
+  let n = 0;
+  let worth = 0;
+  for (let i = 0; i < list.length; i++) {
+    const q = list[i];
+    if (q && q[0] === 0 && q.paid > 0 && q[7] > 0.5) {
+      n += 1;
+      worth = q.paid;
+      q[7] = 0;
+    }
+  }
+  return { n, worth };
 }
 
 function takeCoinWorth(list) {

@@ -77,6 +77,7 @@ const CUES_ZH = {
   "Faster!": "更快",
   "Fever!": "爆发！",
   "Fever over": "结束啦",
+  "Daring!": "大胆！",
   "A bee buzzed along": "蜜蜂来了",
   "A bird flew along": "小鸟来了",
   "A bunny hopped in": "小兔来了",
