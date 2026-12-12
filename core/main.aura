@@ -3574,24 +3574,25 @@
     (set! law-offer-sent #f)
     #t))
 
+(define (law-proof-done?)
+  (let loop ((xs law-proof))
+    (if (or (not (pair? xs)) (null? xs))
+      #t
+      (if (= (hash-ref (car xs) "phase" 0) 2)
+        (loop (cdr xs))
+        #f))))
+
 (define (law-proof-step!)
   (if (not (= law-phase 1))
     #f
-    (begin
-      (let loop ((xs law-proof))
-        (if (or (not (pair? xs)) (null? xs))
-          #t
+    (let loop ((xs law-proof))
+      (if (or (not (pair? xs)) (null? xs))
+        (if (law-proof-done?) (law-offer-build!) #t)
+        (if (= (hash-ref (car xs) "phase" 0) 2)
+          (loop (cdr xs))
           (begin
-            (if (not (= (hash-ref (car xs) "phase" 0) 2))
-              (law-proof-one! (car xs))
-              #f)
-            (loop (cdr xs)))))
-      (let all ((ys law-proof))
-        (if (or (not (pair? ys)) (null? ys))
-          (begin (law-offer-build!) #t)
-          (if (= (hash-ref (car ys) "phase" 0) 2)
-            (all (cdr ys))
-            #f))))))
+            (law-proof-one! (car xs))
+            (if (law-proof-done?) (law-offer-build!) #t)))))))
 
 (define (law-card-by-id offer id)
   (let loop ((xs offer))
