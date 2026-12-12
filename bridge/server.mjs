@@ -6,6 +6,7 @@ import crypto from "node:crypto";
 import net from "node:net";
 import { fileURLToPath } from "node:url";
 import { discoverMusic, mimeFor, musicFromEnv, musicOrder, trackByName } from "./musiclib.mjs";
+import { readSendQueued, stallDue } from "./stall.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const web = path.join(root, "web");
@@ -255,16 +256,49 @@ function attachSocket(ws) {
   // back, and a peer FIN on the page half sits in CLOSE-WAIT unless this
   // side closes it. Each reconnect kept both fds (#67).
   let dropped = false;
-  function dropBoth() {
+  let stallWatch = null;
+  function dropBoth(abort) {
     if (dropped) return;
     dropped = true;
+    if (stallWatch) clearInterval(stallWatch);
     try { aura.destroy(); } catch { /* closed */ }
+    // end() waits until the queued bytes are acked. A zero window never
+    // acks them, so an abort has to destroy the page socket now.
+    if (abort === true) {
+      try { ws.destroy(); } catch { /* closed */ }
+      return;
+    }
     try { ws.end(); } catch { /* closed */ }
     const later = setTimeout(() => {
       try { ws.destroy(); } catch { /* closed */ }
     }, 50);
     if (typeof later.unref === "function") later.unref();
   }
+  // aura's "error" handler passes an Error. Only the stall path passes true.
+  let stallSince = 0;
+  function pageSendQueued() {
+    let local = 0;
+    let remote = 0;
+    try {
+      local = ws.localPort;
+      remote = ws.remotePort;
+    } catch { return ws.writableLength || 0; }
+    let v4 = "";
+    let v6 = "";
+    try { v4 = fs.readFileSync("/proc/net/tcp", "utf8"); } catch { /* not linux */ }
+    try { v6 = fs.readFileSync("/proc/net/tcp6", "utf8"); } catch { /* absent */ }
+    return Math.max(readSendQueued(v4, v6, local, remote), ws.writableLength || 0);
+  }
+  stallWatch = setInterval(() => {
+    if (dropped) {
+      clearInterval(stallWatch);
+      return;
+    }
+    const next = stallDue(pageSendQueued(), stallSince, Date.now());
+    stallSince = next.since;
+    if (next.due) dropBoth(true);
+  }, 500);
+  if (typeof stallWatch.unref === "function") stallWatch.unref();
   aura.on("error", dropBoth);
   aura.on("close", dropBoth);
 

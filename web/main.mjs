@@ -1327,6 +1327,11 @@ function shareText() {
 let bootLocal = false;
 let bootWatch = 0;
 let bootSaw = false;
+// Last byte from the core. A visible tab that goes quiet this long
+// closes the socket. onclose opens a fresh one, and the core can
+// accept it because the bridge has dropped the wedged session.
+let heardAt = 0;
+const HEARD_STALL_MS = 8000;
 
 function paintBoot(text) {
   if (bootLocal || !bootEl || bootEl.hidden || !text) return;
@@ -1420,6 +1425,7 @@ function connect() {
   };
   ws.onmessage = (ev) => {
     bootSaw = true;
+    heardAt = performance.now();
     let msg;
     try {
       msg = JSON.parse(ev.data);
@@ -1872,6 +1878,13 @@ function paintHitFlash() {
 
 function frame(now) {
   if (!stepping) requestAnimationFrame(frame);
+  // Checked before this frame's work. Messages queued during a long
+  // frame are applied first, so a slow paint does not look like silence.
+  if (connected && bootSaw && heardAt && document.visibilityState !== "hidden"
+      && now - heardAt > HEARD_STALL_MS && ws && ws.readyState === 1) {
+    heardAt = now;
+    try { ws.close(); } catch { /* already closing */ }
+  }
   // A backwards stamp (a stepped probe, a hidden tab) must not dig a
   // hole in the accumulator. That hole used to freeze the runner.
   const dt = Math.min(0.05, Math.max(0, (now - lastNow) / 1000));
