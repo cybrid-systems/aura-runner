@@ -1,0 +1,184 @@
+; One run's play style, sealed per level. This is a read-only observer:
+; it never changes the player, the rules, or the road. The state is a
+; flat list so the tick path can replace it with set! instead of
+; hash-set! on a shared table (the #5274 lesson).
+;
+; Six axes, each 0/1/2 (low/mid/high) with a 0.5 rate band of
+; hysteresis. Rates are per 100 m. The sealed window is the current
+; level at weight 1 and the previous level at weight 0.5. The serial
+; form is fixed: h<hop>s<slide>w<weave>d<dare>g<gather>t<steady>.
+;
+; Axis indices in the raw counters:
+;   0 hop, 1 slide, 2 weave, 3 dare, 4 gather, 5 bump (steady is 2-bump)
+; State layout:
+;   0..5 current counters, 6 current metres,
+;   7..12 previous raw rates, 13..18 last buckets,
+;   19 last sealed level, 20 serial string.
+(require "std/string" all:)
+
+(define ST-METERS 6)
+(define ST-PREV 7)
+(define ST-LAST 13)
+(define ST-LEVEL 19)
+(define ST-SERIAL 20)
+(define ST-LEN 21)
+
+(define (style-axes)
+  (list "hop" "slide" "weave" "dare" "gather" "steady"))
+
+(define (style-axis-index axis)
+  (cond
+    ((and (string? axis) (string=? axis "hop")) 0)
+    ((and (string? axis) (string=? axis "slide")) 1)
+    ((and (string? axis) (string=? axis "weave")) 2)
+    ((and (string? axis) (string=? axis "dare")) 3)
+    ((and (string? axis) (string=? axis "gather")) 4)
+    ((and (string? axis) (string=? axis "bump")) 5)
+    (else -1)))
+
+(define (style-put st i v)
+  (let loop ((xs st) (k 0) (acc (list)))
+    (if (or (not (pair? xs)) (null? xs))
+      (reverse acc)
+      (loop (cdr xs) (+ k 1)
+            (cons (if (= k i) v (car xs)) acc)))))
+
+(define (style-zeroes n)
+  (let loop ((k 0) (acc (list)))
+    (if (>= k n) (reverse acc) (loop (+ k 1) (cons 0 acc)))))
+
+(define (style-ones n)
+  (let loop ((k 0) (acc (list)))
+    (if (>= k n) (reverse acc) (loop (+ k 1) (cons 1 acc)))))
+
+(define (style-blank)
+  (append (style-zeroes 7)
+          (append (style-zeroes 6)
+                  (append (style-ones 6)
+                          (list 0 "h1s1w1d1g1t1")))))
+
+; A neutral bucket, for ?daily=1. The counters stay empty so the next
+; seal starts from this level alone.
+(define (style-neutral level)
+  (style-put (style-put (style-blank) ST-LEVEL
+                        (if (number? level) (floor level) 0))
+             ST-SERIAL "h1s1w1d1g1t1"))
+
+; One event, O(1). amount defaults to 1 and is clamped to at least 0.
+(define (style-note st axis . rest)
+  (let ((i (style-axis-index axis))
+        (n (if (and (pair? rest) (number? (car rest)))
+             (max 0 (exact->inexact (car rest)))
+             1.0)))
+    (if (or (< i 0) (not (pair? st)) (= (length st) 0))
+      st
+      (style-put st i (+ (list-ref st i) n)))))
+
+(define (style-rate count metres)
+  (/ (* 100.0 (exact->inexact (if (number? count) count 0.0)))
+     (max 1.0 (exact->inexact (if (number? metres) metres 0.0)))))
+
+; Current level at 1, previous level at 0.5. The first seal has no
+; previous level, so it keeps the current rate at full weight.
+(define (style-window st cur prev)
+  (if (> (list-ref st ST-LEVEL) 0)
+    (/ (+ cur (* 0.5 prev)) 1.5)
+    cur))
+
+(define (style-prev-rate st i)
+  (let ((v (list-ref st (+ ST-PREV i))))
+    (if (number? v) v 0.0)))
+
+(define (style-last-bucket st i)
+  (let ((v (list-ref st (+ ST-LAST i))))
+    (if (number? v) (floor v) 1)))
+
+; A 0.5 rate band above each line holds the previous bucket.
+(define (style-step score lo hi prev)
+  (cond
+    ((>= score hi) 2)
+    ((and (= prev 2) (>= score (- hi 0.5))) 2)
+    ((>= score lo) 1)
+    ((and (= prev 1) (>= score (- lo 0.5))) 1)
+    (else 0)))
+
+; Steady is inverted: fewer bumps is better. Bucket 2 is a clean level.
+(define (style-steady bumps prev)
+  (cond
+    ((<= bumps 0.25) 2)
+    ((and (= prev 2) (<= bumps 0.70)) 2)
+    ((<= bumps 1.20) 1)
+    ((and (= prev 1) (<= bumps 1.70)) 1)
+    (else 0)))
+
+(define (style-int n)
+  (let ((s (number->string (floor (exact->inexact (if (number? n) n 0))))))
+    (if (string-suffix? s ".0")
+      (substring s 0 (- (string-length s) 2))
+      s)))
+
+(define (style-serial h s w d g t)
+  (string-append "h" (style-int h)
+                 "s" (style-int s)
+                 "w" (style-int w)
+                 "d" (style-int d)
+                 "g" (style-int g)
+                 "t" (style-int t)))
+
+; Seal the level and roll the current rates into the previous window.
+; metres is the length of the level the player actually ran. The raw
+; counters reset; the last buckets stay for the hysteresis band.
+(define (style-seal st level metres)
+  (if (or (not (pair? st)) (< (length st) ST-LEN))
+    (style-blank)
+    (let* ((m (max 1.0 (exact->inexact (if (number? metres) metres 0.0))))
+           (r0 (style-window st (style-rate (list-ref st 0) m) (style-prev-rate st 0)))
+           (r1 (style-window st (style-rate (list-ref st 1) m) (style-prev-rate st 1)))
+           (r2 (style-window st (style-rate (list-ref st 2) m) (style-prev-rate st 2)))
+           (r3 (style-window st (style-rate (list-ref st 3) m) (style-prev-rate st 3)))
+           (r4 (style-window st (style-rate (list-ref st 4) m) (style-prev-rate st 4)))
+           (r5 (style-window st (style-rate (list-ref st 5) m) (style-prev-rate st 5)))
+           (b0 (style-step r0 2.0 5.5 (style-last-bucket st 0)))
+           (b1 (style-step r1 1.0 3.0 (style-last-bucket st 1)))
+           (b2 (style-step r2 1.5 4.0 (style-last-bucket st 2)))
+           (b3 (style-step r3 0.7 1.8 (style-last-bucket st 3)))
+           (b4 (style-step r4 3.0 8.0 (style-last-bucket st 4)))
+           (b5 (style-steady r5 (style-last-bucket st 5)))
+           (out (style-put st ST-SERIAL (style-serial b0 b1 b2 b3 b4 b5))))
+      ; Reset the current counters and metres.
+      (let reset ((k 0) (out out))
+        (if (>= k 7)
+          (let rates ((k 0) (out out))
+            (if (>= k 6)
+              (let last ((k 0) (out out))
+                (if (>= k 6)
+                  (style-put (style-put out ST-LEVEL
+                                        (if (number? level) (floor level) 0))
+                             ST-SERIAL (style-serial b0 b1 b2 b3 b4 b5))
+                  (last (+ k 1)
+                        (style-put out (+ ST-LAST k)
+                                   (list-ref (list b0 b1 b2 b3 b4 b5) k)))))
+              (rates (+ k 1)
+                     (style-put out (+ ST-PREV k)
+                                (list-ref (list r0 r1 r2 r3 r4 r5) k)))))
+          (reset (+ k 1) (style-put out k 0.0)))))))
+
+(define (style-bucket st)
+  (if (and (pair? st) (>= (length st) ST-LEN) (string? (list-ref st ST-SERIAL)))
+    (list-ref st ST-SERIAL)
+    "h1s1w1d1g1t1"))
+
+; First axis with the highest bucket wins the tie.
+(define (style-primary st)
+  (if (or (not (pair? st)) (< (length st) ST-LEN))
+    "hop"
+    (let loop ((i 0) (best 0) (bv (style-last-bucket st 0)))
+      (if (>= i 6)
+        (list-ref (style-axes) best)
+        (let ((v (style-last-bucket st i)))
+          (if (> v bv)
+            (loop (+ i 1) i v)
+            (loop (+ i 1) best bv)))))))
+
+(define (style-reset st)
+  (style-blank))

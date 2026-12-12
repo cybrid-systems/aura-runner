@@ -24,6 +24,7 @@ import { pickLang, readyNeeded, readyStep, readyText } from "./ready.mjs";
 import { bannerLine, challengeText, cueText, gradeName, saidLine, zh } from "./i18n.mjs";
 import { mountTune } from "./tune.mjs";
 import { MOTION_KEYS, feelDefaults, feelNum, feelValues, gradeEvent } from "./feel-table.mjs";
+import { dailyFlag, evolverFlag } from "./evolver.mjs";
 
 const canvas = document.getElementById("view");
 const scoreEl = document.getElementById("score");
@@ -753,6 +754,8 @@ function prune() {
 // Last server run clock, in ms. A stall leaves it where it was. reset-run!
 // and a fresh process put it back near zero.
 let serverRun = -1;
+// The core sends this only with ?bench=1. It never rides the state hash.
+let styleBucket = "";
 // Far end of the road the server has actually sent. The picture must not
 // run past it: a stalled tick used to leave the runner in empty air.
 let roadEnd = 0;
@@ -771,6 +774,7 @@ function resetLocal() {
   heldInput = [];
   catching = false;
   replayCursor = 0;
+  styleBucket = "";
   gradeTraumaAmt = 0;
   gradeZoom = null;
   gradeFlash = 0;
@@ -1426,7 +1430,14 @@ function connect() {
       ws.send(JSON.stringify({ op: "resync" }));
     } else {
       const seedParam = params.get("seed");
-      const hello = { op: "hello", seed: seedParam ? Number(seedParam) : 42, wave: waveFlag() };
+      const hello = {
+        op: "hello",
+        seed: seedParam ? Number(seedParam) : 42,
+        wave: waveFlag(),
+        evolver: evolverFlag(params),
+        daily: dailyFlag(params),
+        bench: params.has("bench") ? 1 : 0,
+      };
       const resumeWorld = record.level > 1 || record.form > 0 || record.points > 0
         || (record.spec && record.spec.id)
         || (venueId(record.biome) && !VENUES.has(record.biome));
@@ -1513,6 +1524,13 @@ function connect() {
         scene: msg.scene || (window.__lumen && window.__lumen.scene),
         alive: true,
       });
+    } else if (msg.op === "style") {
+      styleBucket = typeof msg.bucket === "string" ? msg.bucket : "";
+      window.__lumen = Object.assign(window.__lumen || {}, {
+        style: styleBucket,
+        stylePrimary: msg.primary || "",
+      });
+      document.documentElement.dataset.style = styleBucket;
     } else if (msg.op === "decision") {
       const next = adoptDecision(worldline, msg);
       if (next !== worldline) {
@@ -1777,7 +1795,14 @@ function restart() {
   paintHearts();
   paintAgainReady(performance.now());
   if (connected && ws && ws.readyState === 1) {
-    const again = { op: "restart", seed, wave: waveFlag() };
+    const again = {
+      op: "restart",
+      seed,
+      wave: waveFlag(),
+      evolver: evolverFlag(params),
+      daily: dailyFlag(params),
+      bench: params.has("bench") ? 1 : 0,
+    };
     if (fromHere) {
       again.resume = {
         level: plan.resume.level,
@@ -1801,6 +1826,7 @@ function publishProbe() {
   root.dataset.alive = "1";
   root.dataset.light = sceneView.light.toFixed(2);
   window.__lumen = {
+    style: styleBucket,
     sky: sceneTarget.sky.slice(),
     ground: sceneTarget.ground.slice(),
     flower: sceneTarget.flower,

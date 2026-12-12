@@ -1,0 +1,65 @@
+; The style bucket: six axes, hysteresis, the two-level window, and
+; the neutral daily bucket. A run never changes the player here.
+(require "lib/style")
+
+(define (show k v)
+  (display k)
+  (display " ")
+  (display v)
+  (newline))
+
+(define (n st axis k)
+  (if (<= k 0)
+    st
+    (n (style-note st axis 1) axis (- k 1))))
+
+(define (seal st level m)
+  (style-seal st level m))
+
+(define (b st) (style-bucket st))
+(define (p st) (style-primary st))
+
+(show "blank" (b (style-blank)))
+(show "neutral" (b (style-neutral 5)))
+(show "neutral-primary" (p (style-neutral 5)))
+
+; Each raw axis at low, mid, and high on its own 100 m level.
+(show "hop-low" (b (seal (n (style-blank) "hop" 1) 1 100.0)))
+(show "hop-mid" (b (seal (n (style-blank) "hop" 3) 1 100.0)))
+(show "hop-high" (b (seal (n (style-blank) "hop" 8) 1 100.0)))
+(show "slide-mid" (b (seal (n (style-blank) "slide" 2) 2 100.0)))
+(show "slide-high" (b (seal (n (style-blank) "slide" 3) 3 100.0)))
+(show "weave-high" (b (seal (n (style-blank) "weave" 4) 4 100.0)))
+(show "dare-high" (b (seal (n (style-blank) "dare" 2) 5 100.0)))
+(show "gather-high" (b (seal (n (style-blank) "gather" 8) 6 100.0)))
+(show "steady-clean" (b (seal (style-blank) 7 100.0)))
+(show "steady-mid" (b (seal (n (style-blank) "bump" 1) 8 100.0)))
+(show "steady-rough" (b (seal (n (style-blank) "bump" 2) 9 100.0)))
+
+; Primary is the highest bucket, with hop first on a tie.
+(show "primary-neutral" (p (style-neutral 1)))
+(show "primary-hop-gather" (p (seal (n (n (style-blank) "hop" 8) "gather" 8) 10 100.0)))
+(show "primary-slide-gather" (p (seal (n (n (style-blank) "slide" 3) "gather" 8) 11 100.0)))
+(show "primary-gather" (p (seal (n (style-blank) "gather" 8) 12 100.0)))
+
+; Hysteresis: a high bucket survives a score inside 0.5 of the line.
+(define h1 (seal (n (style-blank) "hop" 8) 13 100.0))
+(define h2 (seal (n h1 "hop" 4) 14 100.0))
+(define h3 (seal (n h2 "hop" 0) 15 100.0))
+(show "hold-high" (b h2))
+(show "drop-high" (b h3))
+
+; Window: the previous level at half weight keeps a high hop one more
+; level, then the empty level clears it.
+(define w1 (seal (n (style-blank) "hop" 8) 16 100.0))
+(define w2 (seal (n w1 "hop" 0) 17 100.0))
+(define w3 (seal (n w2 "hop" 8) 18 100.0))
+(define w4 (seal (n w3 "hop" 0) 19 100.0))
+(show "window-mid" (b w2))
+(show "window-high" (b w3))
+(show "window-drop" (b w4))
+
+; Reset is the blank state.
+(show "reset" (b (style-reset w4)))
+
+(void)
