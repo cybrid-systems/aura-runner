@@ -825,6 +825,11 @@
 (define level-near 0)
 (define level-overtakes 0)
 (define level-streak 0)
+; The wave is off until a hello or a tick asks. Missing wave stays off,
+; so a test that never sends it lays today's sequence. The page sends 1
+; unless the address is ?pace=0.
+(define wave-on #f)
+(define wave-phase "")
 ; The multiplier climbs at a gate and when the three-coin challenge lands.
 ; A gate does not put it back to one. Restart does. The pickup combo on
 ; the page is separate and is not cleared here.
@@ -1697,7 +1702,11 @@
           (hash "origin" "motif" "pieces" (hash-ref laid "pieces")
                 "x1" (hash-ref laid "x1") "margin" (hash-ref laid "margin" 9.0))
           (hash "origin" "motif" "pieces" motif-pieces "x1" motif-span "margin" 9.0)))
-      (let ((ch (chunk-or-fallback (pattern-chunk seed next-id band speed-now) speed-now)))
+      (let ((ch (chunk-or-fallback
+                  (course-chunk wave-on seed next-id band speed-now
+                                level-n level-bumps level-near level-overtakes
+                                level-streak)
+                  speed-now)))
         (if ch
           ch
           (hash "origin" "fallback"
@@ -1928,6 +1937,8 @@
   (load-bombs!)
   (set! bomb-params (bomb-blank))
   (set! level-streak 0)
+  (set! wave-on #f)
+  (set! wave-phase "")
   (set! pressure-now 1)
   (set! skill-seen 0.0)
   (set! run-mult 1)
@@ -2078,6 +2089,7 @@
     "keeper"))
 
 (define (rules-msg)
+  (wave-note!)
   (hash "op" "rules" "rev" rule-rev
         "g" g-now "jump" jump-now "speed" speed-now
         "air" air-now "magnet" magnet-now
@@ -2103,6 +2115,7 @@
         "model" (active-model) "providers" (ready-providers)
         "props" props "sun-hide" sun-hide "shown" shown
         "level" level-n "goal" level-x1 "level0" level-x0
+        "phase" wave-phase
         "mult" run-mult "biome" biome-now "mood" mood-now "spec" edsl-spec
         "grade" grade-now
         "dress" dress-now
@@ -2131,6 +2144,7 @@
     (set! state-full (or state-full (not thin)))))
 
 (define (welcome-msg)
+  (wave-note!)
   (hash "op" "welcome" "seed" seed
         "replay" (string-append "LUMEN-" (int-str seed))
         "rev" rule-rev "via" publish-via
@@ -2153,6 +2167,7 @@
         "bend" bend-now "loot" loot-now
         "worth" (loot-worth loot-now)
         "level" level-n "goal" level-x1 "level0" level-x0
+        "phase" wave-phase
         "pace" pace "points" (floor (player-score player))
         "pressure" pressure-now
         "motif" motif-now "scene" scene-now
@@ -2176,6 +2191,7 @@
 ; cybrid-systems/aura #5274 exits from.
 (define state-full #t)
 (define (state-msg ev)
+  (wave-note!)
   (let ((full state-full))
     (set! state-full #f)
     (if full
@@ -2208,6 +2224,7 @@
         "level" level-n
         "goal" level-x1
         "level0" level-x0
+        "phase" wave-phase
         "slide-dur" slide-now
         "rev" rule-rev
         "run" (floor run-ms)
@@ -2265,6 +2282,7 @@
         "level" level-n
         "goal" level-x1
         "level0" level-x0
+        "phase" wave-phase
         "slide-dur" slide-now
         "rev" rule-rev
         "run" (floor run-ms)
@@ -6733,6 +6751,25 @@
       (set! mood-now m)
       #f)))
 
+; Missing wave is off. 1 and #t are on. The field is not the felt band,
+; which the state messages still call pace.
+(define (tick-wave? msg)
+  (let ((v (hash-ref msg "wave" 0.0)))
+    (or (equal? v #t) (and (number? v) (> v 0.5)))))
+
+(define (current-phase)
+  (if (not wave-on)
+    ""
+    (pace-nudge (hash-ref (intensity seed level-n 0) "phase")
+                level-bumps level-near level-overtakes level-streak)))
+
+(define (wave-note!)
+  (set! wave-phase (current-phase)))
+
+(define (wave-sync! msg)
+  (set! wave-on (tick-wave? msg))
+  (wave-note!))
+
 (define (on-hello c msg)
   (let ((parsed (parse-seed (hash-ref msg "seed" #f))))
     (world-trunk!)
@@ -6741,6 +6778,7 @@
     (set! speed-now 8.0)
     (try (begin (reset-run!) (resume-run! msg) (take-hello-venue! msg))
          (catch (e) #f))
+    (wave-sync! msg)
     (try (if (hash? edsl-spec) #f (sky-advance! #f)) (catch (e) #f))
     (send-welcome! c)
     (try (open-hello!) (catch (e) #f))
@@ -6756,6 +6794,7 @@
     ; A resume row starts that level. Without one this is still a fresh level 1.
     (try (begin (reset-run!) (resume-run! msg) (take-hello-venue! msg))
          (catch (e) #f))
+    (wave-sync! msg)
     (try (if (hash? edsl-spec) #f (sky-advance! #f)) (catch (e) #f))
     (send-welcome! c)
     (try (open-hello!) (catch (e) #f))
@@ -7240,6 +7279,7 @@
   (set! tick-rules #f)
   (set! tick-held (tick-held? msg))
   (var-sync! msg)
+  (wave-sync! msg)
   (record-hold! (or (llm-posting?) (chat-open?)))
   (record-flush!)
   (ease-sync! msg)

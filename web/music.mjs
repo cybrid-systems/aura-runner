@@ -456,13 +456,17 @@ export function tempoFor(base, speed, level) {
 }
 
 // Layer count. Higher speed and level add a part. Reduced motion keeps one.
-export function layersFor(base, speed, level, reduced) {
+// Peak adds one part and a breather drops one. Build, or no phase, leaves
+// the count alone. The player reads this when a bar starts.
+export function layersFor(base, speed, level, reduced, phase) {
   let n = Number.isFinite(base) ? base : 2;
   const sp = Number.isFinite(speed) ? speed : 8;
   const lv = Number.isFinite(level) && level >= 1 ? level : 1;
   if (lv >= 3) n += 1;
   if (lv >= 7) n += 1;
   if (sp >= 11) n += 1;
+  if (phase === "peak") n += 1;
+  else if (phase === "breather") n -= 1;
   n = clamp(Math.round(n), LIMITS.layers[0], LIMITS.layers[1]);
   return reduced ? 1 : n;
 }

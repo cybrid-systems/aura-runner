@@ -1,5 +1,6 @@
 // Tune bounds, KEEP/ROLLBACK, tempo, and the missing-file bed.
 // The page plays these phrases; this check never opens an audio device.
+import { readFileSync } from "node:fs";
 import {
   HOME, LIMITS, MAX_VOICES,
   acceptPhrase, advancePlaylist, arrangeTracks, audibleAfterGesture, atBar, check, chooseBed, createBook, effectFor, emit, evolve,
@@ -104,6 +105,15 @@ checkOk("tempo-cap", capped <= LIMITS.playTempo[1] && capped >= LIMITS.playTempo
 checkOk("layers-speed", layersFor(1, 8, 1) < layersFor(1, 12, 1));
 checkOk("layers-level", layersFor(1, 8, 1) < layersFor(1, 8, 4));
 checkOk("layers-cap", layersFor(4, 20, 20) === 4 && layersFor(4, 20, 20, true) === 1);
+checkOk("layers-phase", layersFor(2, 8, 1, false, "peak") === layersFor(2, 8, 1) + 1
+  && layersFor(2, 8, 1, false, "breather") === layersFor(2, 8, 1) - 1
+  && layersFor(2, 8, 1, false, "build") === layersFor(2, 8, 1)
+  && layersFor(4, 20, 20, false, "peak") === 4
+  && layersFor(1, 8, 1, false, "breather") === 1
+  && layersFor(4, 20, 20, true, "peak") === 1);
+const audioSrc = readFileSync(new URL("../web/audio.mjs", import.meta.url), "utf8");
+checkOk("phase-hook", audioSrc.includes("window.__musicPhase")
+  && audioSrc.includes("layersFor(phrase.layers, live.speed, live.level, live.reduced, live.phase)"));
 
 checkOk("fallback-missing", chooseBed(204, true) === "synth" && chooseBed(404, true) === "synth" && chooseBed(0, false) === "synth");
 checkOk("fallback-file", chooseBed(200, true) === "file");

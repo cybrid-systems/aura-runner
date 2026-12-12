@@ -81,7 +81,7 @@ export function createAudio() {
   let bendUntil = 0;
   let fxKind = "";
   let fileTimer = 0;
-  const live = { speed: 8, level: 1, reduced: false };
+  const live = { speed: 8, level: 1, reduced: false, phase: "" };
   const want = [];
   let seenLevel = -1;
   let lastCombo = 0;
@@ -126,6 +126,7 @@ export function createAudio() {
       tempo: book.current.tempo,
       swing: book.current.swing,
       gain: book.current.gain,
+      phase: live.phase || "",
     };
   }
 
@@ -609,6 +610,9 @@ export function createAudio() {
     if (snap.near) pushWant("near");
     if (snap.hit) pushWant("hit");
     if (snap.shield) pushWant("shield");
+    if (typeof snap.phase === "string") {
+      live.phase = snap.phase === "peak" || snap.phase === "breather" || snap.phase === "build" ? snap.phase : "";
+    }
     const level = live.level | 0;
     if (seenLevel < 0) seenLevel = level || 1;
     else if (level > seenLevel) {
@@ -667,7 +671,7 @@ export function createAudio() {
   function resetTune() {
     book = createBook(check(HOME).phrase);
     bpm = tempoFor(book.current.tempo, live.speed, live.level);
-    layers = layersFor(book.current.layers, live.speed, live.level, live.reduced);
+    layers = layersFor(book.current.layers, live.speed, live.level, live.reduced, live.phase);
     swing = book.current.swing;
     seenLevel = -1;
     lastCombo = 0;
@@ -799,7 +803,7 @@ export function createAudio() {
     }
     const phrase = book.current;
     bpm = tempoFor(phrase.tempo, live.speed, live.level);
-    layers = layersFor(phrase.layers, live.speed, live.level, live.reduced);
+    layers = layersFor(phrase.layers, live.speed, live.level, live.reduced, live.phase);
     swing = phrase.swing;
     if (busFilter) {
       const cut = Math.max(280, Math.min(1600, phrase.cutoff));
@@ -885,6 +889,13 @@ export function createAudio() {
     window.__musicState = () => musicState();
     window.__musicEvent = (kind) => {
       pushWant(String(kind || ""));
+      return musicState();
+    };
+    // The wave asks for a part. The count changes on the next bar, inside
+    // prepareBar, so it lands on the bar line.
+    window.__musicPhase = (name) => {
+      const next = name === "peak" || name === "breather" || name === "build" ? name : "";
+      live.phase = next;
       return musicState();
     };
     window.__musicTrial = (form) => {

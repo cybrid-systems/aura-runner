@@ -980,6 +980,8 @@
 
 ; The shipped tables are gated by tests. The running game lays them out
 ; directly so a new chunk does not pay for another autopilot sim.
+; course-chunk is the paced wave. This draw stays the one the tests
+; and a ?pace=0 road use, so the unpaced sequence does not move.
 (define (pattern-chunk seed index band . rest)
   (let ((speed (opt-speed rest)))
     (let* ((rng (make-random (modulo (+ seed (* index 9973) (* band 13)) 2147483646)))
@@ -1379,3 +1381,165 @@
                       (loop (+ band 1) (+ x span) (append acc (shift-pieces placed x))))))))
       (set! coin-note-on noting)
       road)))
+
+; A wave of levels: build, then peak, then a breather. The default
+; period is three. A longer period keeps the breather in the last slot
+; and the peak in the slot before it. seed and index are part of the
+; call so a chunk can ask, and they do not draw another phase.
+(define (intensity seed level index . rest)
+  (let ((period (if (and (pair? rest) (number? (car rest)) (>= (car rest) 2))
+                  (floor (car rest))
+                  3))
+        (lv (if (and (number? level) (>= level 1)) (floor level) 1)))
+    (let* ((slot (modulo (- lv 1) period))
+           (name (cond
+                   ((= slot (- period 1)) "breather")
+                   ((= slot (- period 2)) "peak")
+                   (else "build")))
+           (k (cond
+                ((string=? name "peak") 2)
+                ((string=? name "breather") 0)
+                (else 1))))
+      (hash "phase" name "k" k))))
+
+(define (pace-count n)
+  (if (and (number? n) (> n 0)) (floor n) 0))
+
+; Hurt, or a peak full of near-misses, brings the breather forward.
+; Two clean finishes that are actually passing rivals, with fewer
+; near-misses than overtakes, shorten a breather back into the build.
+; The counters are the ones the run already keeps. No new draw.
+(define (pace-nudge phase bumps near overtakes streak)
+  (let ((b (pace-count bumps))
+        (n (pace-count near))
+        (o (pace-count overtakes))
+        (s (pace-count streak))
+        (name (if (string? phase) phase "build")))
+    (cond
+      ((> b 0) "breather")
+      ((and (string=? name "peak") (>= n 3)) "breather")
+      ((and (string=? name "breather") (>= s 2) (> o n)) "build")
+      (else name))))
+
+; One gate from this band, then rest and a coin line. No gap, hurdle,
+; crate, or flyer, so the stretch stays under the band's hazards.
+; The row is not on pattern-table: appending it would change the
+; unpaced draw. Piece count stays inside the sixteen-move budget.
+(define (breather-gate band)
+  (cond
+    ((= band 0) (list "gate" 0.84 0.85 "ribbon"))
+    ((= band 1) (list "gate" 0.74 0.75 "scarf"))
+    ((= band 2) (list "gate" 0.66 0.75 "vine"))
+    ((= band 3) (list "gate" 0.64 0.7 "scarf"))
+    (else (list "gate" 0.62 0.68 "ribbon"))))
+
+(define (breather-specs band)
+  (list (list "ground" 10.4)
+        (breather-gate band)
+        (list "ground" 4.8)
+        (list "coin" 1.3) (list "coin" 1.3) (list "coin" 1.3) (list "coin" 1.3)
+        (list "ground" 4.8)
+        (list "coin-lane" 0.0 0.7)
+        (list "coin-lane" 1.0 0.7)
+        (list "coin-lane" 2.0 0.7)
+        (list "ground" 10.4)
+        (list "coin" 1.3) (list "coin" 1.3)))
+
+(define (breather-form band)
+  (string-append "(seq" (specs-src (breather-specs band)) ")"))
+
+; Peak leans on the busier row of the same table. Band 0's three rows
+; are one lesson each, so they stay even and the draw matches today.
+(define (peak-weights band)
+  (cond
+    ((= band 0) (list 1 1 1))
+    ((= band 1) (list 3 1))
+    ((= band 2) (list 2 1))
+    ((= band 3) (list 2 1))
+    (else (list 2 1))))
+
+(define (weight-sum xs)
+  (let loop ((ys xs) (n 0))
+    (if (null? ys)
+      n
+      (loop (cdr ys) (+ n (car ys))))))
+
+(define (weight-at weights draw)
+  (let loop ((ys weights) (i 0) (left draw))
+    (if (or (null? ys) (null? (cdr ys)))
+      i
+      (if (< left (car ys))
+        i
+        (loop (cdr ys) (+ i 1) (- left (car ys)))))))
+
+; The same seed the unpaced chunk uses. A weighted bag reads it once.
+(define (chunk-rng seed index band)
+  (make-random (modulo (+ seed (* index 9973) (* band 13)) 2147483646)))
+
+(define (peak-specs band rng)
+  (let* ((table (pattern-table band))
+         (w (peak-weights band))
+         (n (weight-sum w))
+         (draw (random-range 0 n rng))
+         (idx (weight-at w (car draw))))
+    (list-ref-or table idx (car table))))
+
+(define (laid-offline specs speed)
+  (let ((laid (layout-specs specs 0.0 speed)))
+    (if (not laid)
+      #f
+      (let ((pieces (car laid)))
+        (hash "pieces" pieces "x1" (car (cdr laid)) "origin" "offline"
+              "margin" (spare-time pieces (hash "speed" speed)))))))
+
+; phase is build, peak, or breather. Build is pattern-chunk itself.
+(define (paced-chunk seed index band level bumps near overtakes streak . rest)
+  (let* ((speed (opt-speed rest))
+         (phase (pace-nudge (hash-ref (intensity seed level index) "phase")
+                            bumps near overtakes streak)))
+    (cond
+      ((string=? phase "breather")
+       (laid-offline (breather-specs band) speed))
+      ((string=? phase "peak")
+       (laid-offline (peak-specs band (chunk-rng seed index band)) speed))
+      (else
+       (pattern-chunk seed index band speed)))))
+
+; on? false is today's chunk. The page sends the flag; a test that
+; omits it stays on this side.
+(define (course-chunk on? seed index band speed level bumps near overtakes streak)
+  (if on?
+    (paced-chunk seed index band level bumps near overtakes streak speed)
+    (pattern-chunk seed index band speed)))
+
+; Gap, hurdle, crate, and flyer can hurt. A gate is a slide. Coins are
+; the authored marks, not the coin table laid on afterwards.
+(define (pace-count-pieces pieces)
+  (let loop ((ps pieces) (inj 0) (coins 0))
+    (if (null? ps)
+      (list inj coins)
+      (let ((k (piece-k (car ps))))
+        (loop (cdr ps)
+              (if (or (= k 2.0) (= k 3.0) (= k 7.0) (= k 8.0)) (+ inj 1) inj)
+              (if (= k 5.0) (+ coins 1) coins))))))
+
+(define (pace-fold seed band level chunks speed)
+  (let loop ((i 0) (inj 0) (coins 0) (metres 0.0))
+    (if (>= i chunks)
+      (hash "inj" inj "coins" coins "metres" metres)
+      (let ((ch (paced-chunk seed i band level 0 0 0 0 speed)))
+        (if (not (hash? ch))
+          (hash "inj" inj "coins" coins "metres" metres)
+          (let ((got (pace-count-pieces (hash-ref ch "pieces" (list)))))
+            (loop (+ i 1)
+                  (+ inj (car got))
+                  (+ coins (car (cdr got)))
+                  (+ metres (hash-ref ch "x1" 0.0)))))))))
+
+; Levels 1, 2, 3 are build, peak, breather when the period is 3.
+; Counters stay at zero so the sample is the schedule, not a nudge.
+(define (pace-report seed band chunks)
+  (let ((speed (pace-of (feel-rules band))))
+    (hash "build" (pace-fold seed band 1 chunks speed)
+          "peak" (pace-fold seed band 2 chunks speed)
+          "breather" (pace-fold seed band 3 chunks speed))))

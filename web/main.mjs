@@ -68,6 +68,10 @@ const playAgainBtn = document.getElementById("play-again");
 const restartHereBtn = document.getElementById("restart-here");
 
 const params = new URLSearchParams(location.search);
+
+function waveFlag() {
+  return params.get("pace") === "0" ? 0 : 1;
+}
 // zh or en for the words a child reads. See i18n.mjs.
 const LANG = pickLang(params, navigator.language);
 if (LANG === "zh") document.documentElement.lang = "zh-CN";
@@ -182,6 +186,7 @@ let hero = { kind: "keeper", plan: "keeper", r: 0.95, g: 0.72, b: 0.45 };
 let bend = 0.38;
 let loot = "coin";
 let levelN = 1;
+let wavePhase = "";
 let runMult = 1;
 let biomeName = "garden";
 let biomeSpec = null;
@@ -947,6 +952,13 @@ function applyLevel(msg) {
   if (typeof msg.goal === "number") levelGoal = msg.goal;
   if (typeof msg.level0 === "number") levelStart = msg.level0;
   if (typeof msg.pace === "number") formN = Math.max(0, Math.min(4, Math.round(msg.pace)));
+  if (typeof msg.phase === "string") {
+    const next = msg.phase === "peak" || msg.phase === "breather" || msg.phase === "build" ? msg.phase : "";
+    if (next !== wavePhase) {
+      wavePhase = next;
+      if (window.__musicPhase) window.__musicPhase(wavePhase);
+    }
+  }
   if (typeof msg.level === "number" && levelN !== prev) present.snap(poseFrom(player), pieces);
   if (typeof msg.level === "number" && levelN > prev && serverRun >= 0 && !runOver) onLevelChange(prev, prevGoal);
   noteCardGrants();
@@ -1414,7 +1426,7 @@ function connect() {
       ws.send(JSON.stringify({ op: "resync" }));
     } else {
       const seedParam = params.get("seed");
-      const hello = { op: "hello", seed: seedParam ? Number(seedParam) : 42 };
+      const hello = { op: "hello", seed: seedParam ? Number(seedParam) : 42, wave: waveFlag() };
       const resumeWorld = record.level > 1 || record.form > 0 || record.points > 0
         || (record.spec && record.spec.id)
         || (venueId(record.biome) && !VENUES.has(record.biome));
@@ -1568,6 +1580,7 @@ function sendTick(dtMs) {
     held: jumpHeld ? 1 : 0,
     assist: params.get("assist") === "0" ? 0 : 1,
     varjump: params.get("varjump") === "1" ? 1 : 0,
+    wave: waveFlag(),
     wait: waitStart ? 1 : 0,
   }));
   jumpQ = 0;
@@ -1764,7 +1777,7 @@ function restart() {
   paintHearts();
   paintAgainReady(performance.now());
   if (connected && ws && ws.readyState === 1) {
-    const again = { op: "restart", seed };
+    const again = { op: "restart", seed, wave: waveFlag() };
     if (fromHere) {
       again.resume = {
         level: plan.resume.level,
@@ -2201,6 +2214,7 @@ function frame(now) {
     near: nearSpark,
     hit: musicHit,
     shield: musicShield,
+    phase: wavePhase,
   });
   musicHit = false;
   musicShield = false;
