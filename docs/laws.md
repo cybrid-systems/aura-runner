@@ -94,3 +94,18 @@ return the blank state.
   colour only. Low quality adds no effect.
 - Labels/say come from the server's `law-face` in the child's language;
   the page does not invent item text.
+
+## Resonance, trail, and share (S5)
+
+- `lib/resonance.aura` maps active-law tags to titles (zh/en): pairs,
+  triples, and a tier-3 "××大师"; three distinct archetypes add
+  "彩虹跑者". Titles give a banner/world mark only, never numbers.
+- `laws` messages carry `titles`; the page keeps a local
+  `lumen-laws-found` set (law ids + titles) and shows
+  "已发现 N/总数" on the end card. No streak, timer, or rarity.
+- The end card reads world-line KEEP nodes with arm `laws` and draws a
+  pure DOM icon/label/cue trail; no image, no render pass.
+- `?laws=id,id` installs the same active laws at hello (max 3, validated);
+  `shareText` adds `&laws=` to the seed link. Old `?cards=` is unchanged.
+- `scripts/check-law-replay.mjs` runs the same seed + laws trace twice
+  and compares rules/state.

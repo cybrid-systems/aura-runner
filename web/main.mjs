@@ -25,7 +25,8 @@ import { bannerLine, challengeText, cueText, feverLabel, gradeName, saidLine, zh
 import { mountTune } from "./tune.mjs";
 import { MOTION_KEYS, feelDefaults, feelNum, feelValues, gradeEvent } from "./feel-table.mjs";
 import { dailyFlag, evolverFlag } from "./evolver.mjs";
-import { activeChips, keyPick, lanePick, offerCards } from "./lawsui.mjs";
+import { activeChips, keyPick, lanePick, offerCards, trailRows } from "./lawsui.mjs";
+import { lawFace, lawIds } from "./law.mjs";
 
 const canvas = document.getElementById("view");
 const scoreEl = document.getElementById("score");
@@ -45,6 +46,8 @@ const dangerEl = document.getElementById("danger");
 const comboEl = document.getElementById("combo");
 const multEl = document.getElementById("mult");
 const evoEl = document.getElementById("evo");
+const lawsTrailEl = document.getElementById("laws-trail");
+const lawsFoundEl = document.getElementById("laws-found");
 const lawsEl = document.getElementById("laws");
 const gainEl = document.getElementById("gain");
 const meterEl = document.getElementById("meter");
@@ -71,6 +74,7 @@ const playAgainBtn = document.getElementById("play-again");
 const restartHereBtn = document.getElementById("restart-here");
 
 const params = new URLSearchParams(location.search);
+const lawsParam = params.get("laws") || "";
 document.documentElement.dataset.kids = params.get("kids") === "1" ? "1" : "0";
 
 function waveFlag() {
@@ -1452,7 +1456,54 @@ function applyCardDecision(msg) {
 
 function shareText() {
   const ids = cardBook.equipped.map((id) => `${id}.1`).join(",");
-  return `${location.origin}${location.pathname}?seed=${seed}&cards=${ids}`;
+  const laws = lawActive.map((c) => c.id).join(",");
+  const tail = laws ? `&laws=${encodeURIComponent(laws)}` : "";
+  return `${location.origin}${location.pathname}?seed=${seed}&cards=${ids}${tail}`;
+}
+
+const LAWS_FOUND_KEY = "lumen-laws-found";
+function loadLawsFound() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(LAWS_FOUND_KEY) || "[]");
+    return new Set(Array.isArray(raw) ? raw.filter((s) => typeof s === "string").slice(0, 80) : []);
+  } catch { return new Set(); }
+}
+let lawsFound = loadLawsFound();
+function saveLawsFound() {
+  try { localStorage.setItem(LAWS_FOUND_KEY, JSON.stringify([...lawsFound].slice(0, 80))); } catch { /* private */ }
+}
+function noteLawsFound(ids, titles) {
+  for (const id of ids || []) lawsFound.add(String(id));
+  for (const t of titles || []) lawsFound.add(String(t));
+  saveLawsFound();
+}
+function paintLawsTrail() {
+  if (!lawsTrailEl) return;
+  const rows = trailRows(worldline.nodes || [], LANG);
+  lawsTrailEl.textContent = "";
+  lawsTrailEl.hidden = rows.length === 0;
+  if (rows.length) {
+    const kicker = document.createElement("span");
+    kicker.className = "law-trail-kicker";
+    kicker.textContent = zh(LANG, "lawsTrail", "Laws this run");
+    lawsTrailEl.appendChild(kicker);
+    for (const row of rows) {
+      const one = document.createElement("span");
+      one.className = "law-trail-row";
+      if (row.icon) one.appendChild(lawIcon(row.icon));
+      const text = document.createElement("span");
+      text.textContent = (row.level ? `L${row.level} ` : "") + row.label +
+        (row.cue && row.cue !== row.label ? ` · ${row.cue}` : "");
+      one.appendChild(text);
+      lawsTrailEl.appendChild(one);
+    }
+  }
+  if (lawsFoundEl) {
+    const total = lawIds().length + 10;
+    const n = [...lawsFound].length;
+    lawsFoundEl.hidden = n === 0;
+    lawsFoundEl.textContent = n ? zh(LANG, "lawsFound", `Discovered ${n}/${total}`, n, total) : "";
+  }
 }
 
 // The boot file freezes on its last line. Once the socket has opened,
@@ -1542,6 +1593,7 @@ function connect() {
         wave: waveFlag(),
         evolver: evolverFlag(params),
         daily: dailyFlag(params),
+        laws: lawsParam,
         bench: params.has("bench") ? 1 : 0,
         risk: riskFlag(),
         kids: kidsFlag(),
@@ -1584,6 +1636,7 @@ function connect() {
       paintLaws();
     } else if (msg.op === "laws") {
       lawActive = activeChips(msg.active, LANG);
+      noteLawsFound(lawActive.map((c) => c.id), msg.titles);
       if (Number.isInteger(msg.choice) && msg.choice >= 0 && msg.choice <= 2) lawChoice = msg.choice;
       paintLaws();
     } else if (msg.op === "welcome") {
@@ -2694,6 +2747,7 @@ function paintOver(best) {
     overGapEl.hidden = !gap;
     overGapEl.textContent = gap;
   }
+  paintLawsTrail();
   overEl.hidden = false;
 }
 

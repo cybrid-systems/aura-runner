@@ -54,6 +54,28 @@ export function keyPick(cards, key) {
   return row ? lane : -1;
 }
 
+export function trailRows(nodes, lang = "zh") {
+  if (!Array.isArray(nodes)) return [];
+  const out = [];
+  for (const node of nodes) {
+    if (!node || node.kind !== "KEEP" || node.arm !== "laws") continue;
+    const snap = node.snap || {};
+    const rows = Array.isArray(snap.laws) ? snap.laws : [];
+    const last = rows.length ? rows[rows.length - 1] : null;
+    const spec = last ? lawSpec(last.id) : null;
+    const face = spec && spec.ok ? lawFace(spec.id, lang === "en" ? "en" : "zh") : null;
+    out.push({
+      level: Number.isInteger(snap.level) ? snap.level : 0,
+      id: spec && spec.ok ? spec.id : "",
+      label: face ? face.label : "",
+      icon: face ? face.icon : "",
+      tier: spec && spec.ok ? spec.tier : 0,
+      cue: cleanText(node.cue, 40),
+    });
+  }
+  return out;
+}
+
 export function activeChips(active, lang = "zh") {
   if (!Array.isArray(active)) return [];
   const out = [];

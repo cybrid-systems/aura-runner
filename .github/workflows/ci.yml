@@ -112,6 +112,7 @@ jobs:
           node --check scripts/check-style.mjs
           node --check scripts/check-law.mjs
           node --check scripts/check-law-e2e.mjs
+          node --check scripts/check-law-replay.mjs
           node --check scripts/check-laws-ui.mjs
       - name: Physics parity with the Aura golden
         run: node scripts/check-sim.mjs
@@ -215,5 +216,7 @@ jobs:
         run: node scripts/check-laws-ui.mjs
       - name: Law offer, pick, KEEP, and rollback over WS
         run: node scripts/check-law-e2e.mjs
+      - name: Same seed + laws replay
+        run: node scripts/check-law-replay.mjs
       - name: Ten minute run with a hung model call
         run: node scripts/check-play.mjs

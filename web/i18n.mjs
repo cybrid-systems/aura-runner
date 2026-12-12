@@ -26,6 +26,8 @@ const ZH = {
   overRace: (a, b) => `你 ${a} · 对手 ${b}`,
   overStreak: (n) => ` · 连胜 ${n}`,
   overBest: "新纪录！",
+  lawsTrail: "本局法则",
+  lawsFound: (n, t) => `已发现 ${n}/${t}`,
   again: "再跑一次",
   notYet: "稍等一下",
   fromLevel: "从这一关开始",
