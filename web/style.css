@@ -232,6 +232,8 @@ html, body {
 #over[hidden] { display: none; }
 .over-card {
   width: min(420px, 92vw);
+  max-height: min(640px, 86vh);
+  overflow: auto;
   padding: 28px 28px 22px;
   border-radius: 28px;
   background: #fff6e8;
@@ -280,6 +282,44 @@ html, body {
   color: #b4532a;
 }
 #over-gap[hidden] { display: none; }
+#over-daily, #over-jobs, #over-dust {
+  margin: 8px 0 0;
+  font-size: 16px;
+  font-weight: 800;
+}
+#over-jobs { white-space: pre-line; }
+#over-daily[hidden], #over-jobs[hidden], #over-dust[hidden], #trail-pick[hidden] { display: none; }
+#trail-pick {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 6px;
+  margin-top: 10px;
+}
+#trail-pick .trail-title {
+  flex: 1 0 100%;
+  margin: 0;
+  font-size: 12px;
+  font-weight: 800;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: #b4532a;
+}
+#trail-pick button {
+  border: 0;
+  border-radius: 999px;
+  padding: 6px 10px;
+  background: #ffe08a;
+  color: #5c3414;
+  font: 800 14px/1 ui-rounded, "Segoe UI", system-ui, sans-serif;
+  cursor: pointer;
+}
+#trail-pick button.on { outline: 3px solid #f0a04b; }
+#trail-pick button[disabled] {
+  background: #e4d2b6;
+  color: #8a6240;
+  cursor: default;
+}
 #play-again {
   margin-top: 18px;
   min-width: min(100%, 280px);

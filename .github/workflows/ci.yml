@@ -90,6 +90,12 @@ jobs:
           node --check scripts/check-run.mjs
           node --check scripts/check-fever.mjs
           node --check scripts/check-risk.mjs
+          node --check scripts/check-daily.mjs
+          node --check scripts/check-missions.mjs
+          node --check scripts/check-meta.mjs
+          node --check web/daily.mjs
+          node --check web/missions.mjs
+          node --check web/meta.mjs
           node --check scripts/shot-biomes.mjs
           node --check scripts/shot-tiers.mjs
           node --check web/runstate.mjs
@@ -152,6 +158,12 @@ jobs:
         run: node scripts/check-fever.mjs
       - name: Side-line daring mark
         run: node scripts/check-risk.mjs
+      - name: UTC daily seed and text share
+        run: node scripts/check-daily.mjs
+      - name: Three daily jobs
+        run: node scripts/check-missions.mjs
+      - name: Stardust save and trail colour
+        run: node scripts/check-meta.mjs
       - name: Startup model probe
         run: node scripts/check-probe.mjs
       - name: Tune bounds, phrase gate, and missing-file bed

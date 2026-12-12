@@ -23,6 +23,7 @@ import { POST_SOURCES, createPost, probeFloat, shaderCompiler } from "./post.mjs
 import { absorbTrauma, applyViewShake, approachExp, blurAmount, dangerVignette, decayLinear, decayTrauma, feedbackMask, fovKick, glossFor, gradeTrauma, groundId, heroShape, JUICE, JUICE_ON, laneEase, PRESENT, sceneGrade, SHAKE, shakeAngles, stackZoom, sunScreen, whooshNudge, zoomPunch } from "./feel.mjs";
 import { feelNum } from "./feel-table.mjs";
 import { feverBloom, feverTrailEmit, skimmed } from "./score.mjs";
+import { trailSolid } from "./meta.mjs";
 import {
   DEFAULT_POLICY, DPR_STALL_MS, bindContextLoss, contextPlan, createQuality, nextDprCap, noteFbo,
   noteReduced, noteRefresh, noteVisibility, observe, probeCaps, resolutionScale, setMode,
@@ -4528,11 +4529,16 @@ export function createRenderer(canvas, hooks) {
       }
       casting = false;
       const trailN = reduced ? 0 : Math.min(6, 3 + Math.floor(Math.max(0, speed - 5)));
+      // A chosen colour stays on this same puff. Low and reduced motion
+      // stay shape 2. No colour keeps the cape.
+      const capeDraw = st.cape ? trailSolid(st.cape, activeProfile.tier, reduced) : null;
+      const capeRgb = capeDraw && capeDraw.rgb ? capeDraw.rgb : pal.cape;
+      const capeShape = capeDraw ? capeDraw.shape : 2;
       for (let t = 1; t <= trailN; t++) {
         const fade = 1 - t / (trailN + 1);
         const s = 0.12 * fade;
         const puff = spot(-0.45 - t * (0.28 + speed * 0.02), lean * 0.1 * t);
-        push(puff.x, floorDraw + 0.35 + fade * 0.15, puff.z, s, s, s, 2, pal.cape, 0.15, 0.35 + fade * 0.5);
+        push(puff.x, floorDraw + 0.35 + fade * 0.15, puff.z, s, s, s, capeShape, capeRgb, 0.15, 0.35 + fade * 0.5);
       }
       if (usePost && !reduced) {
         const extra = activeProfile.trail | 0;
@@ -4546,7 +4552,7 @@ export function createRenderer(canvas, hooks) {
           const emit0 = highTrail ? (0.55 + fade * 0.4) * (0.8 + speedK * 0.85 + combo * 0.06) : 0.55 + fade * 0.4;
           const emit = feverTrailEmit(emit0, !!st.fever);
           const depth = highTrail ? (0.34 * fade + 0.12) * (1 + speedK * 0.7) : 0.34 * fade + 0.12;
-          push(ribbon.x, floorDraw + 0.28 + fade * 0.22, ribbon.z, 0.05, 0.04 + fade * 0.06, depth, 0, pal.cape, 0.18, emit, feet.psi);
+          push(ribbon.x, floorDraw + 0.28 + fade * 0.22, ribbon.z, 0.05, 0.04 + fade * 0.06, depth, 0, capeRgb, 0.18, emit, feet.psi);
         }
       }
       }

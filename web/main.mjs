@@ -27,6 +27,9 @@ import { MOTION_KEYS, feelDefaults, feelNum, feelValues, gradeEvent } from "./fe
 import { dailyFlag, evolverFlag } from "./evolver.mjs";
 import { activeChips, keyPick, lanePick, offerCards, trailRows } from "./lawsui.mjs";
 import { lawFace, lawIds } from "./law.mjs";
+import { betterDaily, noteStreak, pageSeed, readDaily, readStreak, shareDaily, utcDay, writeDaily, writeStreak } from "./daily.mjs";
+import { jobLabel, jobProgress, missionsFor, tierWord } from "./missions.mjs";
+import { addDust, buyTrail, grantDust, readMeta, saveMeta, trailLook, TRAILS } from "./meta.mjs";
 
 const canvas = document.getElementById("view");
 const scoreEl = document.getElementById("score");
@@ -72,6 +75,10 @@ const overBestEl = document.getElementById("over-best");
 const overGapEl = document.getElementById("over-gap");
 const playAgainBtn = document.getElementById("play-again");
 const restartHereBtn = document.getElementById("restart-here");
+const overDailyEl = document.getElementById("over-daily");
+const overJobsEl = document.getElementById("over-jobs");
+const overDustEl = document.getElementById("over-dust");
+const trailPickEl = document.getElementById("trail-pick");
 
 const params = new URLSearchParams(location.search);
 const lawsParam = params.get("laws") || "";
@@ -111,6 +118,11 @@ if (LANG === "zh") {
   put(".badge-kicker", "world");
   put("#again", "restart");
 }
+const dayKey = utcDay(new Date());
+const todayJobs = missionsFor(dayKey);
+const dailyOn = params.get("daily") === "1";
+let meta = readMeta(localStorage);
+let dailyShown = null;
 function gradeParts(g) {
   const en = gradeLabel(g);
   const sp = en.indexOf(" ");
@@ -284,6 +296,12 @@ let levelMaxCombo = 0;
 let levelNear = 0;
 let levelOvertakes = 0;
 let levelBumps = 0;
+let runCoins = 0;
+let runNear = 0;
+let runOvertakes = 0;
+let runLevels = 0;
+let runHeartsLost = 0;
+const jobToasted = new Set();
 let challengeDone = false;
 let rewardUntil = 0;
 let hearts = heartsBlank();
@@ -824,6 +842,12 @@ function resetLocal() {
   levelNear = 0;
   levelOvertakes = 0;
   levelBumps = 0;
+  runCoins = 0;
+  runNear = 0;
+  runOvertakes = 0;
+  runLevels = 0;
+  runHeartsLost = 0;
+  jobToasted.clear();
   challengeDone = false;
   rewardUntil = 0;
   hearts = heartsBlank();
@@ -972,6 +996,8 @@ function onLevelChange(prev, goal) {
   if (levelMaxCombo > (record.bestCombo | 0)) record.bestCombo = levelMaxCombo;
   if (levelMaxCombo > runBestCombo) runBestCombo = levelMaxCombo;
   if (!challengeDone && ch.id === "clean" && challengeMet("clean", { bumps: 0 })) grantReward(ch);
+  runLevels += 1;
+  noteLevelMile();
   levelBumps = 0;
   levelMaxCombo = 0;
   levelNear = 0;
@@ -980,6 +1006,7 @@ function onLevelChange(prev, goal) {
   challengeDone = false;
   writeRecord();
   paintRecord();
+  noteJobs();
 }
 
 function applyLevel(msg) {
@@ -1458,6 +1485,10 @@ function shareText() {
   const ids = cardBook.equipped.map((id) => `${id}.1`).join(",");
   const laws = lawActive.map((c) => c.id).join(",");
   const tail = laws ? `&laws=${encodeURIComponent(laws)}` : "";
+  if (dailyOn) {
+    const score = Math.max(0, Math.floor(player[6]));
+    return shareDaily(location.origin, location.pathname, seed, ids, utcDay(new Date()), score, LANG) + tail;
+  }
   return `${location.origin}${location.pathname}?seed=${seed}&cards=${ids}${tail}`;
 }
 
@@ -1586,10 +1617,9 @@ function connect() {
       roadEnd = 0;
       ws.send(JSON.stringify({ op: "resync" }));
     } else {
-      const seedParam = params.get("seed");
       const hello = {
         op: "hello",
-        seed: seedParam ? Number(seedParam) : 42,
+        seed: pageSeed(params, new Date()),
         wave: waveFlag(),
         evolver: evolverFlag(params),
         daily: dailyFlag(params),
@@ -1654,6 +1684,7 @@ function connect() {
         gradeBank = carry.bank;
         if (gradeEl) gradeEl.textContent = gradeShown(grade);
         paintMeter();
+        noteLumen();
       }
       carry = null;
       replayEl.textContent = msg.replay;
@@ -2292,6 +2323,7 @@ function frame(now) {
       }
       if (ev === "coin") {
         const riskTake = takeDaring(pieces);
+        runCoins += countPaidCoins(pieces);
         const rareLoot = riskTake.n > 0
           ? (riskTake.worth >= 100 ? "gem" : "star")
           : (loot === "gem" || loot === "star" ? loot : "coin");
@@ -2367,6 +2399,7 @@ function frame(now) {
             const lost = next.heart;
             hearts = next;
             levelBumps += 1;
+            if (lost) runHeartsLost += 1;
             grade = dropGrade(grade);
             gradeBank = 0;
             combo = 0;
@@ -2387,6 +2420,7 @@ function frame(now) {
         paySkill(nearMiss(grade, gradeBank, runMult), false);
         noteFlow("near");
         levelNear += 1;
+        runNear += 1;
         nearSpark = true;
         noteGrade("near", now);
         audio.near(gradeEvent("near").layers);
@@ -2396,10 +2430,12 @@ function frame(now) {
         paySkill(overtake(grade, gradeBank, runMult), false);
         noteFlow("overtake");
         levelOvertakes += 1;
+        runOvertakes += 1;
         noteGrade("overtake", now);
         audio.nice(gradeEvent("overtake").layers);
       }
       maybeClearChallenge();
+      noteJobs();
       player[5] = 1;
       acc -= DT;
       guard++;
@@ -2512,6 +2548,7 @@ function frame(now) {
         ward: wardReady ? 1 : Math.max(0, (WARD_WAIT - wardLeft) / WARD_WAIT),
         fork: forkUntil > now ? (forkUntil - now) / 1100 : 0,
         fever: feverEnabled && !!flow.on,
+        cape: trailLook(meta),
       });
     } catch (err) {
       window.__lumenErr = String(err && err.stack || err);
@@ -2721,6 +2758,151 @@ function markRivalMoments() {
   }
 }
 
+function writeMeta() {
+  if (!booted) return;
+  try {
+    meta = saveMeta(localStorage, meta);
+  } catch {
+    /* a private window can refuse the save */
+  }
+}
+
+function noteLumen() {
+  if ((grade | 0) < 5 || meta.lumen) return;
+  meta = { ...meta, lumen: true };
+  writeMeta();
+  toastQ.push(zh(LANG, "mileLumen", "First Lumen"));
+}
+
+function noteLevelMile() {
+  const prev = meta.levels | 0;
+  const next = Math.min(9999, prev + 1);
+  if (next === prev) return;
+  meta = { ...meta, levels: next };
+  writeMeta();
+  if (prev < 10 && next >= 10) toastQ.push(zh(LANG, "mileLevels", "Levels 10", 10));
+  if (prev < 30 && next >= 30) toastQ.push(zh(LANG, "mileLevels", "Levels 30", 30));
+}
+
+function runStats() {
+  return {
+    coins: runCoins | 0,
+    near: runNear | 0,
+    overtakes: runOvertakes | 0,
+    levels: runLevels | 0,
+    heartsLost: runHeartsLost | 0,
+  };
+}
+
+function noteJobs() {
+  const rows = jobProgress(todayJobs, runStats());
+  for (let i = 0; i < rows.length; i++) {
+    const row = rows[i];
+    if (!row.done || jobToasted.has(row.id)) continue;
+    jobToasted.add(row.id);
+    toastQ.push((LANG === "zh" ? "做到了 · " : "Done · ") + jobLabel(row, LANG));
+  }
+}
+
+function noteDaily(score) {
+  if (!dailyOn) {
+    dailyShown = null;
+    return;
+  }
+  const day = utcDay(new Date());
+  const best = betterDaily(readDaily(localStorage, day), {
+    points: score,
+    meters: player[0],
+    level: levelN,
+  });
+  const streak = noteStreak(readStreak(localStorage), day);
+  try {
+    writeDaily(localStorage, day, best);
+    writeStreak(localStorage, streak);
+  } catch {
+    /* a private window can refuse the day's record */
+  }
+  dailyShown = { best, streak };
+}
+
+function grantRunDust(score) {
+  const rows = jobProgress(todayJobs, runStats());
+  let done = 0;
+  for (let i = 0; i < rows.length; i++) if (rows[i].done) done += 1;
+  const before = meta.earned | 0;
+  meta = addDust(meta, grantDust(score, done));
+  writeMeta();
+  if (before < 50 && meta.earned >= 50) toastQ.push(zh(LANG, "mileDust", "Stardust 50"));
+}
+
+function jobCardLine(row) {
+  const name = jobLabel(row, LANG);
+  const mark = row.done
+    ? (LANG === "zh" ? "做到了" : "Done")
+    : (row.have | 0) + "/" + (row.need | 0);
+  return tierWord(row.tier, LANG) + " · " + name + " · " + mark;
+}
+
+function paintTrails() {
+  if (!trailPickEl) return;
+  trailPickEl.hidden = false;
+  trailPickEl.replaceChildren();
+  const title = document.createElement("p");
+  title.className = "trail-title";
+  title.textContent = zh(LANG, "trailPick", "Trail");
+  trailPickEl.appendChild(title);
+  for (let i = 0; i < TRAILS.length; i++) {
+    const row = TRAILS[i];
+    const owned = meta.owned.includes(row.id);
+    const btn = document.createElement("button");
+    btn.type = "button";
+    const name = LANG === "zh" ? row.zh : row.en;
+    btn.textContent = owned || row.cost <= 0 ? name : name + " " + row.cost;
+    if (meta.trail === row.id) btn.className = "on";
+    btn.disabled = !owned && meta.dust < row.cost;
+    btn.addEventListener("click", () => {
+      const next = buyTrail(meta, row.id);
+      if (next === meta) return;
+      meta = next;
+      writeMeta();
+      paintGrowth();
+    });
+    trailPickEl.appendChild(btn);
+  }
+}
+
+function paintGrowth() {
+  if (overDailyEl) {
+    if (!dailyOn || !dailyShown) {
+      overDailyEl.hidden = true;
+      overDailyEl.textContent = "";
+    } else {
+      const best = dailyShown.best.points | 0;
+      const days = dailyShown.streak.streak | 0;
+      overDailyEl.hidden = false;
+      overDailyEl.textContent = zh(LANG, "dailyBest", "Today's best " + best, best)
+        + " · "
+        + zh(LANG, "dailyDays", days + " days", days);
+    }
+  }
+  if (overJobsEl) {
+    const rows = jobProgress(todayJobs, runStats());
+    const lines = [zh(LANG, "jobHead", "Today")];
+    for (let i = 0; i < rows.length; i++) lines.push(jobCardLine(rows[i]));
+    if (meta.lumen) lines.push(zh(LANG, "mileLumen", "First Lumen"));
+    if ((meta.levels | 0) > 0) lines.push(zh(LANG, "mileLevels", "Levels " + (meta.levels | 0), meta.levels | 0));
+    if ((meta.earned | 0) >= 50) lines.push(zh(LANG, "mileDust", "Stardust 50"));
+    overJobsEl.hidden = false;
+    overJobsEl.textContent = lines.join("\n");
+  }
+  if (overDustEl) {
+    const n = meta.dust | 0;
+    overDustEl.hidden = false;
+    overDustEl.textContent = zh(LANG, "dustLine", "Stardust " + n, n);
+  }
+  paintTrails();
+}
+
 function paintOver(best) {
   if (!overEl) return;
   const score = Math.max(0, Math.floor(player[6]));
@@ -2748,6 +2930,7 @@ function paintOver(best) {
     overGapEl.textContent = gap;
   }
   paintLawsTrail();
+  paintGrowth();
   overEl.hidden = false;
 }
 
@@ -2768,6 +2951,8 @@ function settleOver() {
   player[12] = 0;
   audio.die();
   const score = Math.max(0, Math.floor(player[6]));
+  grantRunDust(score);
+  noteDaily(score);
   const best = score > (bestAtStart.points | 0)
     || levelN > (bestAtStart.level | 0)
     || runBestCombo > Math.max(1, bestAtStart.combo | 0)
@@ -2796,6 +2981,7 @@ function showGain(text, big) {
 }
 
 function celebrateGrade() {
+  noteLumen();
   showCue(gradeParts(grade).name + (LANG === "zh" ? "！" : "!"));
   audio.cheer();
   if (!gradeEl) return;
@@ -2895,6 +3081,15 @@ function takeDaring(list) {
     }
   }
   return { n, worth };
+}
+
+function countPaidCoins(list) {
+  let n = 0;
+  for (let i = 0; i < list.length; i++) {
+    const q = list[i];
+    if (q && q[0] === 0 && q.paid > 0) n += 1;
+  }
+  return n;
 }
 
 function takeCoinWorth(list) {
@@ -3114,6 +3309,7 @@ if (restartHereBtn) {
 window.addEventListener("keydown", (e) => {
   if (!runOver) return;
   if (e.repeat) return;
+  if (trailPickEl && e.target && trailPickEl.contains(e.target)) return;
   const tag = e.target && e.target.tagName;
   if (tag === "INPUT" || tag === "TEXTAREA") return;
   const kind = overKeyKind(e.code, e.key);
