@@ -82,3 +82,15 @@ return the blank state.
   it. A rewind restores the active list with the saved cells.
 - `?evolver=0` sends no offer and changes no cell; all existing goldens
   stay byte-identical.
+
+## Portal HUD (S4)
+
+- `#laws` is a pure HUD overlay; no draw pass or texture. Three cards
+  align with lanes 0/1/2; clicking a card or pressing 1/2/3 sends
+  `{op:"laws",action:"pick",idx}` without pausing. Running into a lane
+  still lets the core pick by the crossed lane.
+- Active laws are small chips above the cards. `?evolver=0` leaves the
+  node hidden; `?kids=1` raises a card to 88 px; reduce-motion uses
+  colour only. Low quality adds no effect.
+- Labels/say come from the server's `law-face` in the child's language;
+  the page does not invent item text.
