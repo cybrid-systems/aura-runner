@@ -25,6 +25,7 @@ import { bannerLine, challengeText, cueText, feverLabel, gradeName, saidLine, zh
 import { mountTune } from "./tune.mjs";
 import { MOTION_KEYS, feelDefaults, feelNum, feelValues, gradeEvent } from "./feel-table.mjs";
 import { dailyFlag, evolverFlag } from "./evolver.mjs";
+import { activeChips, keyPick, lanePick, offerCards } from "./lawsui.mjs";
 
 const canvas = document.getElementById("view");
 const scoreEl = document.getElementById("score");
@@ -44,6 +45,7 @@ const dangerEl = document.getElementById("danger");
 const comboEl = document.getElementById("combo");
 const multEl = document.getElementById("mult");
 const evoEl = document.getElementById("evo");
+const lawsEl = document.getElementById("laws");
 const gainEl = document.getElementById("gain");
 const meterEl = document.getElementById("meter");
 const meterFill = document.getElementById("meter-fill");
@@ -69,6 +71,7 @@ const playAgainBtn = document.getElementById("play-again");
 const restartHereBtn = document.getElementById("restart-here");
 
 const params = new URLSearchParams(location.search);
+document.documentElement.dataset.kids = params.get("kids") === "1" ? "1" : "0";
 
 function waveFlag() {
   return params.get("pace") === "0" ? 0 : 1;
@@ -773,11 +776,18 @@ function prune() {
 let serverRun = -1;
 // The core sends this only with ?bench=1. It never rides the state hash.
 let styleBucket = "";
+let lawOffer = [];
+let lawActive = [];
+let lawChoice = -1;
 // Far end of the road the server has actually sent. The picture must not
 // run past it: a stalled tick used to leave the runner in empty air.
 let roadEnd = 0;
 
 function resetLocal() {
+  lawOffer = [];
+  lawActive = [];
+  lawChoice = -1;
+  paintLaws();
   const p = makePlayer(1.2);
   player.set(p);
   pieces = [];
@@ -1354,6 +1364,82 @@ function paintCards() {
   if (cardsOpen) cardsOpen.textContent = cardBook.equipped.length ? `cards ${cardBook.equipped.length}` : "cards";
 }
 
+
+const LAW_ICON_PATHS = {
+  feather: "M4 20c8-1 14-7 16-16-9 2-15 8-16 16Z",
+  boot: "M7 4h10l2 8H5l2-8Zm-3 10h16v6H4v-6Z",
+  spring: "M5 18c3-2 3-4 0-6s-3-4 0-6h14M5 6h14M5 12h14M5 18h14",
+  magnet: "M7 4v9a5 5 0 0 0 10 0V4h-4v9a1 1 0 0 1-2 0V4H7Zm0 0V2m10 2V2",
+  slide: "M4 18h16M6 14l5-8 4 5 3-2",
+  cushion: "M4 14c0-4 3-7 8-7s8 3 8 7v4H4v-4Z",
+  pocket: "M5 6h14l-2 12H7L5 6Zm5 4v4m4-4v4",
+  bounce: "M4 18c4-10 12-10 16 0M8 10l4 4 4-4",
+};
+function lawIcon(name) {
+  const ns = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(ns, "svg");
+  svg.setAttribute("viewBox", "0 0 24 24");
+  svg.setAttribute("aria-hidden", "true");
+  const path = document.createElementNS(ns, "path");
+  path.setAttribute("d", LAW_ICON_PATHS[name] || LAW_ICON_PATHS.feather);
+  svg.appendChild(path);
+  return svg;
+}
+function chooseLaw(lane) {
+  if (!lawOffer.length) return;
+  if (!lanePick(lawOffer, lane)) return;
+  lawChoice = lane;
+  if (ws && ws.readyState === 1) ws.send(JSON.stringify({ op: "laws", action: "pick", idx: lane }));
+  paintLaws();
+}
+function paintLaws() {
+  if (!lawsEl) return;
+  lawsEl.textContent = "";
+  const chips = document.createElement("div");
+  chips.className = "law-active";
+  for (const chip of lawActive) {
+    const one = document.createElement("span");
+    one.className = "law-chip";
+    one.appendChild(lawIcon(chip.icon));
+    const label = document.createElement("span");
+    label.textContent = chip.label + (chip.tier > 1 ? " " + "•".repeat(chip.tier) : "");
+    one.appendChild(label);
+    chips.appendChild(one);
+  }
+  if (chips.childNodes.length) lawsEl.appendChild(chips);
+  if (!lawOffer.length) {
+    lawsEl.hidden = chips.childNodes.length === 0;
+    return;
+  }
+  const row = document.createElement("div");
+  row.className = "law-cards";
+  for (const card of lawOffer) {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "law-card";
+    btn.dataset.lane = String(card.lane);
+    btn.dataset.picked = lawChoice === card.lane ? "1" : "0";
+    btn.setAttribute("aria-label", `${card.lane + 1} ${card.label} ${card.say}`);
+    btn.appendChild(lawIcon(card.icon));
+    const label = document.createElement("span");
+    label.className = "law-label";
+    label.textContent = card.label;
+    btn.appendChild(label);
+    const say = document.createElement("span");
+    say.className = "law-say";
+    say.textContent = card.say;
+    btn.appendChild(say);
+    const tier = document.createElement("span");
+    tier.className = "law-tier";
+    tier.textContent = "•".repeat(Math.max(1, Math.min(3, card.tier || 1)));
+    btn.appendChild(tier);
+    btn.addEventListener("click", () => chooseLaw(card.lane));
+    row.appendChild(btn);
+  }
+  lawsEl.appendChild(row);
+  lawsEl.hidden = false;
+}
+
 function applyCardDecision(msg) {
   if (msg.kind === "KEEP") {
     cardBook.equipped = CARD_ORDER.filter((id) => cardPick.includes(id));
@@ -1492,7 +1578,15 @@ function connect() {
     if (!msg || typeof msg !== "object") return;
     if (freshRun && msg.op !== "welcome" && msg.op !== "resync") return;
     if (msg.op === "welcome" || msg.op === "chunk" || msg.op === "state") hideBoot();
-    if (msg.op === "welcome") {
+    if (msg.op === "offer") {
+      lawOffer = offerCards(msg);
+      lawChoice = -1;
+      paintLaws();
+    } else if (msg.op === "laws") {
+      lawActive = activeChips(msg.active, LANG);
+      if (Number.isInteger(msg.choice) && msg.choice >= 0 && msg.choice <= 2) lawChoice = msg.choice;
+      paintLaws();
+    } else if (msg.op === "welcome") {
       freshRun = false;
       resetLocal();
       booted = true;
@@ -1517,6 +1611,10 @@ function connect() {
       }
       if (!notesEl.hidden) paintNotes();
     } else if (msg.op === "resync") {
+      lawOffer = [];
+      lawActive = [];
+      lawChoice = -1;
+      paintLaws();
       freshRun = false;
       pieces = [];
       seenChunks = new Set();
@@ -1554,6 +1652,11 @@ function connect() {
       });
       document.documentElement.dataset.style = styleBucket;
     } else if (msg.op === "decision") {
+      if (msg.arm === "laws") {
+        lawOffer = [];
+        lawChoice = -1;
+        paintLaws();
+      }
       const next = adoptDecision(worldline, msg);
       if (next !== worldline) {
         worldline = next;
@@ -1767,6 +1870,10 @@ function requestRestart(eventAt) {
 }
 
 function restart() {
+  lawOffer = [];
+  lawActive = [];
+  lawChoice = -1;
+  if (lawsEl) paintLaws();
   const plan = restartPlan(restartHereOn(), levelN, formN);
   const fromHere = !!plan.resume;
   const venue = venueId(params.get("venue")) ? params.get("venue") : "";
@@ -1851,6 +1958,7 @@ function publishProbe() {
   root.dataset.light = sceneView.light.toFixed(2);
   window.__lumen = {
     style: styleBucket,
+    laws: { offer: lawOffer.map((c) => c.id), active: lawActive.map((c) => c.id), choice: lawChoice },
     sky: sceneTarget.sky.slice(),
     ground: sceneTarget.ground.slice(),
     flower: sceneTarget.flower,
@@ -3062,12 +3170,22 @@ if (cardsShare && cardShareEl) {
   });
 }
 window.addEventListener("keydown", (e) => {
+  if (e.repeat || !lawOffer.length) return;
+  const tag = e.target && e.target.tagName;
+  if (tag === "INPUT" || tag === "TEXTAREA") return;
+  const idx = keyPick(lawOffer, e.key);
+  if (idx < 0) return;
+  e.preventDefault();
+  chooseLaw(idx);
+});
+window.addEventListener("keydown", (e) => {
   if (e.key === "F3") {
     showStats = !showStats;
     statsEl.hidden = !showStats;
   }
 });
 
+paintLaws();
 if (renderer) renderer.resize();
 window.addEventListener("resize", () => renderer && renderer.resize());
 let songSkips = 0;

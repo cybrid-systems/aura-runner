@@ -63,6 +63,7 @@ jobs:
           node --check web/main.mjs
           node --check web/evolver.mjs
           node --check web/law.mjs
+          node --check web/lawsui.mjs
           node --check web/hearts.mjs
           node --check web/race.mjs
           node --check bridge/server.mjs
@@ -111,6 +112,7 @@ jobs:
           node --check scripts/check-style.mjs
           node --check scripts/check-law.mjs
           node --check scripts/check-law-e2e.mjs
+          node --check scripts/check-laws-ui.mjs
       - name: Physics parity with the Aura golden
         run: node scripts/check-sim.mjs
       - name: Feel table, tune rollback, and the twin trace
@@ -209,6 +211,8 @@ jobs:
         run: node scripts/check-style.mjs
       - name: World laws match the JS twin
         run: node scripts/check-law.mjs
+      - name: Portal offer, lane, key, and chips
+        run: node scripts/check-laws-ui.mjs
       - name: Law offer, pick, KEEP, and rollback over WS
         run: node scripts/check-law-e2e.mjs
       - name: Ten minute run with a hung model call
