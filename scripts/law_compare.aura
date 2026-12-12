@@ -1,0 +1,15 @@
+; Print the Aura twin for scripts/check-law.mjs. The fixture is JSON on
+; disk; this file is not a *_test.aura and aura test skips it.
+(require "lib/law")
+(define fx (json-parse (read-file (getenv "LAW_FIXTURE"))))
+(define base (hash-ref fx "base"))
+(define sets (hash-ref fx "sets"))
+(define ids (hash-ref fx "ids"))
+(define (compose-set xs) (law-compose base xs))
+(define (face-row id)
+  (hash "id" id "zh" (law-face id "zh") "en" (law-face id "en")))
+(display (json-encode (hash "compose" (map compose-set sets)
+                            "faces" (map face-row ids)
+                            "forms" (map law-form ids))))
+(newline)
+(void)

@@ -5,6 +5,7 @@ import { bannerLine, challengeText, cueText, gradeName, saidLine, zh } from "../
 import { hudText } from "../web/thinghud.mjs";
 import { gapLine } from "../web/over.mjs";
 import { pickLang } from "../web/ready.mjs";
+import { LAW_ICONS, lawFace, lawIds } from "../web/law.mjs";
 
 const q = (s) => new URLSearchParams(s);
 assert.equal(pickLang(q(""), "zh-CN"), "zh");
@@ -48,6 +49,17 @@ assert.equal(hudText({ phase: "kept" }).text, "画好了");
 assert.equal(hudText({ phase: "none", info: { why: "commit" } }).hide, true);
 assert.equal(hudText({ phase: "rollback" }).text, "回来了");
 assert.equal(gapLine(best, run, "zh"), "还差 55 分 · 还差 20 米 · 最好到第 2 关");
+
+// Every law face exists in both languages, and each language differs.
+for (const id of lawIds()) {
+  const zhFace = lawFace(id, "zh");
+  const enFace = lawFace(id, "en");
+  assert.ok(zhFace.label && enFace.label, "law label " + id);
+  assert.ok(zhFace.say && enFace.say, "law say " + id);
+  assert.notEqual(zhFace.label, enFace.label, "law label is not translated " + id);
+  assert.ok(LAW_ICONS.includes(zhFace.icon), "law icon " + zhFace.icon);
+  assert.ok(zhFace.tier >= 1 && zhFace.tier <= 3, "law tier " + id);
+}
 
 // Every cue string the core and the page send has a Chinese line.
 import fs from "node:fs";
