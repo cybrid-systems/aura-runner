@@ -21,7 +21,7 @@ import { adoptDecision, loadWorld, paintWorld, saveWorld } from "./world.mjs";
 import { gapLine, overKeyAction, overKeyKind, overReady, overShows, restartPlan } from "./over.mjs";
 import { nextHear } from "./cue.mjs";
 import { pickLang, readyNeeded, readyStep, readyText } from "./ready.mjs";
-import { challengeText, cueText, gradeName, zh } from "./i18n.mjs";
+import { bannerLine, challengeText, cueText, gradeName, saidLine, zh } from "./i18n.mjs";
 import { mountTune } from "./tune.mjs";
 import { MOTION_KEYS, feelDefaults, feelNum, feelValues } from "./feel-table.mjs";
 
@@ -85,16 +85,21 @@ if (LANG === "zh") {
   put(".badge-kicker", "world");
   put("#again", "restart");
 }
-function gradeShown(g) {
+function gradeParts(g) {
   const en = gradeLabel(g);
   const sp = en.indexOf(" ");
-  return gradeName(LANG, en.slice(0, sp), g) + en.slice(sp);
+  const name = gradeName(LANG, sp < 0 ? en : en.slice(0, sp), g);
+  const stars = sp < 0 ? en : en.slice(sp + 1);
+  return { name, stars };
+}
+function gradeShown(g) {
+  return gradeParts(g).stars;
 }
 function paceLevel(n) {
   return zh(LANG, "overLevel", "Level " + n, n);
 }
-function paceText(n, s) {
-  return zh(LANG, "pace", "Level " + n + " · Speed " + s, n, s);
+function paceText(n) {
+  return zh(LANG, "pace", "Level " + n, n);
 }
 const reducedPref = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 let reduced = localStorage.getItem("lumen-motion") === "reduce" || (localStorage.getItem("lumen-motion") !== "full" && reducedPref);
@@ -608,24 +613,25 @@ function applyGradeEdit() {
   }
 }
 
-function trialLabel(kind) {
-  if (kind === "ROLLBACK") return "evo trial ROLLBACK";
-  if (kind === "KEEP") return "evo trial KEEP";
-  return "";
-}
-
-function showSaid(text, kind) {
+function showSaid(text) {
   const clean = String(text || "").trim();
   if (!clean || !saidEl) return;
   if (saidRows[0] === clean) return;
   saidRows.unshift(clean);
   if (saidRows.length > 6) saidRows.pop();
+  const line = saidLine(LANG, clean);
   const body = document.getElementById("said-body");
   const kicker = document.getElementById("said-kicker");
-  if (body) body.textContent = clean;
-  else saidEl.textContent = clean;
-  if (kicker) kicker.textContent = trialLabel(kind);
-  saidEl.dataset.verdict = kind === "ROLLBACK" ? "ROLLBACK" : kind === "KEEP" ? "KEEP" : "";
+  if (kicker) kicker.textContent = "";
+  if (!line) {
+    saidEl.hidden = true;
+    if (body) body.textContent = "";
+    saidEl.dataset.verdict = "";
+    return;
+  }
+  if (body) body.textContent = line;
+  else saidEl.textContent = line;
+  saidEl.dataset.verdict = "";
   saidEl.hidden = false;
 }
 
@@ -642,22 +648,6 @@ window.addEventListener("lumen-music-note", (ev) => {
   const text = ev && ev.detail;
   if (typeof text === "string" && text.trim()) showCue(text.trim());
 });
-
-function showMark(word, kind) {
-  const clean = String(word).toLowerCase().replace(/[^a-z]/g, "").slice(0, 12);
-  if (!clean || !markEl) return;
-  const wordEl = document.getElementById("mark-word");
-  const kicker = document.getElementById("mark-kicker");
-  if (wordEl) wordEl.textContent = clean;
-  else markEl.textContent = clean;
-  if (kicker) kicker.textContent = trialLabel(kind);
-  markEl.dataset.verdict = kind === "ROLLBACK" ? "ROLLBACK" : "KEEP";
-  markEl.hidden = false;
-  markEl.animate(
-    [{ opacity: 0, transform: "translateY(6px)" }, { opacity: 1, transform: "none" }],
-    { duration: 180, easing: "ease-out", fill: "both" },
-  );
-}
 
 function paintEase() {
   const list = document.getElementById("ease-list");
@@ -689,12 +679,11 @@ function remember(msg) {
   gardenNotes.unshift({ cue, why: msg.why || "", ask: msg.ask || "" });
   if (gardenNotes.length > 6) gardenNotes.pop();
   if (!notesEl.hidden) paintNotes();
-  // The corner keeps the model's sentence. A dream's canned line and
-  // the stumble toasts stay off that line.
-  const verdict = msg.kind === "ROLLBACK" || msg.kind === "KEEP" ? msg.kind : "";
-  if (msg.ask) showSaid(cue, verdict);
-  if (msg.mark) showMark(msg.mark, verdict);
-  else showCue(cue);
+  // The corner keeps a sentence worth reading. Status ("about to
+  // change", "still thinking") stays quiet. A marked note names an
+  // internal arm; the picture and the short thing line are the feedback.
+  if (msg.ask) showSaid(cue);
+  else if (!msg.mark) showCue(cue);
 }
 
 // A chunk may carry a generated thing. It is checked here once; a thing
@@ -811,7 +800,10 @@ function resetLocal() {
   moodName = params.get("mood") && MOODS.has(params.get("mood")) ? params.get("mood") : "day";
   bannerId = 0;
   bannerUntil = 0;
-  if (multEl) multEl.textContent = "×1";
+  if (multEl) {
+    multEl.textContent = "×1";
+    multEl.hidden = true;
+  }
   if (evoEl) {
     evoEl.hidden = true;
     evoEl.textContent = "";
@@ -822,7 +814,7 @@ function resetLocal() {
   comboEl.classList.remove("hot");
   if (gainEl) gainEl.hidden = true;
   if (gradeEl) gradeEl.textContent = gradeShown(1);
-  if (paceEl) paceEl.textContent = paceText(1, 8);
+  if (paceEl) paceEl.textContent = paceText(1);
   levelN = 1;
   levelGoal = 0;
   levelStart = 0;
@@ -959,8 +951,10 @@ function venueId(s) {
 
 function showEvo(text) {
   if (!evoEl || !text) return;
+  const line = bannerLine(text);
+  if (!line) return;
   evoEl.hidden = false;
-  evoEl.textContent = text;
+  evoEl.textContent = line;
   evoEl.classList.remove("show");
   void evoEl.offsetWidth;
   evoEl.classList.add("show");
@@ -1081,36 +1075,29 @@ function noteGear(prev, next) {
   if (prev < 3 && next >= 3) showCue("A circlet");
 }
 
-function recordLine(rec) {
-  if (LANG === "zh") return zh(LANG, "record", "", rec);
-  let text = "Best L" + rec.bestLevel + " · " + rec.bestPoints;
-  if (rec.bestCombo > 1) text += " · ×" + rec.bestCombo;
-  if (rec.cleanRuns > 0) text += " · " + rec.cleanRuns + " clean";
-  if (rec.crests > 0) text += " · crest " + rec.crests;
-  if ((rec.playerWins | 0) + (rec.rivalWins | 0) > 0) {
-    text += " · you " + (rec.playerWins | 0) + "–" + (rec.rivalWins | 0);
-  }
-  return text;
-}
-
 function paintRecord() {
   if (!recordEl) return;
-  const show = record.bestLevel > 1 || record.bestPoints > 0 || record.bestCombo > 1
-    || record.cleanRuns > 0 || record.crests > 0
-    || (record.playerWins | 0) + (record.rivalWins | 0) > 0;
+  const n = record.bestPoints | 0;
+  const show = n > 0;
   recordEl.hidden = !show;
-  recordEl.textContent = show ? recordLine(record) : "";
+  recordEl.textContent = show ? zh(LANG, "bestNow", "Best " + n, n) : "";
 }
 
 function paintChallenge() {
   if (!challengeEl) return;
   const ch = challengeFor(levelN);
-  challengeEl.hidden = false;
   const missed = ch.id === "clean" && levelBumps > 0 && !challengeDone;
   challengeEl.classList.toggle("done", challengeDone);
-  challengeEl.classList.toggle("miss", missed);
-  const head = challengeDone ? zh(LANG, "challengeDone", "Done · ") : missed ? zh(LANG, "challengeMiss", "Miss · ") : zh(LANG, "challengeTry", "Try · ");
-  challengeEl.textContent = head + challengeText(LANG, ch);
+  challengeEl.classList.remove("miss");
+  if (missed) {
+    challengeEl.hidden = true;
+    challengeEl.textContent = "";
+    return;
+  }
+  challengeEl.hidden = false;
+  challengeEl.textContent = challengeDone
+    ? zh(LANG, "challengeDone", "Done")
+    : challengeText(LANG, ch);
 }
 
 function specMark(rec) {
@@ -1163,10 +1150,15 @@ function syncRecord() {
 
 function paintWard() {
   if (!wardEl) return;
-  // Every frame: write only on a change, so the label is not laid out again.
+  // Hidden while it recharges. The body shows the shield when it is up.
+  if (!wardReady) {
+    if (!wardEl.hidden) wardEl.hidden = true;
+    return;
+  }
   const label = zh(LANG, "shield", "Shield");
   if (wardEl.textContent !== label) wardEl.textContent = label;
-  wardEl.classList.toggle("down", !wardReady);
+  if (wardEl.hidden) wardEl.hidden = false;
+  if (wardEl.classList.contains("down")) wardEl.classList.remove("down");
 }
 
 function wardStep(ready, left, ev, dt) {
@@ -1745,7 +1737,7 @@ function restart() {
   if (fromHere) {
     levelN = plan.level;
     formN = plan.form;
-    if (paceEl) paceEl.textContent = paceText(levelN, Math.round(rules.speed));
+    if (paceEl) paceEl.textContent = paceText(levelN);
   }
   if (input.quiet) input.quiet();
   jumpHeld = 0;
@@ -2191,12 +2183,18 @@ function frame(now) {
     bannerUntil = 0;
   }
   if (multEl) {
-    const multLabel = "×" + runMult;
-    if (multEl.textContent !== multLabel) {
-      multEl.textContent = multLabel;
-      multEl.classList.remove("pop");
-      void multEl.offsetWidth;
-      multEl.classList.add("pop");
+    if (runMult < 2) {
+      if (!multEl.hidden) multEl.hidden = true;
+    } else {
+      const multLabel = "×" + runMult;
+      const reveal = multEl.hidden;
+      if (reveal) multEl.hidden = false;
+      if (reveal || multEl.textContent !== multLabel) {
+        multEl.textContent = multLabel;
+        multEl.classList.remove("pop");
+        void multEl.offsetWidth;
+        multEl.classList.add("pop");
+      }
     }
   }
   if (combo >= 2 && now < comboUntil) {
@@ -2225,7 +2223,7 @@ function frame(now) {
   }
   if (paceEl) {
     const paceN = Math.round(rules.speed);
-    const paceLabel = paceText(levelN, paceN);
+    const paceLabel = paceText(levelN);
     const span = levelGoal - levelStart;
     const along = span > 1 ? Math.max(0, Math.min(1, (player[0] - levelStart) / span)) : 0;
     if (goalFill) goalFill.style.width = (along * 100).toFixed(1) + "%";
@@ -2438,7 +2436,7 @@ function showGain(text, big) {
 }
 
 function celebrateGrade() {
-  showCue(gradeShown(grade).split(" ")[0] + (LANG === "zh" ? "！" : "!"));
+  showCue(gradeParts(grade).name + (LANG === "zh" ? "！" : "!"));
   audio.cheer();
   if (!gradeEl) return;
   gradeEl.classList.remove("pop");

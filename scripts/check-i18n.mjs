@@ -1,7 +1,8 @@
 // The page speaks the child's language: English stays word for word,
 // Chinese covers the HUD, the toasts, and the end-of-run card.
 import assert from "node:assert/strict";
-import { challengeText, cueText, gradeName, zh } from "../web/i18n.mjs";
+import { bannerLine, challengeText, cueText, gradeName, saidLine, zh } from "../web/i18n.mjs";
+import { hudText } from "../web/thinghud.mjs";
 import { gapLine } from "../web/over.mjs";
 import { pickLang } from "../web/ready.mjs";
 
@@ -12,7 +13,7 @@ assert.equal(pickLang(q("lang=zh"), "en-US"), "zh");
 
 // English is unchanged.
 assert.equal(cueText("en", "Run over"), "Run over");
-assert.equal(zh("en", "pace", "Level 2 · Speed 9", 2, 9), "Level 2 · Speed 9");
+assert.equal(zh("en", "pace", "Level 2", 2), "Level 2");
 assert.equal(gradeName("en", "Sprout", 1), "Sprout");
 assert.equal(challengeText("en", { id: "clean", text: "Zero bumps" }), "Zero bumps");
 const best = { points: 120, meters: 40, level: 2 };
@@ -24,11 +25,28 @@ assert.equal(cueText("zh", "Oops! Keep going"), "哎呀！继续跑");
 assert.equal(cueText("zh", "The runner became a little car"), "变成小车了");
 assert.equal(cueText("zh", "Something new from the core"), "Something new from the core");
 assert.equal(cueText("zh", "来到火山峡谷了"), "来到火山峡谷了");
-assert.equal(zh("zh", "pace", "x", 2, 9), "第 2 关 · 速度 9");
+assert.equal(zh("zh", "pace", "x", 2), "第 2 关");
 assert.equal(zh("zh", "overRace", "x", 1, 2), "你 1 · 对手 2");
 assert.equal(zh("zh", "missing-key", "fallback"), "fallback");
 assert.equal(gradeName("zh", "Sprout", 1), "嫩芽");
-assert.equal(challengeText("zh", { id: "overtake", text: "Overtake rival" }), "超过对手");
+assert.equal(challengeText("zh", { id: "overtake", text: "Overtake rival" }), "超过前面");
+assert.equal(saidLine("zh", "马上就换一幅画面"), "");
+assert.equal(saidLine("zh", "还在想…"), "");
+assert.equal(saidLine("zh", "没听清，再按一次"), "没听清");
+assert.equal(saidLine("en", "Still thinking…"), "");
+assert.equal(saidLine("zh", "A paper plane drifts down the left lane."), "A paper plane drifts down the left lane.");
+assert.equal(saidLine("en", "Tulips are opening across the grass."), "Tulips are opening across the grass.");
+assert.equal(bannerLine("第2关 · 花园 · ×2 · 路更难一点 · You led · Rival trains harder"), "花园 · 更难一点");
+assert.equal(bannerLine("第2关 · 花园 · ×2 +1 · 路轻松一点"), "花园 · 轻松一点");
+assert.equal(bannerLine("来到海边了"), "来到海边了");
+assert.equal(bannerLine("金币 ×3"), "金币 ×3");
+assert.equal(bannerLine("A new world: Candy"), "Candy");
+assert.equal(hudText({ phase: "thinking", asked: 4, info: { fibers: 4 } }).text, "在想");
+assert.equal(hudText({ phase: "chosen", info: { variant: 1, passed: 2, got: 3, ms: 1000 } }), null);
+assert.equal(hudText({ phase: "live", info: { variant: 0, name: "blob" } }).text, "换上了");
+assert.equal(hudText({ phase: "kept" }).text, "画好了");
+assert.equal(hudText({ phase: "none", info: { why: "commit" } }).hide, true);
+assert.equal(hudText({ phase: "rollback" }).text, "回来了");
 assert.equal(gapLine(best, run, "zh"), "还差 55 分 · 还差 20 米 · 最好到第 2 关");
 
 // Every cue string the core and the page send has a Chinese line.

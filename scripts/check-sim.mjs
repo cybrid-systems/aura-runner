@@ -555,7 +555,7 @@ if (ahead.award) {
   console.error("starting ahead of a rival is not an overtake");
   process.exit(1);
 }
-if (challengeFor(1).id !== "clean" || challengeFor(2).text !== "Reach ×3 combo" || challengeFor(3).id !== "overtake") {
+if (challengeFor(1).id !== "clean" || challengeFor(2).text !== "×3 combo" || challengeFor(3).id !== "overtake") {
   console.error("challenge rotation");
   process.exit(1);
 }

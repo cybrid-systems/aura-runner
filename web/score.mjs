@@ -118,9 +118,9 @@ export function trackOvertake(mark, x, rivalMid) {
 export function challengeFor(level) {
   const n = Number.isFinite(level) ? Math.max(1, Math.round(level)) : 1;
   const k = n % 3;
-  if (k === 1) return { id: "clean", text: "Zero bumps" };
-  if (k === 2) return { id: "combo", text: "Reach ×3 combo" };
-  return { id: "overtake", text: "Overtake rival" };
+  if (k === 1) return { id: "clean", text: "Don't bump" };
+  if (k === 2) return { id: "combo", text: "×3 combo" };
+  return { id: "overtake", text: "Pass them" };
 }
 
 export function challengeMet(id, stats) {

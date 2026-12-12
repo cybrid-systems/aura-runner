@@ -3,16 +3,17 @@
 // pickLang (ready.mjs) picks zh for ?lang=zh or a Chinese browser, en
 // otherwise. English stays the text the page always had, so every
 // English check reads the same words. Chinese covers what a child reads
-// while running: the level and speed line, the challenge, the grade, the
-// toasts, and the end-of-run card. Developer words (the evo trial mark,
-// the model button, the quality menu) stay as they are.
+// while running: the level, the challenge, the toasts, and the end-of-run
+// card. The run itself does not say "evo trial", a speed number, or how
+// many fibers are thinking. The model button and the quality menu stay
+// as they are.
 
 const ZH = {
-  pace: (n, s) => `第 ${n} 关 · 速度 ${s}`,
-  challengeDone: "完成 · ",
-  challengeMiss: "没做到 · ",
-  challengeTry: "挑战 · ",
-  shield: "护盾",
+  pace: (n) => `第 ${n} 关`,
+  challengeDone: "做到了",
+  challengeMiss: "没做到",
+  challengeTry: "",
+  shield: "盾",
   overKicker: "这一局",
   points: "分数",
   world: "世界",
@@ -34,6 +35,8 @@ const ZH = {
   bestLevel: (n) => `最好到第 ${n} 关`,
   bestPoints: (n) => `最好 ${n} 分`,
   bestMeters: (n) => `最好 ${n} 米`,
+  // The corner during a run. One number. The big score is already the points.
+  bestNow: (n) => `最好 ${n}`,
   record: (r) => {
     let t = `最好 第 ${r.bestLevel} 关 · ${r.bestPoints} 分`;
     if (r.bestCombo > 1) t += ` · ×${r.bestCombo}`;
@@ -47,47 +50,70 @@ const ZH = {
 const GRADES_ZH = ["", "嫩芽", "小跑者", "开花", "闪亮", "流光"];
 
 const CHALLENGE_ZH = {
-  clean: "一次都不碰",
-  combo: "连击到 ×3",
-  overtake: "超过对手",
+  clean: "别碰到",
+  combo: "连到 ×3",
+  overtake: "超过前面",
 };
 
 // The core and the page say these. Anything else shows as it came.
+// One beat. The picture already shows the bar, the friend, the colour.
 const CUES_ZH = {
-  "Run over": "这一局结束了",
-  "Slide under the bar": "从横杆下面滑过去",
-  "That shape drifted away": "这个形状飘走了",
-  "A rival is on the path": "有对手来啦",
-  "A new friend came along": "来了一个新朋友",
-  "A new shape bloomed": "长出了新形状",
-  "The friends stayed": "朋友们留下了",
-  "The garden changed color": "花园换颜色了",
-  "The garden stayed": "花园没变",
-  "The shield held": "护盾挡住了",
-  "Shield held": "护盾挡住了",
+  "Run over": "跑完啦",
+  "Slide under the bar": "滑过去",
+  "That shape drifted away": "没换成",
+  "A rival is on the path": "对手来了",
+  "A new friend came along": "新朋友",
+  "A new shape bloomed": "新样子",
+  "The friends stayed": "还在",
+  "The garden changed color": "换颜色了",
+  "The garden stayed": "没变",
+  "The shield held": "挡住了",
+  "Shield held": "挡住了",
   "Oops! Keep going": "哎呀！继续跑",
-  "Back on the path": "回到路上了",
-  "A clasp on the cape": "披风上多了一个扣子",
-  "A circlet": "戴上了小头冠",
-  "The runner is the light-keeper again": "又变回守灯人了",
-  "A bee buzzed along": "一只蜜蜂嗡嗡飞来",
-  "A bird flew along": "一只小鸟飞来了",
-  "A bunny hopped in": "一只小兔跳进来",
-  "A butterfly drifted by": "一只蝴蝶飘过",
-  "A duck waddled in": "一只鸭子摇摇摆摆来了",
-  "A fox trotted in": "一只狐狸跑来了",
-  "A frog joined the path": "一只青蛙跳上路",
-  "A kitten came to play": "一只小猫来玩了",
-  "A little car rolled in": "一辆小车开来了",
-  "A little dragon glided in": "一条小龙飞来了",
-  "A panda rolled in": "一只熊猫滚来了",
-  "A penguin waddled in": "一只企鹅摇摇摆摆来了",
-  "A puppy bounded in": "一只小狗蹦过来",
-  "A racer rolled in": "一辆赛车开来了",
-  "A taxi rolled in": "一辆出租车开来了",
-  "A turtle joined the path": "一只乌龟爬上路",
-  "A van rolled in": "一辆面包车开来了",
-  "A wagon rolled in": "一辆小推车来了",
+  "Back on the path": "回来了",
+  "A clasp on the cape": "披风",
+  "A circlet": "头冠",
+  "The runner is the light-keeper again": "守灯人",
+  "Faster!": "更快",
+  "A bee buzzed along": "蜜蜂来了",
+  "A bird flew along": "小鸟来了",
+  "A bunny hopped in": "小兔来了",
+  "A butterfly drifted by": "蝴蝶来了",
+  "A duck waddled in": "鸭子来了",
+  "A fox trotted in": "狐狸来了",
+  "A frog joined the path": "青蛙来了",
+  "A kitten came to play": "小猫来了",
+  "A little car rolled in": "小车来了",
+  "A little dragon glided in": "小龙来了",
+  "A panda rolled in": "熊猫来了",
+  "A penguin waddled in": "企鹅来了",
+  "A puppy bounded in": "小狗来了",
+  "A racer rolled in": "赛车来了",
+  "A taxi rolled in": "出租车来了",
+  "A turtle joined the path": "乌龟来了",
+  "A van rolled in": "面包车来了",
+  "A wagon rolled in": "小推车来了",
+};
+
+// Replies to a wish. Empty means the corner stays quiet: "still
+// thinking" is already the thing line, and the picture is the rest.
+const SAID_ZH = {
+  "马上就换一幅画面": "",
+  "还在想…": "",
+  "这一句有点不合适，换个明媚的说法": "换一句",
+  "没听清，再按一次": "没听清",
+  "这一句先留着": "先这样",
+  "想了较久，先跑着，过一会儿再试": "再跑跑",
+  "这次没变成路，再试一句": "没换成",
+};
+const SAID_EN = {
+  "The picture is about to change.": "",
+  "Still thinking…": "",
+  "That one is a bit gloomy. Try a brighter way to say it.": "Brighter",
+  "I didn't catch that. Press once more.": "Again",
+  "I'll keep that sentence. The garden stays familiar.": "Kept",
+  "That took a while. Keep running, and try again in a bit.": "Keep going",
+  "That shape drifted away": "Not this one",
 };
 
 const BECAME_ZH = {
@@ -117,6 +143,50 @@ export function gradeName(lang, name, grade) {
 export function challengeText(lang, ch) {
   if (!isZh(lang) || !ch) return ch ? ch.text : "";
   return CHALLENGE_ZH[ch.id] || ch.text;
+}
+
+// A wish reply in the corner. Empty means stay quiet: thinking is the
+// thing line, and the picture is the rest. A sentence we do not know,
+// including a model's own line, stays word for word.
+export function saidLine(lang, text) {
+  if (typeof text !== "string") return "";
+  const table = isZh(lang) ? SAID_ZH : SAID_EN;
+  if (Object.prototype.hasOwnProperty.call(table, text)) return table[text];
+  return text;
+}
+
+const BANNER_SHORT = {
+  "路更难一点": "更难一点",
+  "路轻松一点": "轻松一点",
+  "英雄发光": "英雄",
+  "新对手": "对手",
+  "Trickier path": "Trickier",
+  "Gentler path": "Gentler",
+  "Hero shines": "Hero",
+  "New rival": "Rival",
+};
+const BANNER_DROP = new Set(["You led", "Rival led", "Rival trains harder", "Rival eases off"]);
+
+// The level banner, short enough to read while running. Level, combo,
+// and the race aside already live in the picture and the score.
+export function bannerLine(text) {
+  if (typeof text !== "string") return "";
+  let raw = text.trim();
+  if (!raw) return "";
+  const world = "A new world: ";
+  if (raw.startsWith(world)) raw = raw.slice(world.length).trim();
+  const kept = [];
+  for (const part of raw.split(" · ")) {
+    const p = part.trim();
+    if (!p) continue;
+    if (/^第\s*\d+\s*关$/.test(p)) continue;
+    if (/^Level \d+$/.test(p)) continue;
+    if (/^×\d+(?: \+\d+)?$/.test(p)) continue;
+    if (BANNER_DROP.has(p)) continue;
+    kept.push(Object.prototype.hasOwnProperty.call(BANNER_SHORT, p) ? BANNER_SHORT[p] : p);
+    if (kept.length >= 2) break;
+  }
+  return kept.join(" · ");
 }
 
 // One page string. en is the English text the caller already had.

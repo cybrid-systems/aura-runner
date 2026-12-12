@@ -1,28 +1,23 @@
-// The live thing line: how many fibers are thinking, which candidate was
-// chosen and how many passed, when it went on the road, or that the
-// previous one came back. Text only; the core sends the numbers.
+// One beat in the corner. Fiber counts, candidate numbers, and seconds
+// stay off the page. "在想" stays up through the choice. The road shows
+// what arrived. Text only; the core still sends the numbers.
 
 const HOLD_MS = 4200;
 
 export function hudText(msg) {
-  const info = (msg && msg.info) || {};
-  const asked = Number(msg && msg.asked) || 0;
   switch (msg && msg.phase) {
     case "thinking":
-      return { text: `正在想新东西… ${Number(info.fibers) || asked} 路一起想`, busy: true };
+      return { text: "在想", busy: true };
     case "chosen":
-      return {
-        text: `选中第 ${(Number(info.variant) || 0) + 1} 个 · ${Number(info.passed) || 0}/${Number(info.got) || 0} 通过 · ${Math.round(Number(info.ms) || 0) / 1000}s`,
-        busy: true,
-      };
+      return null;
     case "live":
-      return { text: `换上了 · 第 ${(Number(info.variant) || 0) + 1} 个 · 下一段路生效`, busy: false };
+      return { text: "换上了", busy: false };
     case "kept":
-      return { text: "画出来了", busy: false };
+      return { text: "画好了", busy: false };
     case "none":
-      return { text: info.why === "commit" ? "这次没装上，画面先不变" : "这次没有通过检查的，画面先不变", busy: false };
+      return { text: "", hide: true };
     case "rollback":
-      return { text: "换回了上一个样子", busy: false };
+      return { text: "回来了", busy: false };
     default:
       return null;
   }
@@ -37,7 +32,16 @@ export function installThingHud(doc = globalThis.document) {
     const row = hudText(msg);
     hook.phase = msg && msg.phase ? msg.phase : "";
     hook.last = msg;
-    if (!el || !row) return;
+    // null leaves the current line up ("在想" through the choice).
+    if (!el || row === null) return;
+    if (row.hide || !row.text) {
+      if (timer) clearTimeout(timer);
+      timer = 0;
+      el.hidden = true;
+      el.textContent = "";
+      el.dataset.busy = "0";
+      return;
+    }
     hook.shown += 1;
     el.hidden = false;
     el.textContent = row.text;

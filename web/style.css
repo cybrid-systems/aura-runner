@@ -82,6 +82,7 @@ html, body {
   background: rgba(36, 18, 8, 0.88);
 }
 #kicker {
+  display: none;
   position: fixed;
   top: max(10px, env(safe-area-inset-top));
   left: max(18px, env(safe-area-inset-left));
@@ -157,6 +158,7 @@ html, body {
   pointer-events: none;
 }
 #ward.down { opacity: 0.4; }
+#ward[hidden] { display: none; }
 #record {
   position: fixed;
   top: max(236px, calc(env(safe-area-inset-top) + 224px));
@@ -350,6 +352,7 @@ html, body {
   pointer-events: none;
   box-shadow: 0 3px 0 rgba(92, 52, 20, 0.16);
 }
+#mult[hidden] { display: none; }
 #score.pop, #grade.pop, #pace.pop, #mult.pop { animation: pop 0.28s ease-out; }
 #evo {
   position: fixed;
