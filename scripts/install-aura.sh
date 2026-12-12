@@ -78,7 +78,7 @@ if [[ ! -x "$cache/bin/aura" ]]; then
   if [[ -t 2 ]]; then bar=(--progress-bar); fi
   tmp="$(mktemp -d)"
   trap 'rm -rf "$tmp"' EXIT
-  if ! curl -fsSL --retry 3 --retry-delay 1 -o "$tmp/$name" "$base/$name"; then
+  if ! curl -fL "${bar[@]}" --connect-timeout 10 --max-time 300 --retry 3 --retry-delay 1 -o "$tmp/$name" "$base/$name"; then
     # Offline: any verified cached build is better than no build. The
     # pinned one is preferred, then whatever the last release published.
     fallback=""
