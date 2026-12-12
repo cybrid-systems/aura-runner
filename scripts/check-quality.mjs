@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import { DT, makePlayer, pressJump, roadHeight, rulesOf, step } from "../web/sim.mjs";
 import { paceOnGrade } from "../web/road.mjs";
 import { highFragment, highSky, litAnchorsOk, litFragment, litSky, LIGHT_LINE } from "../web/lit.mjs";
-import { CAM_AHEAD, CAM_BACK, CAM_EYE_Y, CAM_LOOK_Y, invertMat, meshSources } from "../web/render.mjs";
+import { CAM_AHEAD, CAM_BACK, CAM_EYE_Y, CAM_LOOK_Y, invertMat, layerShaders, meshSources } from "../web/render.mjs";
 import { BLUR_TAP_PX, blurAmount, blurTapPx, fovKick, glossFor, groundId, heroShape, laneEase, sceneGrade, shakeOffset, sunScreen, whooshNudge } from "../web/feel.mjs";
 import {
   DEFAULT_POLICY,
@@ -447,6 +447,17 @@ assert(renderSrc.includes("const top = baseTop"), "neighbouring slabs share one 
 assert(!litFragment(meshSources()[1]).includes("uGloss"), "the medium lit shader has no gloss");
 assert(!meshSources()[1].includes("uGloss"), "the low box shader has no gloss");
 assert(!meshSources()[1].includes("surfaceDetail") && !litFragment(meshSources()[1]).includes("uGround"), "low and medium keep a plain road");
+assert(!meshSources()[1].includes("sampler2D"), "the low box adds no texture");
+assert(meshSources()[1].includes("readReward") && meshSources()[1].includes("smoothstep(18.0, 36.0, readD)"), "far props desaturate in the existing pass");
+const rimLine = "col += vec3(1.0, 0.93, 0.82) * rim * (0.16 + vEmit * 0.22);";
+const fogLine = "fog *= (1.0 - 0.82 * clamp(vEmit, 0.0, 1.0));";
+for (const src of meshSources()) {
+  assert(src.split(rimLine).length === 2, "the warm rim stays a single line");
+  assert(src.split(fogLine).length === 2, "the fog keep stays a single line");
+}
+const layers = layerShaders();
+assert(layers[3].includes("smoothstep(18.0, 36.0, readD)") && !layers[3].includes("uTime"), "matte props desaturate without a new clock");
+assert(layers[4].includes("readReward"), "a near reward keeps its halo");
 assert(groundId({ biome: "garden", surface: "grass" }) === 0, "garden path is flagstone");
 assert(groundId({ biome: "city", surface: "stone", particles: "snow" }) === 1, "a city stays asphalt");
 assert(groundId({ biome: "aurora-ice" }) === 2 && groundId({ surface: "ice" }) === 2, "ice");

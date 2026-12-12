@@ -1,6 +1,7 @@
 // Biome EDSL on the view side. A mix spec keeps obstacle colours, clamps
 // the prop budget, and does not invent a venue the gate would refuse.
 import { GRADE_CITY, evalGrade } from "../web/grade.mjs";
+import { DISTS, readOk } from "../web/read.mjs";
 import { acceptSpec, dressPalette, palette, specInstances, surfaceBand, takeVenue, worldPlan } from "../web/render.mjs";
 
 function sameObstacle(a, b) {
@@ -149,5 +150,31 @@ if (surfaceBand({ custom: 1, surface: "reef" }) !== 2) throw new Error("reef ban
 if (surfaceBand({ custom: 1, surface: "grass" }) !== 0) throw new Error("other custom band");
 if (surfaceBand({ custom: 0, surface: "sand" }) !== 4) throw new Error("built-in band");
 if (surfaceBand({ custom: 1, surface: "ice" }) !== 5) throw new Error("ice band");
+
+for (const dist of DISTS) {
+  if (!readOk(garden.path, garden.fog, garden.fogAmt, dist)) throw new Error("garden day lost the marks " + dist);
+}
+const coinFog = acceptSpec({
+  id: "fog-coin",
+  recipe: "mix",
+  sky: [0.55, 0.72, 0.95],
+  horizon: [0.86, 0.91, 0.98],
+  fog: [1, 0.84, 0.32],
+  fogAmt: 0.22,
+  body: "sun",
+  road: [0.35, 0.32, 0.28],
+  curb: [0.4, 0.32, 0.22],
+  ground: [0.08, 0.7, 0.14],
+  surface: "grass",
+  light: 0.82,
+  mood: 0.55,
+  particles: "none",
+  particleAmt: 0.1,
+  props: [{ kind: "rock", density: 0.2, scale: 1 }],
+});
+if (!coinFog) throw new Error("coin fog spec dropped");
+const coinDress = dressPalette(palette(0, null), "fog-coin", "day", coinFog);
+if (readOk(coinDress.path, coinDress.fog, coinDress.fogAmt, 6)) throw new Error("a coin-coloured fog still reads");
+if (!sameObstacle(coinDress, garden)) throw new Error("coin fog recolored the obstacles");
 
 console.log("edsl view ok instances " + specInstances(lava).toFixed(1));

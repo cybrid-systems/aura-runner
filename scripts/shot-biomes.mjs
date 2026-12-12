@@ -11,6 +11,7 @@ const aura = process.env.AURA_BIN || "aura";
 const port = Number(process.env.AURA_RUNNER_PORT || 18971);
 const webPort = Number(process.env.AURA_RUNNER_WEB || 18181);
 const dbg = Number(process.env.SHOT_DBG || 9341);
+// Comparison frames land in SHOT_DIR. They are CI artifacts and are not committed.
 const outDir = process.env.SHOT_DIR || "/opt/cursor/artifacts";
 
 function chromeBin() {

@@ -187,4 +187,29 @@
 (must "not-open-beijing" (not (edsl-open-place? "去北京")))
 (must "not-open-desert" (not (edsl-open-place? "去沙漠")))
 
+; A fog painted as the coin, and a sky past the saturation cap, roll
+; back on the same contrast path. Garden colours still keep.
+(define fogcoin
+  "(biome fog-coin (label Fog-Coin) (sky 0.55 0.72 0.95 0.86 0.91 0.98) (fog 1.00 0.84 0.32 0.22) (body sun) (road 0.35 0.32 0.28) (curb 0.40 0.32 0.22) (ground 0.08 0.70 0.14) (surface grass) (light 0.82) (mood 0.55) (particles none 0.10) (props (rock 0.20 1.00)) (recipe mix))")
+(define glare
+  "(biome glare-sky (label Glare-Sky) (sky 0.98 0.05 0.08 0.86 0.91 0.98) (fog 0.78 0.86 0.94 0.22) (body sun) (road 0.93 0.78 0.52) (curb 0.45 0.32 0.22) (ground 0.42 0.68 0.38) (surface grass) (light 0.82) (mood 0.55) (particles none 0.10) (props (rock 0.20 1.00)) (recipe mix))")
+(define clear
+  "(biome clear-road (label Clear-Road) (sky 0.55 0.72 0.95 0.86 0.91 0.98) (fog 0.78 0.86 0.94 0.22) (body sun) (road 0.93 0.78 0.52) (curb 0.45 0.32 0.22) (ground 0.42 0.68 0.38) (surface grass) (light 0.82) (mood 0.55) (particles fireflies 0.18) (props (tree 0.20 1.00)) (recipe mix))")
+(define fogcoin-gate (edsl-gate fogcoin))
+(define glare-gate (edsl-gate glare))
+(define clear-gate (edsl-gate clear))
+(define fogcoin-chk (edsl-check fogcoin))
+(define glare-chk (edsl-check glare))
+(line "fogcoin" fogcoin-gate)
+(line "glare" glare-gate)
+(line "clear" clear-gate)
+(must "fogcoin-contrast" (and (string=? (hash-ref fogcoin-gate "verdict" "") "ROLLBACK")
+                               (string=? (hash-ref fogcoin-gate "why" "") "contrast")
+                               (not (hash-ref fogcoin-chk "ok" #t))
+                               (= (hash-ref (hash-ref fogcoin-chk "violations" (hash)) "safe" 0.0) 1.0)))
+(must "glare-contrast" (and (string=? (hash-ref glare-gate "verdict" "") "ROLLBACK")
+                             (string=? (hash-ref glare-gate "why" "") "contrast")
+                             (= (hash-ref (hash-ref glare-chk "violations" (hash)) "safe" 0.0) 1.0)))
+(must "clear-keep" (string=? (hash-ref clear-gate "verdict" "") "KEEP"))
+
 (void)

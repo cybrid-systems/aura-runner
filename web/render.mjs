@@ -1344,6 +1344,24 @@ void main() {
   }
   float pulse = 0.85 + 0.15 * sin(uTime * 3.0 + vCenter.z);
   col += vC * vEmit * pulse;
+  // Far props lose saturation. The road deck and the reward disc stay.
+  // Rewards grow a halo that fades from 6 m to 36 m. Same pass, no texture.
+  {
+    float readD = length(vCenter - uEye);
+    bool readDeck = vHalf.y < 0.12 && vHalf.x > 0.7;
+    bool readReward = vKind > 4.5 && vKind < 5.5;
+    if (!readDeck && !readReward && vEmit < 0.15 && vKind < 7.5) {
+      float far = smoothstep(18.0, 36.0, readD);
+      float y = dot(col, vec3(0.2126, 0.7152, 0.0722));
+      col = mix(col, vec3(y), far * 0.55);
+    }
+    if (readReward) {
+      float fade = 1.0 - smoothstep(6.0, 36.0, readD);
+      float beat = 0.82 + 0.18 * sin(uTime * 3.0 + vCenter.z);
+      float halo = pow(1.0 - max(dot(normalize(vN), normalize(uEye - vW)), 0.0), 1.7);
+      col += vC * halo * fade * beat * 0.28;
+    }
+  }
   float dist = length(vW - uEye);
   float cap = min(max(uFogAmt, 0.0), 0.38);
   float fog = 1.0 - exp(-dist * 0.0055);
@@ -1416,6 +1434,24 @@ void main() {
   }
   float pulse = 0.85 + 0.15 * sin(uTime * 3.0 + vCenter.z);
   col += vC * vEmit * pulse;
+  // Far props lose saturation. The road deck and the reward disc stay.
+  // Rewards grow a halo that fades from 6 m to 36 m. Same pass, no texture.
+  {
+    float readD = length(vCenter - uEye);
+    bool readDeck = vHalf.y < 0.12 && vHalf.x > 0.7;
+    bool readReward = vKind > 4.5 && vKind < 5.5;
+    if (!readDeck && !readReward && vEmit < 0.15 && vKind < 7.5) {
+      float far = smoothstep(18.0, 36.0, readD);
+      float y = dot(col, vec3(0.2126, 0.7152, 0.0722));
+      col = mix(col, vec3(y), far * 0.55);
+    }
+    if (readReward) {
+      float fade = 1.0 - smoothstep(6.0, 36.0, readD);
+      float beat = 0.82 + 0.18 * sin(uTime * 3.0 + vCenter.z);
+      float halo = pow(1.0 - max(dot(normalize(vN), normalize(uEye - vW)), 0.0), 1.7);
+      col += vC * halo * fade * beat * 0.28;
+    }
+  }
   float dist = length(vW - uEye);
   float cap = min(max(uFogAmt, 0.0), 0.38);
   float fog = 1.0 - exp(-dist * 0.0055);
@@ -1439,6 +1475,15 @@ void main() {
   float nd = clamp(vN.y * 0.45 + 0.55, 0.22, 1.0);
   vec3 col = vC * (0.72 + 0.36 * nd);
   col *= mix(vec3(0.86, 0.93, 1.04), vec3(1.06, 0.98, 0.86), nd);
+  {
+    float readD = length(vCenter - uEye);
+    bool readDeck = vHalf.y < 0.12 && vHalf.x > 0.7;
+    if (!readDeck && vEmit < 0.15 && vKind < 0.5) {
+      float far = smoothstep(18.0, 36.0, readD);
+      float y = dot(col, vec3(0.2126, 0.7152, 0.0722));
+      col = mix(col, vec3(y), far * 0.55);
+    }
+  }
   float dist = abs(vW.x - uEye.x) + abs(vW.z - uEye.z);
   float fog = min(dist * 0.0032, min(max(uFogAmt, 0.0), 0.22));
   o = vec4(mix(col, uFog, fog), 1.0);
@@ -1476,7 +1521,8 @@ void main() {
 const MESH_FS_NEAR = `#version 300 es
 precision highp float;
 in vec3 vN; in vec3 vW; in vec3 vC; in vec3 vL;
-flat in float vEmit; flat in float vKind;
+flat in vec3 vCenter; flat in float vEmit; flat in float vKind;
+uniform vec3 uEye; uniform float uTime;
 out vec4 o;
 void main() {
   bool disc = vKind < 6.0;
@@ -1493,6 +1539,17 @@ void main() {
   float nd = clamp(vN.y * 0.35 + 0.62, 0.35, 1.0);
   vec3 col = vC * (0.42 + 0.5 * nd + vEmit * 0.7);
   if (disc) col += vec3(1.0, 0.96, 0.72) * (1.0 - smoothstep(0.02, 0.12, abs(vL.y))) * 0.4;
+  bool readReward = vKind > 4.5 && vKind < 5.5;
+  float readD = length(vCenter - uEye);
+  if (readReward) {
+    float fade = 1.0 - smoothstep(6.0, 36.0, readD);
+    float beat = 0.82 + 0.18 * sin(uTime * 3.0 + vCenter.z);
+    float halo = pow(1.0 - max(dot(normalize(vN), normalize(uEye - vW)), 0.0), 1.7);
+    col += vC * halo * fade * beat * 0.28;
+  } else if (vEmit > 0.2) {
+    float rim = pow(1.0 - max(dot(normalize(vN), normalize(uEye - vW)), 0.0), 2.2);
+    col += vec3(1.0, 0.93, 0.82) * rim * (0.16 + vEmit * 0.22);
+  }
   o = vec4(min(col, vec3(1.0)), 1.0);
 }`;
 
@@ -1569,6 +1626,24 @@ void main() {
   }
   float pulse = 0.85 + 0.15 * sin(uTime * 3.0 + vCenter.z);
   col += vC * vEmit * pulse;
+  // Far props lose saturation. The road deck and the reward disc stay.
+  // Rewards grow a halo that fades from 6 m to 36 m. Same pass, no texture.
+  {
+    float readD = length(vCenter - uEye);
+    bool readDeck = vHalf.y < 0.12 && vHalf.x > 0.7;
+    bool readReward = vKind > 4.5 && vKind < 5.5;
+    if (!readDeck && !readReward && vEmit < 0.15 && vKind < 7.5) {
+      float far = smoothstep(18.0, 36.0, readD);
+      float y = dot(col, vec3(0.2126, 0.7152, 0.0722));
+      col = mix(col, vec3(y), far * 0.55);
+    }
+    if (readReward) {
+      float fade = 1.0 - smoothstep(6.0, 36.0, readD);
+      float beat = 0.82 + 0.18 * sin(uTime * 3.0 + vCenter.z);
+      float halo = pow(1.0 - max(dot(normalize(vN), normalize(uEye - vW)), 0.0), 1.7);
+      col += vC * halo * fade * beat * 0.28;
+    }
+  }
   float dist = length(vW - uEye);
   float fog = clamp(1.0 - exp(-dist * 0.0055), 0.0, min(max(uFogAmt, 0.0), 0.38));
   fog *= (1.0 - 0.82 * clamp(vEmit, 0.0, 1.0));
@@ -1577,6 +1652,10 @@ void main() {
 
 export function meshSources() {
   return [MESH_FS, MESH_FS_BOX, MESH_FS_BOX_PAT, MESH_FS_BALL];
+}
+
+export function layerShaders() {
+  return [MESH_FS, MESH_FS_BOX, MESH_FS_BALL, MESH_FS_FAST, MESH_FS_NEAR];
 }
 
 export const SKY_KINDS = ["sun", "moon", "plane"];

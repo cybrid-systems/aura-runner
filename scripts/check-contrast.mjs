@@ -1,7 +1,62 @@
-// Pink gardens used to fog the bars and pots out of view. The mesh haze
-// is capped, and an emissive obstacle keeps a saturated colour at the
-// distance where the old fog had already washed it out.
-import { palette, fogStrength, obstacleFog, mixRgb } from "../web/render.mjs";
+// Readability of danger and reward, plus the old pink-garden fog cap.
+//
+// The numbers below are authored swatches. They are not a framebuffer
+// sample and not a device playtest. The fog mix is the mesh curve
+// (1 - exp(-dist * 0.0055)), capped by min(fog amount, 0.38), then
+// multiplied by (1 - 0.82 * emit). The distances are 6 m, 18 m, and
+// 36 m. Aura stores those three uncapped bases as 0.032461, 0.094257,
+// and 0.179630.
+//
+// A cell fails when the CIE76 ΔE of a fogged mark against the fogged
+// road, or against the fog colour, is under 10. WCAG relative luminance
+// and the shortest HSL hue arc (0..0.5) are printed with the matrix.
+// They are not the fail line. A shared hue with a large lightness gap
+// still reads. A hue-only red/green split fails the deuteranopia floor.
+// A copied swatch has ΔE 0. Grey (saturation under 0.08) reports a hue
+// gap of half a turn so luminance carries that split; that half turn
+// must not let an OR of luma and hue pass a grey mark on a grey road.
+//
+// Deuteranopia is the Machado 2009 severity-1 matrix on linear sRGB.
+// Each fogged danger has to stay 0.08 relative luminance away from the
+// fogged coin. Kind 5 is the reward disc and kind 8 is the gate bar, so
+// the split is not red versus green alone.
+//
+// Sky saturation is HSV (max-min)/max of the zenith, capped at 0.82.
+// Far props move smoothstep(18 m, 36 m) * 0.55 of the way toward luma
+// 0.2126/0.7152/0.0722. The 0.72 saturation cap applies at 36 m. At
+// 18 m the pull is 0, so a raw roof is not failed there.
+//
+// Measured on the built-in worlds when this floor was set: ΔE 13.9
+// (city hurdle at 36 m), deuteranopia 0.107 (space/day gate at 36 m),
+// sky 0.71 (Xi'an), far props 0.58 (Beijing wall). grade.mjs
+// DELTA_E_MIN 35 is the player-versus-track contract, not this floor.
+import { readFileSync } from "node:fs";
+import {
+  CITY_STYLES,
+  NAMED_CITIES,
+  dressPalette,
+  fogStrength,
+  mixRgb,
+  obstacleFog,
+  palette,
+} from "../web/render.mjs";
+import {
+  DISTS,
+  MARKS,
+  READ_DE,
+  READ_DEUTAN,
+  READ_FAR,
+  READ_SKY,
+  farChroma,
+  fogMix,
+  markView,
+  pairDeutan,
+  sat,
+} from "../web/read.mjs";
+
+const BIOMES = ["garden", "city", "space", "coast"];
+const MOODS = ["day", "night", "sunset", "neon"];
+const AURA_BASE = { 6: 0.032461, 18: 0.094257, 36: 0.179630 };
 
 const pink = {
   sky: [0.95, 0.45, 0.55],
@@ -27,6 +82,168 @@ if (!(pot[0] - pot[2] > 0.28)) throw new Error("pot no longer reads warm " + pot
 if (!(old > 0.7 && fogT < old * 0.55)) throw new Error("haze was not reduced");
 if (!(pal.fogAmt === 0.95)) throw new Error("scene fog was rewritten before the cap");
 
+if (MARKS.coin.kind !== 5 || MARKS.gate.kind !== 8 || MARKS.coin.kind === MARKS.gate.kind) {
+  throw new Error("reward disc and gate bar no longer differ");
+}
+if (!(READ_DE === 10 && READ_DEUTAN === 0.08 && READ_SKY === 0.82 && READ_FAR === 0.72)) {
+  throw new Error("readability floors moved");
+}
+for (const d of DISTS) {
+  const base = 1 - Math.exp(-d * 0.0055);
+  if (Math.abs(base - AURA_BASE[d]) > 1e-4) throw new Error("fog base drifted " + d + " " + base);
+  if (Math.abs(fogMix(d, 1, 0) - Math.min(0.38, base)) > 1e-9) throw new Error("fog mix left the mesh curve");
+}
+for (const name of Object.keys(MARKS)) {
+  const emit = MARKS[name].emit;
+  if (Math.abs(obstacleFog(36, 0.95, emit) - fogMix(36, 0.95, emit)) > 1e-9) {
+    throw new Error("obstacle fog left the readability mix " + name);
+  }
+}
+
+function readFail(road, fog, fogAmt, d) {
+  let luma = 1;
+  let hue = 1;
+  for (const name of ["hurdle", "gate", "pot", "coin"]) {
+    const row = markView(name, road, fog, fogAmt, d);
+    luma = Math.min(luma, row.lumaRoad, row.lumaFog);
+    hue = Math.min(hue, row.hueRoad, row.hueFog);
+    if (row.deRoad < READ_DE) return { why: `${name} deRoad ${row.deRoad.toFixed(2)}`, de: row.deRoad, luma, hue, deutan: 1 };
+    if (row.deFog < READ_DE) return { why: `${name} deFog ${row.deFog.toFixed(2)}`, de: row.deFog, luma, hue, deutan: 1 };
+  }
+  const pair = pairDeutan(road, fog, fogAmt, d);
+  if (pair.gap < READ_DEUTAN) {
+    return { why: `${pair.which} deutan ${pair.gap.toFixed(3)}`, de: READ_DE, luma, hue, deutan: pair.gap };
+  }
+  let de = 99;
+  for (const name of ["hurdle", "gate", "pot", "coin"]) {
+    const row = markView(name, road, fog, fogAmt, d);
+    de = Math.min(de, row.deRoad, row.deFog);
+  }
+  return { why: "", de, luma, hue, deutan: pair.gap };
+}
+
+function skyFail(rgb) {
+  const s = sat(rgb);
+  return s <= READ_SKY ? "" : `sat ${s.toFixed(3)}`;
+}
+
+function farFail(rgb) {
+  const s = sat(farChroma(rgb, 36));
+  return s <= READ_FAR ? "" : `sat ${s.toFixed(3)}`;
+}
+
+const text = readFileSync(new URL("../lib/edsl.aura", import.meta.url), "utf8");
+const worlds = [];
+const formRe = /\(biome ([a-z][a-z0-9-]*) \(label [^)]+\) \(sky ([0-9.]+) ([0-9.]+) ([0-9.]+) ([0-9.]+) ([0-9.]+) ([0-9.]+)\) \(fog ([0-9.]+) ([0-9.]+) ([0-9.]+) ([0-9.]+)\) \(body [a-z]+\) \(road ([0-9.]+) ([0-9.]+) ([0-9.]+)\) \(curb [0-9.]+ [0-9.]+ [0-9.]+\) \(ground ([0-9.]+) ([0-9.]+) ([0-9.]+)\)/g;
+let found;
+while ((found = formRe.exec(text))) {
+  worlds.push({
+    id: found[1],
+    sky: [found[2], found[3], found[4]].map(Number),
+    fog: [found[8], found[9], found[10]].map(Number),
+    amt: Number(found[11]),
+    road: [found[12], found[13], found[14]].map(Number),
+    ground: [found[15], found[16], found[17]].map(Number),
+  });
+}
+const want = ["garden", "city", "space", "coast", "lava-canyon", "aurora-ice", "candy-clouds",
+  "coral-reef", "cyber-rain", "sand-dunes", ...NAMED_CITIES,
+  "visit-china", "visit-high", "visit-lake", "visit-canal", "visit-stone", "visit-us", "visit-asia", "visit-palm"];
+const have = new Set(worlds.map((row) => row.id));
+for (const id of want) {
+  if (!have.has(id)) throw new Error("contrast matrix missed " + id);
+}
+
+let minDe = 99;
+let minDeutan = 99;
+let minLuma = 99;
+let minHue = 99;
+let maxSky = 0;
+let maxFar = 0;
+function note(row) {
+  if (!row) return;
+  minDe = Math.min(minDe, row.de);
+  minDeutan = Math.min(minDeutan, row.deutan);
+  minLuma = Math.min(minLuma, row.luma);
+  minHue = Math.min(minHue, row.hue);
+}
+
+let cells = 0;
+for (const biome of BIOMES) {
+  for (const mood of MOODS) {
+    const dressed = dressPalette(palette(0, null), biome, mood);
+    const zenith = skyFail(dressed.sky0);
+    if (zenith) throw new Error(`contrast ${biome}/${mood}/sky ${zenith}`);
+    maxSky = Math.max(maxSky, sat(dressed.sky0));
+    for (const city of NAMED_CITIES) {
+      const style = CITY_STYLES[city];
+      if (!style) throw new Error("missing city palette " + city);
+      for (const d of DISTS) {
+        cells += 1;
+        const row = readFail(dressed.path, dressed.fog, dressed.fogAmt, d);
+        note(row);
+        if (row.why) throw new Error(`contrast ${biome}/${mood}/${city}/${d} ${row.why}`);
+        if (d === 36) {
+          for (const part of ["wall", "roof", "trim"]) {
+            if (!style[part]) continue;
+            const why = farFail(style[part]);
+            maxFar = Math.max(maxFar, sat(farChroma(style[part], 36)));
+            if (why) throw new Error(`contrast ${biome}/${mood}/${city}/36 ${part} ${why}`);
+          }
+        }
+      }
+    }
+    for (const part of ["grass", "hill", "hill2"]) {
+      const why = farFail(dressed[part]);
+      maxFar = Math.max(maxFar, sat(farChroma(dressed[part], 36)));
+      if (why) throw new Error(`contrast ${biome}/${mood}/${part}/36 ${why}`);
+    }
+  }
+}
+if (cells !== BIOMES.length * MOODS.length * NAMED_CITIES.length * DISTS.length) {
+  throw new Error("matrix cells " + cells);
+}
+
+for (const [id, style] of Object.entries(CITY_STYLES)) {
+  if (NAMED_CITIES.includes(id)) continue;
+  for (const part of ["wall", "roof", "trim"]) {
+    if (!style[part]) continue;
+    const why = farFail(style[part]);
+    maxFar = Math.max(maxFar, sat(farChroma(style[part], 36)));
+    if (why) throw new Error(`contrast ${id}/36 ${part} ${why}`);
+  }
+}
+
+for (const world of worlds) {
+  const zenith = skyFail(world.sky);
+  maxSky = Math.max(maxSky, sat(world.sky));
+  if (zenith) throw new Error(`contrast ${world.id}/sky ${zenith}`);
+  for (const d of DISTS) {
+    const row = readFail(world.road, world.fog, world.amt, d);
+    note(row);
+    if (row.why) throw new Error(`contrast ${world.id}/${d} ${row.why}`);
+  }
+  const ground = farFail(world.ground);
+  maxFar = Math.max(maxFar, sat(farChroma(world.ground, 36)));
+  if (ground) throw new Error(`contrast ${world.id}/ground/36 ${ground}`);
+}
+
+// A fog painted as the coin is ΔE 0. The road stays off the old
+// near-obstacle epsilon, so only the new floor rejects it.
+const coinFog = [1, 0.84, 0.32];
+const fairRoad = [0.35, 0.32, 0.28];
+const coinRow = readFail(fairRoad, coinFog, 0.22, 6);
+if (!coinRow.why) throw new Error("coin-coloured fog still reads");
+const garden = worlds.find((row) => row.id === "garden");
+const clear = readFail(garden.road, garden.fog, garden.amt, 36);
+if (clear.why) throw new Error("garden failed " + clear.why);
+
+console.log(
+  `matrix biomes=${BIOMES.length} moods=${MOODS.length} cities=${NAMED_CITIES.length} dists=${DISTS.length}`,
+);
+console.log(
+  `measured de=${minDe.toFixed(2)} deutan=${minDeutan.toFixed(3)} sky=${maxSky.toFixed(3)} far=${maxFar.toFixed(3)} luma=${minLuma.toFixed(4)} hue=${minHue.toFixed(4)}`,
+);
 console.log(
   `contrast ok fog ${fogT.toFixed(3)} gateFog ${gateFog.toFixed(3)} ` +
   `gate ${gate.map((n) => n.toFixed(2)).join(",")} pot ${pot.map((n) => n.toFixed(2)).join(",")}`,
