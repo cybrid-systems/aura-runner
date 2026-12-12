@@ -86,6 +86,7 @@ if [[ -z "${AURA_BIN:-}" ]]; then
     # The rolling alias can move to a build that has not passed the
     # nightly gate. Play the verified pin instead; the rolling alias left
     # a densify window red and froze the run after the first level.
+    echo "Aura: checking the verified nightly pin" >&2
     if ! bash "$ROOT/scripts/install-aura.sh" >"$_bin_out"; then
       rm -f "$_bin_out"
       echo "Could not install the verified Aura pin." >&2

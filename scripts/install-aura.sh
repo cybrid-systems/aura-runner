@@ -31,12 +31,25 @@ AURA_VERSION="${AURA_VERSION:-nightly}"
 base="${AURA_DOWNLOAD_BASE:-https://github.com/cybrid-systems/aura/releases/download/${AURA_VERSION}}"
 cache_root="${AURA_CACHE_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/aura-pinned}"
 
+# A play start with the exact pinned build already on disk needs no
+# network at all. The cache is keyed by the pinned digest and was
+# verified when it was written. The nightly gate still checks the
+# release when AURA_REQUIRE_PINNED is set.
+if [[ -z "${AURA_REQUIRE_PINNED:-}" ]]; then
+  pinned_cache="${cache_root}/${pinned:0:16}/${arch}"
+  if [[ -x "$pinned_cache/bin/aura" ]]; then
+    printf '%s\n' "$pinned_cache/bin"
+    "$pinned_cache/bin/aura" --version >&2
+    exit 0
+  fi
+fi
+
 # The digest the release publishes beside the archive. Empty when the
 # release cannot be reached.
 published() {
   local tmp
   tmp="$(mktemp)" || return 0
-  if curl -fsSL --retry 3 --retry-delay 1 -o "$tmp" "${base}/${name}.sha256" 2>/dev/null; then
+  if curl -fsSL --connect-timeout 5 --max-time 20 --retry 3 --retry-delay 1 -o "$tmp" "${base}/${name}.sha256" 2>/dev/null; then
     awk 'NF { print $1; exit }' "$tmp"
   fi
   rm -f "$tmp"
@@ -60,6 +73,9 @@ fi
 
 cache="${cache_root}/${want:0:16}/${arch}"
 if [[ ! -x "$cache/bin/aura" ]]; then
+  echo "aura: downloading the pinned nightly ${commit:0:9}..." >&2
+  bar=()
+  if [[ -t 2 ]]; then bar=(--progress-bar); fi
   tmp="$(mktemp -d)"
   trap 'rm -rf "$tmp"' EXIT
   if ! curl -fsSL --retry 3 --retry-delay 1 -o "$tmp/$name" "$base/$name"; then
