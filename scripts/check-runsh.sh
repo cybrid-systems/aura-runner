@@ -35,6 +35,7 @@ export AURA_RUNNER_PORT="${AURA_RUNNER_PORT:-18792}"
 export DEEPSEEK_KEY_FILE=/tmp/no-deepseek-key
 export LUMEN_ENV_FILE=/tmp/no-lumen-env
 export LUMEN_CONFIG=/tmp/no-lumen-toml
+export LUMEN_SKIP_EVOLVER=1
 unset MINIMAX_KEY_FILE || true
 unset AURA_BIN AURA_OFFLINE AURA_FORCE_TOOLS AURA_VERSION AURA_DOWNLOAD_BASE
 # The pin is not in git. Ignore any archive left in the checkout.

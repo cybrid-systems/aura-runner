@@ -139,6 +139,7 @@ function startAura(extra) {
       ...process.env,
       AURA_RUNNER_PORT: String(port),
       LLM_API_KEY: "",
+      LUMEN_SKIP_EVOLVER: "1",
       ...extra,
     }),
     stdio: ["ignore", "pipe", "pipe"],
