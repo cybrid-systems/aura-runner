@@ -1,9 +1,11 @@
 # Resolve a prebuilt Aura binary. The only stdout is the executable path.
 # Progress and errors go to stderr so command substitution stays one line.
 #
-# Default ./run.sh follows the rolling nightly alias:
+# Default ./run.sh installs the verified nightly pin in
+# baseline/aura-baseline.json through scripts/install-aura.sh. Set
+# AURA_VERSION=nightly to follow the rolling alias:
 #   https://github.com/cybrid-systems/aura/releases/download/nightly/aura-nightly-linux-<arch>.tar.gz
-# Each online start fetches that alias's .sha256. The cache under
+# An online rolling start fetches that alias's .sha256. The cache under
 # ~/.cache/lumen-run (or $XDG_CACHE_HOME/lumen-run, or $AURA_CACHE_DIR)
 # is used only when that published checksum is already stored. A moved
 # checksum is downloaded. Identical bytes are not fetched again.

@@ -14,9 +14,9 @@ Linux x86_64 or arm64, Node.js 22, `bash`, `curl`, and `python3`. No C compiler,
 ./run.sh
 ```
 
-Each run asks the [Aura nightly](https://github.com/cybrid-systems/aura/releases/tag/nightly) release which Linux build is current, checks that sha256, and reuses `~/.cache/lumen-run` when the checksum is already stored. A new checksum is downloaded. If that download stops and a cached copy is already there, the cached copy starts. Those archives are not stored in git. `AURA_OFFLINE=1` reuses the cache and does not ask. It prints the version, where it came from (`download`, `cache`, `offline`, or `vendor`), and the URL. Open that URL. The page retries until the core is listening. Ctrl-C stops both. If 8080 or 8765 is taken, `./run.sh` prints the next free port. `AURA_RUNNER_WEB` and `AURA_RUNNER_PORT` pin one.
+Each run installs the verified nightly pinned in [`baseline/aura-baseline.json`](baseline/aura-baseline.json), the same build the hourly gate runs. It checks the pinned sha256 and reuses `~/.cache/aura-pinned` when that build is already stored. Those archives are not stored in git. `AURA_OFFLINE=1` uses the cached pin and does not ask the network. `AURA_VERSION=nightly` follows the rolling [Aura nightly](https://github.com/cybrid-systems/aura/releases/tag/nightly) alias instead; that alias can move to a build that has not passed the gate. It prints the version, where it came from (`download`, `cache`, `offline`, or `vendor`), and the URL. Open that URL. The page retries until the core is listening. Ctrl-C stops both. If 8080 or 8765 is taken, `./run.sh` prints the next free port. `AURA_RUNNER_WEB` and `AURA_RUNNER_PORT` pin one.
 
-`AURA_BIN=/path/to/aura` uses a binary you already have. `AURA_VERSION=v0.2.7` pins a release. `AURA_OFFLINE=1` does not touch the network. A file already in `vendor/aura` whose sha256 matches the CI pin in `baseline/aura-baseline.json` is unpacked only when the cache is empty and the network is off. `AURA_VENDOR_DIR` replaces `vendor/aura`. The nightly release publishes Linux x86_64 and arm64. On a Mac, install [OrbStack](https://orbstack.dev) or Docker Desktop and run `./run.sh` again: it uses the prebuilt image `ghcr.io/cybrid-systems/aura:nightly` and does not compile. To play without installing Node, use [Run it with Docker](#run-it-with-docker-easiest).
+`AURA_BIN=/path/to/aura` uses a binary you already have. `AURA_VERSION=nightly` follows the rolling alias; `AURA_VERSION=v0.2.7` pins a release. `AURA_OFFLINE=1` does not touch the network. A file already in `vendor/aura` whose sha256 matches the CI pin in `baseline/aura-baseline.json` is unpacked only when the cache is empty and the network is off. `AURA_VENDOR_DIR` replaces `vendor/aura`. The nightly release publishes Linux x86_64 and arm64. On a Mac, install [OrbStack](https://orbstack.dev) or Docker Desktop and run `./run.sh` again: it uses the prebuilt image `ghcr.io/cybrid-systems/aura:nightly` and does not compile. To play without installing Node, use [Run it with Docker](#run-it-with-docker-easiest).
 
 ## Run it with Docker (easiest)
 
@@ -162,9 +162,9 @@ lumen.toml.example   Commented settings. Copy to lumen.toml.
 
 ## Checks
 
-`./run.sh` follows the latest Aura nightly and does not compile. Play leaves the sandbox on. `./run.sh` and the container pass `AURA_SANDBOX` through only when it is already set. Setting it to `off` is a debug escape, not normal play. Preset `dev` grants mutate, read, and write. This nightly does not path-scope `write:out/`, so the game itself only writes under `out/`. `aura test` needs `AURA_SANDBOX=off` and a nightly binary on `PATH`; that CI job pins the nightly in `baseline/aura-baseline.json` and installs it over `ghcr.io/cybrid-systems/aura-ci` ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)). The smoke job installs the same release on a runner without build tools and plays with the sandbox left on.
+`./run.sh` uses the verified Aura nightly pin and does not compile. `AURA_VERSION=nightly` follows the rolling alias. Play leaves the sandbox on. `./run.sh` and the container pass `AURA_SANDBOX` through only when it is already set. Setting it to `off` is a debug escape, not normal play. Preset `dev` grants mutate, read, and write. This nightly does not path-scope `write:out/`, so the game itself only writes under `out/`. `aura test` needs `AURA_SANDBOX=off` and a nightly binary on `PATH`; that CI job pins the nightly in `baseline/aura-baseline.json` and installs it over `ghcr.io/cybrid-systems/aura-ci` ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)). The smoke job installs the same release on a runner without build tools and plays with the sandbox left on.
 
-CI pins an immutable nightly in `baseline/aura-baseline.json`. [`.github/workflows/nightly.yml`](.github/workflows/nightly.yml) runs hourly, gates a moved nightly with `aura test` and the seeded play review, and commits the new pin only when both pass. `./run.sh` does not wait for that pin; it follows the rolling nightly alias. `python3 scripts/repin-nightly.py` moves the pin by hand the same way.
+CI pins an immutable nightly in `baseline/aura-baseline.json`. [`.github/workflows/nightly.yml`](.github/workflows/nightly.yml) runs hourly, gates a moved nightly with `aura test` and the seeded play review, and commits the new pin only when both pass. `./run.sh` starts that pin; `AURA_VERSION=nightly` follows the rolling alias. `python3 scripts/repin-nightly.py` moves the pin by hand the same way.
 
 | Command | Checks |
 | --- | --- |
@@ -188,7 +188,7 @@ CI pins an immutable nightly in `baseline/aura-baseline.json`. [`.github/workflo
 | `node scripts/check-voice.mjs` | Soft voice stays on 196 Hz |
 | `node scripts/check-sky.mjs` | Sky body, disc, and venue props step per level |
 | `bash scripts/check-install.sh` | Install from an empty cache, offline reuse |
-| `bash scripts/check-runsh.sh` | `./run.sh` downloads the rolling nightly and serves the page |
+| `bash scripts/check-runsh.sh` | `./run.sh` downloads the pinned nightly and serves the page |
 | `bash scripts/check-play.sh` | `./play.sh` questions, hidden key, gitignored env and config |
 | `bash scripts/check-docker.sh` | Image serves the page and the core with no LLM |
 | `bash scripts/check-sandbox.sh` | Play leaves the sandbox on; a denied write does not land |

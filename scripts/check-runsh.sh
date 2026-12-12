@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Clean-cache ./run.sh: download the rolling nightly, serve the page,
-# and do not invoke a C compiler, CMake, or Docker.
+# Clean-cache ./run.sh: download the verified nightly pin, serve the
+# page, and do not invoke a C compiler, CMake, or Docker.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
@@ -81,6 +81,16 @@ if grep -qi "compil" /tmp/lumen-runsh.err /tmp/lumen-runsh.out; then
 fi
 if ! grep -q "  download" /tmp/lumen-runsh.err; then
   echo "a clean cache should report download:" >&2
+  cat /tmp/lumen-runsh.err >&2
+  exit 1
+fi
+pin_commit="$(python3 - "$ROOT/baseline/aura-baseline.json" << 'PY'
+import json, sys
+print(json.load(open(sys.argv[1]))["aura"]["commit_sha"])
+PY
+)"
+if ! grep -q "$pin_commit" /tmp/lumen-runsh.err; then
+  echo "run.sh did not use the baseline pin ${pin_commit}:" >&2
   cat /tmp/lumen-runsh.err >&2
   exit 1
 fi

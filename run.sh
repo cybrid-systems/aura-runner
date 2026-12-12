@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# One command: Aura nightly plus the browser.
+# One command: the verified Aura nightly plus the browser.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")" && pwd)"
 cd "$ROOT"
@@ -82,14 +82,37 @@ aura_from=""
 aura_ver=""
 if [[ -z "${AURA_BIN:-}" ]]; then
   _bin_out="$(mktemp)"
-  if ! install_aura "$ROOT" >"$_bin_out"; then
-    rm -f "$_bin_out"
-    exit 1
+  if [[ "$(uname -s)" == "Linux" && -z "${AURA_VERSION:-}" && -z "${AURA_DOWNLOAD_BASE:-}" ]]; then
+    # The rolling alias can move to a build that has not passed the
+    # nightly gate. Play the verified pin instead; the rolling alias left
+    # a densify window red and froze the run after the first level.
+    if ! bash "$ROOT/scripts/install-aura.sh" >"$_bin_out"; then
+      rm -f "$_bin_out"
+      echo "Could not install the verified Aura pin." >&2
+      echo "Run ./run.sh once while online, set AURA_VERSION=nightly to follow the rolling nightly, or set AURA_BIN." >&2
+      exit 1
+    fi
+    AURA_BIN="$(tr -d '\r' < "$_bin_out")/aura"
+    aura_from="download"
+    if [[ -n "${AURA_OFFLINE:-}" ]]; then aura_from="offline"; fi
+    _ver_err="$(mktemp)"
+    aura_ver="$("$AURA_BIN" --version 2>"$_ver_err" || true)"
+    if [[ -z "$aura_ver" ]]; then
+      cat "$_ver_err" >&2 || true
+      rm -f "$_ver_err" "$_bin_out"
+      exit 1
+    fi
+    rm -f "$_ver_err"
+  else
+    if ! install_aura "$ROOT" >"$_bin_out"; then
+      rm -f "$_bin_out"
+      exit 1
+    fi
+    AURA_BIN="$(tr -d '\r' < "$_bin_out")"
+    aura_from="${AURA_READY_FROM:-download}"
+    aura_ver="${AURA_READY_VERSION:-}"
   fi
-  AURA_BIN="$(tr -d '\r' < "$_bin_out")"
   rm -f "$_bin_out"
-  aura_from="${AURA_READY_FROM:-download}"
-  aura_ver="${AURA_READY_VERSION:-}"
 else
   aura_from="AURA_BIN"
 fi
