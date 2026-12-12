@@ -1017,6 +1017,47 @@
         edsl-form
         #f))))
 
+; The trial and the install used to share one idle window. The install
+; is the next window, except when the child just asked: that reply
+; flushes its note before the tick returns, so the spoken ask still
+; installs inline. A pin that lands in the gap skips the install.
+(define land-job #f)
+
+(define (archive-land! child id)
+  (if (or biome-pin (pair? wish-hold) (not (string? child)))
+    (if slot-mine (release-slot!) #f)
+    (begin
+      (edsl-remember! child (if (string? id) id "grown"))
+      (edsl-enter-look child)
+      (set! archive-wait 2)
+      (note-fork! (note! "KEEP" "fair" "biome" "这个世界长大了一点" "world") #t)
+      (if slot-mine (release-slot!) #f)
+      #t)))
+
+(define (mix-land! step id)
+  (let ((form (hash-ref step "form" "")))
+    (if (or biome-pin (pair? wish-hold) (not (string? form)) (= (string-length form) 0))
+      (if slot-mine (release-slot!) #f)
+      (begin
+        (edsl-remember! form (if (string? id) id ""))
+        (edsl-enter-look form)
+        (set! mood-now (hash-ref step "mood" mood-now))
+        (set! sky-body-now (hash-ref step "body" sky-body-now))
+        (raise-banner! "venue"
+                       (mix-line (hash-ref step "plate" biome-now)
+                                 (hash-ref step "mood" mood-now)
+                                 (hash-ref step "weather" "none")
+                                 wish-locale)
+                       0)
+        (note! "KEEP" "fair" "biome"
+               (mix-line (hash-ref step "plate" biome-now)
+                         (hash-ref step "mood" mood-now)
+                         (hash-ref step "weather" "none")
+                         wish-locale)
+               "world")
+        (if slot-mine (release-slot!) #f)
+        #t))))
+
 ; speak? is the child asking 换一个. A quiet clear stays silent when
 ; there is nothing to offer yet, or the cap is already spent.
 (define (archive-offer! speak?)
@@ -1055,18 +1096,25 @@
                     (set! gate-followups
                       (cons (lambda () (archive-offer! speak?)) gate-followups))
                     "later")
-                  (begin
-                    (if (and (hash? gate) (string=? (hash-ref gate "verdict" "") "KEEP"))
+                  (if (and (hash? gate) (string=? (hash-ref gate "verdict" "") "KEEP"))
+                    (if speak?
                       (begin
                         (edsl-remember! child (hash-ref gate "id" "grown"))
                         (edsl-enter-look child)
                         (set! archive-wait 2)
-                        (note-fork! (note! "KEEP" "fair" "biome" "这个世界长大了一点" "world") #t))
+                        (note-fork! (note! "KEEP" "fair" "biome" "这个世界长大了一点" "world") #t)
+                        (release-slot!)
+                        #t)
+                      (begin
+                        (set! land-job
+                          (lambda () (archive-land! child (hash-ref gate "id" "grown"))))
+                        #t))
+                    (begin
                       (note! "ROLLBACK"
                              (if (hash? gate) (hash-ref gate "why" "trial") "trial")
-                             "biome" (world-stay) "world"))
-                    (release-slot!)
-                    (and (hash? gate) (string=? (hash-ref gate "verdict" "") "KEEP"))))))))))))
+                             "biome" (world-stay) "world")
+                      (release-slot!)
+                      #f)))))))))))
 
 (define mix-on #f)
 
@@ -1079,9 +1127,9 @@
       #t)))
 
 ; Install one local combination. Does not pin, so the next clear still
-; moves. A spoken city never reaches here. The mix itself and the trial
-; are separate follow-ups: mix-step is pure in (seed, level), and the
-; trial is the only part that has to stay one call.
+; moves. A spoken city never reaches here. The mix, the trial, and the
+; install are three follow-ups: mix-step is pure in (seed, level), and
+; the trial stays one call. The install runs on the next idle window.
 (define (mix-install!)
   (load-slow!)
   (mix-load!)
@@ -1113,28 +1161,14 @@
                   (set! gate-followups
                     (cons (lambda () (mix-commit! step)) gate-followups))
                   #f)
-                (begin
-                  (if (and (hash? gate) (string=? (hash-ref gate "verdict" "") "KEEP"))
-                    (begin
-                      (edsl-remember! form (hash-ref gate "id" ""))
-                      (edsl-enter-look form)
-                      (set! mood-now (hash-ref step "mood" mood-now))
-                      (set! sky-body-now (hash-ref step "body" sky-body-now))
-                      (raise-banner! "venue"
-                                     (mix-line (hash-ref step "plate" biome-now)
-                                               (hash-ref step "mood" mood-now)
-                                               (hash-ref step "weather" "none")
-                                               wish-locale)
-                                     0)
-                      (note! "KEEP" "fair" "biome"
-                             (mix-line (hash-ref step "plate" biome-now)
-                                       (hash-ref step "mood" mood-now)
-                                       (hash-ref step "weather" "none")
-                                       wish-locale)
-                             "world"))
-                    #f)
-                  (release-slot!)
-                  (and (hash? gate) (string=? (hash-ref gate "verdict" "") "KEEP")))))))))))
+                (if (and (hash? gate) (string=? (hash-ref gate "verdict" "") "KEEP"))
+                  (begin
+                    (set! land-job
+                      (lambda () (mix-land! step (hash-ref gate "id" ""))))
+                    #t)
+                  (begin
+                    (release-slot!)
+                    #f))))))))))
 
 ; Quiet clear. A kept child is done. Anything else paints the mix on
 ; the following window, the same fallback archive-visit! used inline.
@@ -1934,6 +1968,16 @@
   (set! scene-next 5000.0)
   (set! pals-next 5000.0)
   (set! dream-phase 0)
+  ; A quiet keep holds the chat token until the next idle window installs
+  ; it. Reset drops that install. Release only when this fiber still has
+  ; the token; release-slot! sends one even if the token was already free.
+  (if (or land-job
+          (and (string? dream-open) (string=? dream-open "seal-commit")))
+    (if slot-mine (release-slot!) #f)
+    #f)
+  (set! land-job #f)
+  (set! dress-job #f)
+  (set! dream-trial #f)
   (set! dream-open #f)
   (set! dream-laid #f)
   (set! hold-phase 0)
@@ -2695,74 +2739,86 @@
   #t)
 
 ; Layout already ran in its own window. This call is only the trial.
+; The hint and the rebind are the next window.
 (define (seal-sliced! cleared?)
   (let ((form dream-form)
-        (pieces dream-pieces)
-        (span dream-span)
         (found dream-found))
     (let* ((cand (evo:candidate form (hash "id" (string-append "d" (int-str next-id))
                                           "target" "motif-form")))
-             (trial (open-trial cand
-                               (hash "timeout-ms" 1500
-                                     "apply" (lambda (c) #t)
-                                     "evaluate"
-                                     (lambda (c)
-                                       (hash "status" "ok"
-                                             "objectives"
-                                             (hash "fair" (if (and cleared? found
-                                                                   (<= (hash-ref found "geometry" 1.0) 0.0)
-                                                                   (<= (hash-ref found "budget" 1.0) 0.0)
-                                                                   (margin-ok? found))
-                                                            1.0 0.0))
-                                             "constraints"
-                                             (hash "budget" (if found (hash-ref found "budget" 1.0) 1.0)
-                                                   "geometry" (if found (hash-ref found "geometry" 1.0) 1.0)
-                                                   "reachable" (if (and cleared? (margin-ok? found)) 0.0 1.0)
-                                                   "safe" 0.0)
-                                             "behavior" (hash "band" (exact->inexact band))))))))
-        (if (trial-wait? trial)
-          #f
-          (begin
-        (remember-hint! form)
-        (if (or (not found) (not cleared?)
-                (> (hash-ref found "geometry" 1.0) 0.0)
-                (> (hash-ref found "budget" 1.0) 0.0)
-                (not (margin-ok? found))
-                (not trial) (not (evo:trial-ok? trial)) (not (evo:feasible? trial)))
-          (note! "ROLLBACK" "reachable" "motif" "That shape drifted away"
-                 (if (hash? found) (hash-ref found "margin" 0.0) 0.0))
-          (let ((prev-form motif-now)
-                (prev-hue hue-now))
-            (set! motif-now form)
-            (set! hue-now (exact->inexact (modulo (+ (floor prev-hue) 1) 6)))
-            (let ((ev (hash "status" "ok"
-                            "objectives" (hash "fair" 1.0)
-                            "constraints" (hash "budget" 0.0 "geometry" 0.0 "reachable" 0.0 "safe" 0.0)
-                            "behavior" (hash "band" (exact->inexact band)))))
-              (queue-tell! "motif-form" cand ev)
-              (if (binding-landed? "motif-form" (motif-body form) form)
-                (begin
-                  (set! motif-pieces pieces)
-                  (set! motif-span span)
-                  (set! rules-dirty #t)
-                  (set! rules-thin #f)
-                  (set! rule-rev (+ rule-rev 1))
-                  (note! "KEEP" "fair" "motif" "A new shape bloomed" "shape"
-                         (hash-ref found "margin" 9.0)))
-                (begin
-                  (set! motif-now prev-form)
-                  (set! hue-now prev-hue)
-                  (note! "ROLLBACK" "commit" "motif" "That shape drifted away"))))))
-            ; release-slot! is #f when no model is configured, because
-            ; llm-slot was never created. step-dream! only ends the dream
-            ; when this returns true, so the seal has to say so itself,
-            ; the same way seal-hold! and seal-chase! do.
-            (release-slot!)
-            (set! dream-open #f)
-            (set! dream-found #f)
-            (set! dream-phase 0)
-            (set! next-dream (+ run-ms 22000.0))
-            #t)))))
+           (trial (open-trial cand
+                             (hash "timeout-ms" 1500
+                                   "apply" (lambda (c) #t)
+                                   "evaluate"
+                                   (lambda (c)
+                                     (hash "status" "ok"
+                                           "objectives"
+                                           (hash "fair" (if (and cleared? found
+                                                                 (<= (hash-ref found "geometry" 1.0) 0.0)
+                                                                 (<= (hash-ref found "budget" 1.0) 0.0)
+                                                                 (margin-ok? found))
+                                                          1.0 0.0))
+                                           "constraints"
+                                           (hash "budget" (if found (hash-ref found "budget" 1.0) 1.0)
+                                                 "geometry" (if found (hash-ref found "geometry" 1.0) 1.0)
+                                                 "reachable" (if (and cleared? (margin-ok? found)) 0.0 1.0)
+                                                 "safe" 0.0)
+                                           "behavior" (hash "band" (exact->inexact band))))))))
+      (if (trial-wait? trial)
+        #f
+        (begin
+          (set! dream-trial (hash "trial" trial "cand" cand))
+          (set! dream-open "seal-commit")
+          #t)))))
+
+; The trial already returned. This window writes the hint and rebinds
+; the kept phrase. release-slot! is #f when no model is configured,
+; because llm-slot was never created. step-dream! only ends the dream
+; when this returns true, so the seal has to say so itself.
+(define (seal-commit!)
+  (let ((form dream-form)
+        (pieces dream-pieces)
+        (span dream-span)
+        (found dream-found)
+        (cleared? dream-cleared)
+        (trial (if (hash? dream-trial) (hash-ref dream-trial "trial" #f) #f))
+        (cand (if (hash? dream-trial) (hash-ref dream-trial "cand" #f) #f)))
+    (remember-hint! form)
+    (if (or (not found) (not cleared?)
+            (> (hash-ref found "geometry" 1.0) 0.0)
+            (> (hash-ref found "budget" 1.0) 0.0)
+            (not (margin-ok? found))
+            (not trial) (not (evo:trial-ok? trial)) (not (evo:feasible? trial)))
+      (note! "ROLLBACK" "reachable" "motif" "That shape drifted away"
+             (if (hash? found) (hash-ref found "margin" 0.0) 0.0))
+      (let ((prev-form motif-now)
+            (prev-hue hue-now))
+        (set! motif-now form)
+        (set! hue-now (exact->inexact (modulo (+ (floor prev-hue) 1) 6)))
+        (let ((ev (hash "status" "ok"
+                        "objectives" (hash "fair" 1.0)
+                        "constraints" (hash "budget" 0.0 "geometry" 0.0 "reachable" 0.0 "safe" 0.0)
+                        "behavior" (hash "band" (exact->inexact band)))))
+          (queue-tell! "motif-form" cand ev)
+          (if (binding-landed? "motif-form" (motif-body form) form)
+            (begin
+              (set! motif-pieces pieces)
+              (set! motif-span span)
+              (set! rules-dirty #t)
+              (set! rules-thin #f)
+              (set! rule-rev (+ rule-rev 1))
+              (note! "KEEP" "fair" "motif" "A new shape bloomed" "shape"
+                     (hash-ref found "margin" 9.0)))
+            (begin
+              (set! motif-now prev-form)
+              (set! hue-now prev-hue)
+              (note! "ROLLBACK" "commit" "motif" "That shape drifted away"))))))
+    (if slot-mine (release-slot!) #f)
+    (set! dream-open #f)
+    (set! dream-found #f)
+    (set! dream-trial #f)
+    (set! dream-phase 0)
+    (set! next-dream (+ run-ms 22000.0))
+    #t))
 
 ; The phrase, then its layout, then the hint. Each is its own tick.
 ; The phrase is the seeded PSO child. A miss backs off, and does not
@@ -2775,6 +2831,9 @@
 (define dream-slice #f)
 (define dream-cleared #f)
 (define dream-found #f)
+; The trial window stores the verdict here. The next window does not
+; share that closure, and the hint plus the rebind read it back.
+(define dream-trial #f)
 (define (dream-take-form! form)
   (if (not (string? form))
     (begin
@@ -2814,6 +2873,9 @@
     ((string=? dream-open "seal-trial")
      (set! idle-phase "dream-arm")
      (seal-sliced! dream-cleared))
+    ((string=? dream-open "seal-commit")
+     (set! idle-phase "dream-commit")
+     (seal-commit!))
     (else
      (let ((laid dream-laid))
        (set! dream-open #f)
@@ -6310,6 +6372,13 @@
   (set! card-spec #f)
   (set! hold-form "")
   (set! dream-form "")
+  (if (or land-job
+          (and (string? dream-open) (string=? dream-open "seal-commit")))
+    (if slot-mine (release-slot!) #f)
+    #f)
+  (set! land-job #f)
+  (set! dress-job #f)
+  (set! dream-trial #f)
   (set! dream-open #f)
   (set! dream-slice #f)
   (set! dream-found #f)
@@ -7133,20 +7202,26 @@
 ; dream that is already walking still goes first.
 (define (tick-tail!)
   ; The archive write is not a verdict. Do it after the snapshot, and do
-  ; not also walk a friend or a tune on that same gap.
+  ; not also walk a friend or a tune on that same gap. A sealed dream's
+  ; rebind goes before a friend step, so a pal cannot sit between the
+  ; trial and the phrase that just passed it. tell-later and a chunk
+  ; build still win: the commit stays queued and retries the next quiet
+  ; window.
   (idle-mark!)
   (if (pair? tell-later)
     (begin (set! idle-phase "tell") (flush-tell!))
     (if (or tick-built road-job)
       (set! idle-phase "skip")
-      (cond
-        ((or pals-job (pair? pals-queue)) (set! idle-phase "pals") (pals-step!))
-        (tune-job (set! idle-phase "tune") (tune-step!))
-        (dream-open (set! idle-phase "dream") (dream-open-step!))
-        ((= chase-phase 2) (set! idle-phase "chase") (chase-seal-step!))
-        ((maybe-dream!) (set! idle-phase "dream-arm"))
-        ((maybe-model!) (set! idle-phase "model"))
-        (else (set! idle-phase "guests") (maybe-guests!)))))
+      (if (and (string? dream-open) (string=? dream-open "seal-commit"))
+        (begin (set! idle-phase "dream-commit") (seal-commit!))
+        (cond
+          ((or pals-job (pair? pals-queue)) (set! idle-phase "pals") (pals-step!))
+          (tune-job (set! idle-phase "tune") (tune-step!))
+          (dream-open (set! idle-phase "dream") (dream-open-step!))
+          ((= chase-phase 2) (set! idle-phase "chase") (chase-seal-step!))
+          ((maybe-dream!) (set! idle-phase "dream-arm"))
+          ((maybe-model!) (set! idle-phase "model"))
+          (else (set! idle-phase "guests") (maybe-guests!))))))
   (idle-trace!))
 
 (define (on-cards c msg)
@@ -7398,24 +7473,56 @@
              (note! "ROLLBACK" (hash-ref gate "why" "shape") "grade" "配色没有换" "world")
              #f)))))))
 
+; Search, trial, and keep are three follow-ups. dress-mutate is the
+; search. The gate is one world-trial, and the claim stays around that
+; call only. The archive insert and the live form land on the next
+; window. A spoken dress still installs inline.
+(define dress-job #f)
+
+(define (dress-requeue!)
+  (set! gate-followups (cons (lambda () (dress-step!)) gate-followups))
+  #t)
+
 (define (dress-step!)
   (load-slow!)
   (if llm-on
-    #f
-    (if (not (publish-claim!))
-      (begin
-        (set! gate-followups (append gate-followups (list (lambda () (dress-step!)))))
-        #f)
-      (let ((r (try
-                 (let ((next (dress-mutate dress-now (+ seed level-n))))
-                   (if (and (string? next) (not (string=? next dress-now))
-                            (string=? (hash-ref (dress-gate next) "verdict" "") "KEEP")
-                            (dress-keep! dress-archive next))
-                     (begin (set! dress-now next) (set! rules-dirty #t) #t)
-                     #f))
-                 (catch (e) #f))))
-        (publish-release!)
-        r))))
+    (begin (set! dress-job #f) #f)
+    (if (not (hash? dress-job))
+      (let ((next (try (dress-mutate dress-now (+ seed level-n)) (catch (e) #f))))
+        (if (and (string? next) (not (string=? next dress-now)))
+          (begin
+            (set! dress-job (hash "stage" "gate" "form" next))
+            (dress-requeue!))
+          #f))
+      (let ((stage (hash-ref dress-job "stage" ""))
+            (next (hash-ref dress-job "form" #f)))
+        (if (not (and (string? next) (not (string=? next dress-now))))
+          (begin (set! dress-job #f) #f)
+          (cond
+            ((string=? stage "gate")
+             (if (not (publish-claim!))
+               (dress-requeue!)
+               (let ((gate (try (dress-gate next) (catch (e) #f))))
+                 (publish-release!)
+                 (cond
+                   ((not (hash? gate))
+                    (begin (set! dress-job #f) #f))
+                   ((string=? (hash-ref gate "verdict" "") "WAIT")
+                    (dress-requeue!))
+                   ((string=? (hash-ref gate "verdict" "") "KEEP")
+                    (begin
+                      (set! dress-job (hash "stage" "keep" "form" next))
+                      (dress-requeue!)))
+                   (else
+                    (begin (set! dress-job #f) #f))))))
+            ((string=? stage "keep")
+             (let ((kept (try (dress-keep! dress-archive next) (catch (e) #f))))
+               (set! dress-job #f)
+               (if kept
+                 (begin (set! dress-now next) (set! rules-dirty #t) #t)
+                 #f)))
+            (else
+             (begin (set! dress-job #f) #f))))))))
 
 (define (consider-dress! text)
   (load-slow!)
@@ -7430,6 +7537,7 @@
           ((string=? (hash-ref gate "verdict" "") "KEEP")
            (if (dress-keep! dress-archive form)
              (begin
+               (set! dress-job #f)
                (set! dress-now form)
                (set! rules-dirty #t)
                (note! "KEEP" "fair" "dress" "造型留下了" "world")
@@ -7449,6 +7557,7 @@
            (set! dress-later text))
           ((string=? (hash-ref gate "verdict" "") "KEEP")
            (begin
+             (set! dress-job #f)
              (dress-keep! dress-archive text)
              (set! dress-now text)
              (set! rules-dirty #t)
@@ -7659,21 +7768,31 @@
       (if (<= (tick-force-ms) 0.0)
         (set! idle-token (- idle-token 1))
         #f)
-      (if (or dream-slice model-slice (pair? model-land)
-            (and (string? dream-open)
-                 (or (string=? dream-open "seal-layout")
-                     (string=? dream-open "seal-trial"))))
-        ; A slice owns the one swarm population. A gate follow-up can
-        ; call evolve-ant (a friend's motion), so it waits until the
-        ; slice lands rather than clobbering its population. The seal's
-        ; layout and its trial, and a finished world's install, stay
-        ; on this path too so another thunk cannot sit between them.
-        (tick-tail!)
-        (begin
-          (set! idle-turn (not idle-turn))
-          (if idle-turn
-            (maybe-gate-followup!)
-            (tick-tail!))))
+      ; A kept world's install is its own window, ahead of a friend, a
+      ; tune, or another gate. The token stays held until that window.
+      (if land-job
+        (let ((job land-job))
+          (set! land-job #f)
+          (set! idle-phase "land")
+          (idle-mark!)
+          (try (job) (catch (e) (if slot-mine (release-slot!) #f)))
+          (idle-trace!))
+        (if (or dream-slice model-slice (pair? model-land)
+                (and (string? dream-open)
+                     (or (string=? dream-open "seal-layout")
+                         (string=? dream-open "seal-trial")
+                         (string=? dream-open "seal-commit"))))
+          ; A slice owns the one swarm population. A gate follow-up can
+          ; call evolve-ant (a friend's motion), so it waits until the
+          ; slice lands rather than clobbering its population. The seal's
+          ; layout, its trial, and the rebind after it stay on this path
+          ; so another thunk cannot sit between them.
+          (tick-tail!)
+          (begin
+            (set! idle-turn (not idle-turn))
+            (if idle-turn
+              (maybe-gate-followup!)
+              (tick-tail!)))))
       #t)
     #f))
 
