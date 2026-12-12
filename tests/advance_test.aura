@@ -78,7 +78,14 @@
 
 (define blank (coin-blank))
 (define forks (coin-forks blank "keen" 0))
-(expect "coin-forks" (and (pair? forks) (<= (length forks) 3) (hash? (car forks))))
+(define (fork-shape? rows)
+  (let loop ((xs rows))
+    (if (null? xs)
+      #f
+      (or (and (hash? (car xs)) (string=? (hash-ref (car xs) "why" "") "shape"))
+          (loop (cdr xs))))))
+(expect "coin-forks"
+        (and (pair? forks) (<= (length forks) 4) (hash? (car forks)) (fork-shape? forks)))
 (expect "coin-untouched" (coin-same-params? blank (coin-blank)))
 
 (define arch (archive-blank))

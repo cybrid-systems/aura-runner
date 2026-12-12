@@ -126,13 +126,118 @@
       (reverse acc)
       (loop (cdr ss) (cons (model-nudge-spec (car ss) h w) acc)))))
 
-(define (model-phrase specs h w)
+(define (model-close? a b)
+  (let ((d (- a b)))
+    (< (if (< d 0.0) (- 0.0 d) d) 0.1)))
+
+(define (model-knob3? knob)
+  (and (pair? knob)
+       (pair? (cdr knob))
+       (pair? (cdr (cdr knob)))
+       (number? (car knob))
+       (number? (car (cdr knob)))
+       (number? (car (cdr (cdr knob))))))
+
+; A swarm knob is -1..1. 0 keeps the authored lanes. 1 and 2 rotate.
+(define (model-spread-offset knob)
+  (let ((t (model-clamp (if (number? knob) knob 0.0) -1.0 1.0)))
+    (cond
+      ((< t -0.34) 0)
+      ((> t 0.34) 2)
+      (else 1))))
+
+(define (model-lane-piece? sp)
+  (and (pair? sp) (string? (car sp))
+       (or (string=? (car sp) "block") (string=? (car sp) "flyer"))))
+
+(define (model-lane-of-spec sp)
+  (if (string=? (car sp) "block")
+    (spec-num sp 1 -1.0)
+    (spec-num sp 2 -1.0)))
+
+(define (model-write-lane sp lane)
+  (cond
+    ((string=? (car sp) "block")
+     (let ((w (spec-num sp 2 1.0))
+           (style (spec-sym sp 3)))
+       (if (string? style)
+         (list "block" lane w style)
+         (list "block" lane w))))
+    ((string=? (car sp) "flyer")
+     (list "flyer" (if (string? (spec-sym sp 1)) (spec-sym sp 1) "leaf")
+           lane (spec-num sp 3 0.7)))
+    (else sp)))
+
+; Crates and toys only. Offset 0 leaves the phrase. Any other offset
+; gives each lane piece (index + offset) mod 3, so a run is not one
+; lane. Band 0's first crate stays centre: that is the step-off lesson.
+; Hurdles, gates, gaps, ground, and slopes stay where they are.
+(define (model-spread specs knob band)
+  (let ((off (model-spread-offset knob)))
+    (if (or (= off 0) (not (pair? specs)))
+      specs
+      (let ((b (if (number? band) band -1)))
+        (let loop ((ss specs) (i 0) (kept #f) (acc (list)))
+          (if (or (not (pair? ss)) (null? ss))
+            (reverse acc)
+            (let ((sp (car ss)))
+              (if (not (model-lane-piece? sp))
+                (loop (cdr ss) i kept (cons sp acc))
+                (let ((hold (and (= b 0) (not kept) (string=? (car sp) "block"))))
+                  (loop (cdr ss)
+                        (+ i 1)
+                        (or kept (string=? (car sp) "block"))
+                        (cons (if hold
+                                sp
+                                (model-write-lane sp (exact->inexact (modulo (+ i off) 3))))
+                              acc)))))))))))
+
+; How far the crates and toys leave a single file. A fair one-lane run
+; adds nothing. Callers add this only after the layout has already passed,
+; so a refused phrase cannot win on variety.
+(define (model-spread-bonus specs)
+  (let loop ((ss specs) (prev -2.0) (n0 #f) (n1 #f) (n2 #f) (same 0) (n 0))
+    (if (or (not (pair? ss)) (null? ss))
+      (if (< n 2)
+        0.0
+        (let ((distinct (+ (if n0 1 0) (if n1 1 0) (if n2 1 0))))
+          (cond
+            ((and (>= distinct 2) (= same 0)) 0.12)
+            ((>= distinct 2) 0.04)
+            (else 0.0))))
+      (let ((sp (car ss)))
+        (if (not (model-lane-piece? sp))
+          (loop (cdr ss) prev n0 n1 n2 same n)
+          (let ((lane (model-lane-of-spec sp)))
+            (loop (cdr ss)
+                  lane
+                  (or n0 (model-close? lane 0.0))
+                  (or n1 (model-close? lane 1.0))
+                  (or n2 (model-close? lane 2.0))
+                  (if (model-close? lane prev) (+ same 1) same)
+                  (+ n 1))))))))
+
+; The search score. model-obstacle-score stays the raw margin, so a fair
+; row and an LLM phrase still score above 0. The bonus only ranks particles.
+(define (model-obstacle-value form rules)
+  (if (not (string? form))
+    0.0
+    (let ((score (model-obstacle-score form rules)))
+      (if (<= score 0.0)
+        0.0
+        (let ((parsed (sexp-parse form)))
+          (let ((specs (if parsed (specs-of-form parsed) #f)))
+            (+ score (if (pair? specs) (model-spread-bonus specs) 0.0))))))))
+
+(define (model-phrase specs h w spread band)
   (if (or (not (pair? specs)) (null? specs))
     #f
-    (string-append "(seq" (specs-src (model-nudge specs h w)) ")")))
+    (string-append "(seq" (specs-src (model-spread (model-nudge specs h w) spread band)) ")")))
 
-; The band's seeded phrase, then one PSO step on hurdle height and gap
-; width. A nudge that the layout refuses loses to the phrase itself.
+; The band's seeded phrase, then one PSO step on hurdle height, gap
+; width, and how crates and toys share lanes. A nudge the layout refuses
+; scores 0 and loses to the phrase. A fair spread can replace a run that
+; sits on one lane when the margin stays at least as good.
 (define (model-obstacle seed band index rules)
   (let* ((key (model-key (append (list seed band index)
                                  (model-rules-key rules))))
@@ -150,24 +255,27 @@
          (specs (if parsed (specs-of-form parsed) #f))
          (base-score (model-obstacle-score base rules))
          (ind (if specs
-                (evolve-pso (+ (evolve-seed seed) (evolve-seed index) 3) 2 3
+                (evolve-pso (+ (evolve-seed seed) (evolve-seed index) 3) 3 3
                             (lambda (knob)
-                              (if (not (and (pair? knob) (pair? (cdr knob))
-                                            (number? (car knob)) (number? (car (cdr knob)))))
+                              (if (not (model-knob3? knob))
                                 0.0
                                 (let ((form (model-phrase specs
                                                           (model-unit (car knob) 0.22 0.82)
-                                                          (model-unit (car (cdr knob)) 0.55 1.7))))
-                                  (if (string? form) (model-obstacle-score form rules) 0.0)))))
+                                                          (model-unit (car (cdr knob)) 0.55 1.7)
+                                                          (car (cdr (cdr knob)))
+                                                          band)))
+                                  (if (string? form) (model-obstacle-value form rules) 0.0)))))
                 #f))
-         (nudged (if (and specs (pair? ind) (pair? (cdr ind))
-                          (number? (car ind)) (number? (car (cdr ind))))
+         (nudged (if (model-knob3? ind)
                    (model-phrase specs
                                  (model-unit (car ind) 0.22 0.82)
-                                 (model-unit (car (cdr ind)) 0.55 1.7))
+                                 (model-unit (car (cdr ind)) 0.55 1.7)
+                                 (car (cdr (cdr ind)))
+                                 band)
                    #f))
-         (nscore (if (string? nudged) (model-obstacle-score nudged rules) 0.0)))
-    (if (and (string? nudged) (> nscore base-score) (> nscore 0.0))
+         (nscore (if (string? nudged) (model-obstacle-score nudged rules) 0.0))
+         (nvalue (if (string? nudged) (model-obstacle-value nudged rules) 0.0)))
+    (if (and (string? nudged) (> nscore 0.0) (> nvalue base-score))
       nudged
       (if (> base-score 0.0) base #f))))
 
@@ -181,22 +289,24 @@
       (reverse acc)
       (loop (+ i 1) (cons (list -1.0 1.0) acc)))))
 
-(define (model-obstacle-fit specs rules)
+(define (model-obstacle-fit specs rules band)
   (lambda (knob)
-    (if (not (and (pair? knob) (pair? (cdr knob))
-                  (number? (car knob)) (number? (car (cdr knob)))))
+    (if (not (model-knob3? knob))
       0.0
       (let ((form (model-phrase specs
                                 (model-unit (car knob) 0.22 0.82)
-                                (model-unit (car (cdr knob)) 0.55 1.7))))
-        (if (string? form) (model-obstacle-score form rules) 0.0)))))
+                                (model-unit (car (cdr knob)) 0.55 1.7)
+                                (car (cdr (cdr knob)))
+                                band)))
+        (if (string? form) (model-obstacle-value form rules) 0.0)))))
 
-(define (model-obstacle-nudged specs ind)
-  (if (and (pair? ind) (pair? (cdr ind))
-           (number? (car ind)) (number? (car (cdr ind))))
+(define (model-obstacle-nudged specs ind band)
+  (if (model-knob3? ind)
     (model-phrase specs
                   (model-unit (car ind) 0.22 0.82)
-                  (model-unit (car (cdr ind)) 0.55 1.7))
+                  (model-unit (car (cdr ind)) 0.55 1.7)
+                  (car (cdr (cdr ind)))
+                  band)
     #f))
 
 (define (model-obstacle-start seed band index rules)
@@ -208,14 +318,15 @@
       (list #t (if (> base-score 0.0) base #f))
       (begin
         (swarm:init (hash "kind" "pso"
-                          "dim" 2 "pop" 3 "bounds" (model-bounds 2)
+                          "dim" 3 "pop" 3 "bounds" (model-bounds 3)
                           "seed" (evolve-seed (+ (evolve-seed seed)
                                                  (evolve-seed index) 3))
                           "parallel" #f "w" 0.7 "c1" 1.4 "c2" 1.4))
         (list #f (hash "base" base "specs" specs
                        "base-score" base-score "rules" rules "gen" 0
+                       "band" band
                        "phase" "eval" "scored" (list)
-                       "fit" (model-obstacle-fit specs rules)))))))
+                       "fit" (model-obstacle-fit specs rules band)))))))
 
 ; One layout per call. A generation is three scores, then one swarm:step!
 ; whose fitness returns those scores in population order, so the velocity
@@ -228,10 +339,12 @@
        (let* ((specs (hash-ref job "specs" (list)))
               (rules (hash-ref job "rules" (hash)))
               (base-score (hash-ref job "base-score" 0.0))
-              (nudged (model-obstacle-nudged specs (swarm:best)))
-              (nscore (if (string? nudged) (model-obstacle-score nudged rules) 0.0)))
+              (band (hash-ref job "band" 0))
+              (nudged (model-obstacle-nudged specs (swarm:best) band))
+              (nscore (if (string? nudged) (model-obstacle-score nudged rules) 0.0))
+              (nvalue (if (string? nudged) (model-obstacle-value nudged rules) 0.0)))
          (list #t
-               (if (and (string? nudged) (> nscore base-score) (> nscore 0.0))
+               (if (and (string? nudged) (> nscore 0.0) (> nvalue base-score))
                  nudged
                  (if (> base-score 0.0) (hash-ref job "base" #f) #f)))))
       ((string=? phase "move")

@@ -423,3 +423,45 @@
 (expect "random-windows"
         (random-windows (fresh-seeds 3 (make-random (modulo (floor (monotonic-ms)) 2147483646)))))
 
+; A kept shape is the placement gene. The blank still has none, so the
+; traces above stay. A zig, a stagger, or a switch leaves a single file.
+(define (shaped name)
+  (hash "left" 0.34 "center" 0.33 "right" 0.33
+        "mix" 0.55 "density" 0.55 "arc" 0.34
+        "knob" 0 "prev" #f "force" "" "shape" name))
+
+(define zig-kept (lay-text flat 0 7 (shaped "zig")))
+(define stagger-kept (lay-text flat 0 7 (shaped "stagger")))
+(define switch-kept (lay-text flat 0 7 (shaped "switch")))
+
+(define (spread-lay? ps)
+  (and (>= (ncoins ps) 4)
+       (>= (coin-used ps) 2)
+       (not (same-lane? ps))
+       (coin-clear? ps)
+       (coin-reachable? ps pace8)))
+
+(expect "shape-blank" (string=? (hash-ref blank "shape" "x") ""))
+(expect "shape-zig" (spread-lay? zig-kept))
+(expect "shape-stagger" (spread-lay? stagger-kept))
+(expect "shape-switch" (spread-lay? switch-kept))
+
+(define (fork-has-zig? rows)
+  (let loop ((xs rows))
+    (if (null? xs)
+      #f
+      (if (and (string=? (hash-ref (car xs) "why" "") "shape")
+               (string=? (hash-ref (hash-ref (car xs) "params" blank) "shape" "") "zig"))
+        #t
+        (loop (cdr xs))))))
+
+(expect "shape-fork" (fork-has-zig? (coin-forks blank "keen" 0)))
+(expect "shape-rank"
+        (and (> (coin-fork-rank #t 0.7 "shape" zig-kept)
+                (coin-fork-rank #t 0.7 "lanes" zig-kept))
+             (= (coin-fork-rank #f 0.7 "shape" zig-kept) 0.0)))
+
+(define shaped-state (coin-keep blank (hash "params" (shaped "zig") "knob" 1)))
+(expect "shape-kept" (string=? (hash-ref shaped-state "shape" "") "zig"))
+(expect "shape-undo" (string=? (hash-ref (coin-undo shaped-state) "shape" "") ""))
+

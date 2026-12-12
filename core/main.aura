@@ -3349,10 +3349,10 @@
       #f)
     row)))
 
-; Coin lanes, pattern mix, density, and arc probability. Up to three
-; knobs are scored beside the tick. Only the better one is installed,
-; and only after its snapshot is put back. A collapsed lane weight, or
-; a coin sitting in an obstacle, rolls back.
+; Coin lanes, pattern mix, density, arc, and one placement shape.
+; Up to three knob steps plus that shape are scored beside the tick.
+; Only the better one is installed, and only after its snapshot is put
+; back. A collapsed lane weight, or a coin sitting in an obstacle, rolls back.
 (define (coin-score-rows cands pace engage)
   (let loop ((xs cands) (acc (list)))
     (if (or (not (pair? xs)) (null? xs))
@@ -3365,7 +3365,7 @@
              (fair (string=? (hash-ref audit "kind" "") "KEEP"))
              (fit (hash-ref audit "fit" 0.0)))
         (loop (cdr xs)
-              (cons (hash "score" (if fair (+ 1.0 (if (number? fit) fit 0.0)) 0.0)
+              (cons (hash "score" (coin-fork-rank fair fit (hash-ref row "why" "") road)
                           "fair" fair
                           "params" params
                           "why" why
@@ -3445,7 +3445,7 @@
          (why (hash-ref audit "why" "trial"))
          (fair (string=? (hash-ref audit "kind" "") "KEEP"))
          (fit (hash-ref audit "fit" 0.0)))
-    (hash "score" (if fair (+ 1.0 (if (number? fit) fit 0.0)) 0.0)
+    (hash "score" (coin-fork-rank fair fit (hash-ref cand "why" "") road)
           "fair" fair
           "params" params
           "why" why

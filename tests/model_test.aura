@@ -100,6 +100,48 @@
                        (and ok (equal? (model-obstacle seed band index rules)
                                        (slice-obstacle seed band index)))))))))
 
+; Offset 0 keeps a one-lane run. A turn moves crates and toys onto
+; different lanes. Band 0's first crate stays centre. The raw score of
+; a fair row stays above 0; the bonus is only the search rank.
+(define row-specs
+  (list (list "ground" 8.0)
+        (list "block" 1.0 1.0 "stump")
+        (list "block" 1.0 1.0 "crate")
+        (list "flyer" "plane" 1.0 0.7)
+        (list "hurdle" 0.4 0.7 "log")
+        (list "ground" 8.0)))
+
+(define (lane-list specs)
+  (let loop ((ss specs) (acc (list)))
+    (if (null? ss)
+      (reverse acc)
+      (let ((sp (car ss)))
+        (loop (cdr ss)
+              (if (and (pair? sp)
+                       (or (string=? (car sp) "block") (string=? (car sp) "flyer")))
+                (cons (if (string=? (car sp) "block")
+                        (list-ref-or sp 1 -1.0)
+                        (list-ref-or sp 2 -1.0))
+                      acc)
+                acc))))))
+
+(define kept-lanes (lane-list (model-spread row-specs -0.9 1)))
+(define spun-lanes (lane-list (model-spread row-specs 0.8 1)))
+(define teach (model-spread row-specs 0.8 0))
+
+(show "spread"
+      (bit (and (equal? kept-lanes (list 1.0 1.0 1.0))
+                (pair? spun-lanes)
+                (pair? (cdr spun-lanes))
+                (not (= (car spun-lanes) (car (cdr spun-lanes))))
+                (= (model-spread-bonus (model-spread row-specs -0.9 1)) 0.0)
+                (> (model-spread-bonus (model-spread row-specs 0.8 1)) 0.0)
+                (= (list-ref-or (car (cdr teach)) 1 -1.0) 1.0)
+                (> (model-obstacle-score
+                     "(seq (ground 8) (block 1 1 stump) (block 1 1 crate) (ground 8))"
+                     rules)
+                   0.0))))
+
 (define (slice-world seed)
   (let loop ((r (edsl-evolve-start pool seed)) (n 0))
     (if (car r)

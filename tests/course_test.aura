@@ -159,6 +159,45 @@
                        (table-styled? 3) (table-styled? 4))
                 1 0))
 
+; A crate and the next toy do not share a lane. Band 0's first crate
+; stays on the centre, which is the step-off lesson.
+(define (spec-lane sp)
+  (cond
+    ((and (pair? sp) (string=? (car sp) "block")) (list-ref-or sp 1 #f))
+    ((and (pair? sp) (string=? (car sp) "flyer")) (list-ref-or sp 2 #f))
+    (else #f)))
+
+(define (row-spread? row)
+  (let loop ((ss row) (prev #f) (ok #t))
+    (if (or (null? ss) (not ok))
+      ok
+      (let ((lane (spec-lane (car ss))))
+        (if (not (number? lane))
+          (loop (cdr ss) prev ok)
+          (loop (cdr ss) lane (or (not (number? prev)) (not (= lane prev)))))))))
+
+(define (table-spread? band)
+  (let loop ((rows (pattern-table band)))
+    (if (null? rows)
+      #t
+      (and (row-spread? (car rows)) (loop (cdr rows))))))
+
+(define (band0-centre?)
+  (let loop ((rows patterns-0))
+    (if (null? rows)
+      #t
+      (let scan ((ss (car rows)))
+        (if (null? ss)
+          #f
+          (if (and (pair? (car ss)) (string=? (car (car ss)) "block"))
+            (and (= (list-ref-or (car ss) 1 -1.0) 1.0) (loop (cdr rows)))
+            (scan (cdr ss))))))))
+
+(show "spread" (if (and (table-spread? 0) (table-spread? 1) (table-spread? 2)
+                        (table-spread? 3) (table-spread? 4)
+                        (band0-centre?))
+                 1 0))
+
 (define (worth-show k y near base pressure expect)
   (show k (if (= (coin-risk-worth y near base pressure) expect) 1 0)))
 
