@@ -1,6 +1,6 @@
 // Pure portal state: sanitize offers, lane/key picks, active chips.
 import assert from "node:assert/strict";
-import { activeChips, keyPick, lanePick, offerCards } from "../web/lawsui.mjs";
+import { activeChips, keyPick, lanePick, offerCards, trailRows } from "../web/lawsui.mjs";
 
 const good = {
   cards: [
@@ -25,4 +25,14 @@ assert.equal(chips.length, 1);
 assert.equal(chips[0].label, "磁铁");
 assert.equal(chips[0].ttl, 2);
 assert.deepEqual(activeChips(null), []);
+const trail = trailRows([
+  { kind: "KEEP", arm: "laws", cue: "磁铁 · 云朵收藏家", snap: { level: 3, laws: [{ id: "magnet.2.1", ttl: 2 }] } },
+  { kind: "KEEP", arm: "run", cue: "x", snap: {} },
+  { kind: "ROLLBACK", arm: "laws", cue: "y", snap: {} },
+], "zh");
+assert.equal(trail.length, 1);
+assert.equal(trail[0].level, 3);
+assert.equal(trail[0].label, "磁铁");
+assert.equal(trail[0].icon, "magnet");
+assert.equal(trailRows(null).length, 0);
 console.log("laws ui ok");
