@@ -1,0 +1,231 @@
+; How a tossed popper looks, bounces, and when it bursts.
+; The blank is the piece the course already throws: hop 2.8, spring
+; 0.7, fuse 1.05, look 0. One gene moves at a time. A proposal that
+; the snapshot cannot meet is not a keeper. The live hash is written
+; only after evo:trial KEEP, by the caller.
+(require "lib/phys")
+
+(define BOMB-HOP-LO 1.9)
+(define BOMB-HOP-HI 3.9)
+(define BOMB-HOP-STEP 0.35)
+(define BOMB-SPRING-LO 0.52)
+(define BOMB-SPRING-HI 0.86)
+(define BOMB-SPRING-STEP 0.06)
+(define BOMB-FUSE-LO 0.72)
+(define BOMB-FUSE-HI 1.45)
+(define BOMB-FUSE-STEP 0.12)
+
+(define (bomb-get h k d)
+  (if (hash? h) (hash-ref h k d) d))
+
+(define (bomb-num h k d)
+  (let ((v (bomb-get h k #f)))
+    (if (number? v) (exact->inexact v) d)))
+
+(define (bomb-blank)
+  (hash "hop" 2.8 "spring" 0.7 "fuse" 1.05 "style" 0.0
+        "knob" 0 "prev" #f))
+
+(define (bomb-near? a b)
+  (let ((d (- a b)))
+    (< (if (< d 0.0) (- 0.0 d) d) 0.0001)))
+
+(define (bomb-apart? a b)
+  (not (bomb-near? a b)))
+
+(define (bomb-clamp x lo hi)
+  (if (< x lo) lo (if (> x hi) hi x)))
+
+(define (bomb-style h)
+  (let ((n (bomb-num h "style" 0.0)))
+    (if (< n 0.5) 0.0 (if (< n 1.5) 1.0 2.0))))
+
+(define (bomb-style-ok? n)
+  (and (number? n)
+       (or (bomb-near? n 0.0) (bomb-near? n 1.0) (bomb-near? n 2.0))))
+
+(define (bomb-pack hop spring fuse style knob prev)
+  (hash "hop" hop "spring" spring "fuse" fuse
+        "style" (exact->inexact style)
+        "knob" knob "prev" prev))
+
+(define (bomb-hop h) (bomb-num h "hop" 2.8))
+(define (bomb-spring h) (bomb-num h "spring" 0.7))
+(define (bomb-fuse h) (bomb-num h "fuse" 1.05))
+
+(define (bomb-bounds? params)
+  (let ((hop (bomb-hop params))
+        (spring (bomb-spring params))
+        (fuse (bomb-fuse params))
+        (style (bomb-get params "style" 0.0)))
+    (and (>= hop BOMB-HOP-LO) (<= hop BOMB-HOP-HI)
+         (>= spring BOMB-SPRING-LO) (<= spring BOMB-SPRING-HI)
+         (>= fuse BOMB-FUSE-LO) (<= fuse BOMB-FUSE-HI)
+         (bomb-style-ok? style))))
+
+(define (bomb-gene-changes a b)
+  (+ (if (bomb-apart? (bomb-hop a) (bomb-hop b)) 1 0)
+     (if (bomb-apart? (bomb-spring a) (bomb-spring b)) 1 0)
+     (if (bomb-apart? (bomb-fuse a) (bomb-fuse b)) 1 0)
+     (if (bomb-apart? (bomb-style a) (bomb-style b)) 1 0)))
+
+(define (bomb-same? a b)
+  (= (bomb-gene-changes a b) 0))
+
+(define (bomb-static-why state proposal)
+  (cond
+    ((not (bomb-bounds? proposal)) "bounds")
+    ((= (bomb-gene-changes state proposal) 0) "hold")
+    ((> (bomb-gene-changes state proposal) 1) "step")
+    (else "")))
+
+; Two bumps ease the toy. A clean level makes it livelier. The opening
+; form stays put, the same way a coin spread waits for a real level.
+(define (bomb-mood played bumps)
+  (let ((p (if (and (number? played) (>= played 1)) played 0))
+        (n (if (and (number? bumps) (> bumps 0)) bumps 0)))
+    (cond
+      ((< p 1) "hold")
+      ((>= n 2) "gentle")
+      ((= n 0) "keen")
+      (else "hold"))))
+
+(define (bomb-with state hop spring fuse style)
+  (bomb-pack hop spring fuse style (bomb-get state "knob" 0) (bomb-get state "prev" #f)))
+
+(define (bomb-try-scalar state mood key lo hi step)
+  (let* ((cur (bomb-num state key (if (string=? key "hop") 2.8 (if (string=? key "fuse") 1.05 0.7))))
+         (delta (if (string=? mood "gentle")
+                  (if (string=? key "fuse") step (- 0.0 step))
+                  (if (string=? key "fuse") (- 0.0 step) step)))
+         (next-v (bomb-clamp (+ cur delta) lo hi))
+         (hop (if (string=? key "hop") next-v (bomb-hop state)))
+         (spring (if (string=? key "spring") next-v (bomb-spring state)))
+         (fuse (if (string=? key "fuse") next-v (bomb-fuse state)))
+         (next (bomb-with state hop spring fuse (bomb-style state))))
+    (if (and (bomb-bounds? next) (bomb-apart? cur next-v))
+      next
+      #f)))
+
+; Keen walks the looks forward. Gentle walks back toward the round one,
+; and a round one stays put.
+(define (bomb-next-style cur mood)
+  (let ((n (bomb-style (hash "style" cur))))
+    (if (string=? mood "gentle")
+      (if (< n 0.5) 0.0 (if (< n 1.5) 0.0 1.0))
+      (if (< n 0.5) 1.0 (if (< n 1.5) 2.0 0.0)))))
+
+(define (bomb-try-style state mood)
+  (let* ((cur (bomb-style state))
+         (next-v (bomb-next-style cur mood))
+         (next (bomb-with state (bomb-hop state) (bomb-spring state) (bomb-fuse state) next-v)))
+    (if (and (bomb-bounds? next) (bomb-apart? cur next-v))
+      next
+      #f)))
+
+(define (bomb-knob-name k)
+  (cond ((= k 0) "hop") ((= k 1) "spring") ((= k 2) "fuse") (else "style")))
+
+(define (bomb-attempt state mood slot)
+  (cond
+    ((= slot 0) (bomb-try-scalar state mood "hop" BOMB-HOP-LO BOMB-HOP-HI BOMB-HOP-STEP))
+    ((= slot 1) (bomb-try-scalar state mood "spring" BOMB-SPRING-LO BOMB-SPRING-HI BOMB-SPRING-STEP))
+    ((= slot 2) (bomb-try-scalar state mood "fuse" BOMB-FUSE-LO BOMB-FUSE-HI BOMB-FUSE-STEP))
+    (else (bomb-try-style state mood))))
+
+; Up to four genes, starting at the knob the last keep left. The first
+; fair one is the one a tie keeps. The live state is not written.
+(define (bomb-forks state mood knob)
+  (let ((start (if (and (number? knob) (>= knob 0)) (floor knob) 0)))
+    (let loop ((k 0) (acc (list)))
+      (if (or (>= k 4) (>= (length acc) 4))
+        (reverse acc)
+        (let* ((slot (modulo (+ start k) 4))
+               (params (bomb-attempt state mood slot)))
+          (loop (+ k 1)
+                (if params
+                  (cons (hash "params" params
+                              "why" (bomb-knob-name slot)
+                              "knob" (modulo (+ slot 1) 4))
+                        acc)
+                  acc)))))))
+
+(define (bomb-keep state step)
+  (let ((params (hash-ref step "params" state)))
+    (bomb-pack (bomb-hop params) (bomb-spring params) (bomb-fuse params)
+               (bomb-style params)
+               (hash-ref step "knob" 0)
+               (bomb-pack (bomb-hop state) (bomb-spring state) (bomb-fuse state)
+                          (bomb-style state) (bomb-get state "knob" 0) #f))))
+
+(define (bomb-undo state)
+  (let ((prev (bomb-get state "prev" #f)))
+    (if (not (hash? prev))
+      state
+      (bomb-pack (bomb-hop prev) (bomb-spring prev) (bomb-fuse prev)
+                 (bomb-style prev) (bomb-get prev "knob" 0) #f))))
+
+(define (bomb-blob params)
+  (string-append
+    (number->string (exact->inexact (bomb-hop params))) " "
+    (number->string (exact->inexact (bomb-spring params))) " "
+    (number->string (exact->inexact (bomb-fuse params))) " "
+    (number->string (exact->inexact (bomb-style params)))))
+
+(define bomb-rules (rules-of 32.0 11.2 5.0 0.48 0.12 0.12))
+
+(define (bomb-hit p q)
+  (let ((r (collide p (list q) bomb-rules)))
+    (car (cdr (cdr r)))))
+
+; The runner starts outside the arm. The fuse waits until they are
+; close, then the burst has to still be there when they reach it.
+; A jump clears that burst, another lane misses it, a slide does not.
+; The body has to have bounced at least once, and not left the road.
+(define (bomb-trace params pace)
+  (let ((dt PHYS-DT)
+        (ground (list (piece 1.0 0.0 80.0 0.45 0.0)))
+        (use (if (and (number? pace) (> pace 0.1)) pace 8.0))
+        (q0 (pop-make 30.0 1.0 params)))
+    (let loop ((i 0) (q q0) (px 10.0) (peak 0.0) (lands 0) (boom 240))
+      (if (or (>= i 240) (not (= (piece-k q) 9.0)))
+        (hash "hit" #f "peak" peak "lands" lands "frame" 240 "boom" boom)
+        (let ((q2 (step-one-pop q px dt ground))
+              (vy (piece-nth q 8 0.0)))
+          (if (> (piece-nth q2 6 0.0) 0.5)
+            (let ((when (if (>= boom 240) i boom)))
+              (if (string=? (bomb-hit (make-player px) q2) "bump")
+                (hash "hit" #t "peak" peak "lands" lands "frame" i "boom" when "px" px "blast" q2)
+                (loop (+ i 1) q2 (+ px (* use dt)) peak lands when)))
+            (let ((vy2 (piece-nth q2 8 0.0))
+                  (y2 (piece-y q2)))
+              (loop (+ i 1) q2 (+ px (* use dt))
+                    (if (> y2 peak) y2 peak)
+                    (if (and (< vy 0.0) (> vy2 0.5)) (+ lands 1) lands)
+                    boom))))))))
+
+(define (bomb-fair? params pace)
+  (let ((tr (bomb-trace params pace)))
+    (and (hash-ref tr "hit" #f)
+         (>= (hash-ref tr "lands" 0) 1)
+         (> (hash-ref tr "peak" 0.0) 1.55)
+         (< (hash-ref tr "peak" 0.0) 3.6)
+         (let ((px (hash-ref tr "px" 0.0))
+               (blast (hash-ref tr "blast" #f)))
+           (and (pair? blast)
+                (string=? (bomb-hit (pset (make-player px) 1 1.4) blast) "ok")
+                (string=? (bomb-hit (pset (pset (make-player px) 9 0.0) 10 -1.8) blast) "ok")
+                (string=? (bomb-hit (press-slide (make-player px)) blast) "bump"))))))
+
+; Fair rows share one score. fork-choose keeps the earlier row, which
+; is the gene this clear was due to try. An unfair row cannot win.
+(define (bomb-fork-rank fair)
+  (if fair 1.0 0.0))
+
+(define (bomb-consider state proposal pace)
+  (let ((why (bomb-static-why state proposal)))
+    (if (not (string=? why ""))
+      (hash "kind" "ROLLBACK" "why" why "fit" 0.0)
+      (if (bomb-fair? proposal pace)
+        (hash "kind" "KEEP" "why" "fair" "fit" 1.0)
+        (hash "kind" "ROLLBACK" "why" "meet" "fit" 0.0)))))

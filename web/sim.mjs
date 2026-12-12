@@ -284,6 +284,7 @@ function nudgeFlyers(pieces, dt) {
 
 // Kind 9 is a popper. Twin of step-poppers in lib/phys.aura.
 // phase, approach speed, vy, fuse sit at [6] [7] [8] [9].
+// Look is [10] and bounce is [11]. Missing ones stay the round body and POP_BOUNCE.
 const POP_G = 16;
 const POP_BOUNCE = 0.7;
 const POP_MIN = 2.4;
@@ -307,6 +308,7 @@ function stepPoppers(pieces, p, dt) {
     }
     const vx = q.length > 7 ? q[7] : 0;
     const vy0 = q.length > 8 ? q[8] : 0;
+    const bounce = q.length > 11 && q[11] > 0 ? q[11] : POP_BOUNCE;
     const x = q[1] - vx * dt;
     const vy = vy0 - POP_G * dt;
     let y = q[4] + vy * dt;
@@ -314,7 +316,7 @@ function stepPoppers(pieces, p, dt) {
     const floor = roadHeight(x, pieces);
     if (y < floor) {
       y = floor;
-      vy1 = Math.max(POP_MIN, -vy * POP_BOUNCE);
+      vy1 = Math.max(POP_MIN, -vy * bounce);
     }
     const ahead = x - px;
     const close = ahead <= POP_ARM && x + q[2] > px - 1;

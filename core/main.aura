@@ -30,6 +30,22 @@
           (set! coin-params (coin-blank))
           coin-params)))))
 
+; The tossed popper. Blank numbers are the piece the course already
+; throws. Loaded with the road so the first toss can read them.
+(define bomb-params #f)
+(define bombs-on #f)
+(define (load-bombs!)
+  (if bombs-on
+    bomb-params
+    (begin
+      (require "lib/bombs")
+      (set! bombs-on #t)
+      (if (hash? bomb-params)
+        bomb-params
+        (begin
+          (set! bomb-params (bomb-blank))
+          bomb-params)))))
+
 (define (load-fast!)
   (require "lib/fence")
   (boot-note! 8 "正在启动")
@@ -70,6 +86,7 @@
   ; One require here, before the port opens. A second require on the
   ; first chunk compiles the module again.
   (load-coins!)
+  (load-bombs!)
   (boot-note! 92 "花园马上就好"))
 (load-fast!)
 (define grade-now "(grade city (contrast-pair player track (saturate 0.94 (base city))))")
@@ -1436,12 +1453,15 @@
     ;; The coin spread step is a fairness trial when it moves. Queue it
     ;; with the roster restyle so neither lands on the crossing frame; the
     ;; drainer runs one per tick after the gate. Same KEEP/ROLLBACK verdict,
-    ;; a tick or two later. An unpinned clear also queues one world step:
+    ;; a tick or two later. The popper's look, bounce, and fuse are the
+    ;; same kind of queue: one gene a tick, off this crossing frame.
+    ;; An unpinned clear also queues one world step:
     ;; a place, a mood, and a weather, or a recombined child.
     ;; queue-chase! only arms the sliced autopilot (no trial here), so it
     ;; stays inline.
     (let ((gate-pace speed-now)
           (jobs (list (lambda () (consider-coins! played bumps got-coins got-swaps near gate-pace))
+                      (lambda () (consider-bombs! played bumps gate-pace))
                       (lambda () (roster-evolve! "Level clear")))))
       (set! gate-followups
             (append gate-followups
@@ -1643,7 +1663,7 @@
          (id next-id)
          (x0 next-x)
          (x1 (+ next-x span))
-         (toss (popper-for id x0 span pressure-now))
+         (toss (popper-for id x0 span pressure-now bomb-params))
          (rival (rival-for-chunk x0 x1))
          (with (append placed
                        (if toss (list toss) (list))
@@ -1905,6 +1925,8 @@
   (load-coins!)
   (coin-reset-course!)
   (set! coin-params (coin-blank))
+  (load-bombs!)
+  (set! bomb-params (bomb-blank))
   (set! level-streak 0)
   (set! pressure-now 1)
   (set! skill-seen 0.0)
@@ -3485,6 +3507,110 @@
                                                    pace)))
              gate-followups))
      #t)))
+
+(define (bomb-cue why)
+  (cond
+    ((string=? why "hop") "跳法变了")
+    ((string=? why "spring") "弹法变了")
+    ((string=? why "fuse") "起爆变了")
+    ((string=? why "style") "样子变了")
+    (else "还是原来的")))
+
+; One fork a tick. The snapshot says whether that gene still meets the
+; runner. The trial itself only checks the token, after the sim is done.
+(define (bomb-apply-choice! rows)
+  (if (or (not (pair? rows)) (null? rows))
+    #f
+    (let* ((best (fork-choose rows))
+           (winner (if (hash? best) best (car rows)))
+           (fair (hash-ref winner "fair" #f))
+           (why (hash-ref winner "why" "trial"))
+           (label (hash-ref winner "label" "hop"))
+           (params (hash-ref winner "params" bomb-params))
+           (token (bomb-blob params))
+           (cand (evo:candidate label
+                                (hash "id" (string-append "b" (int-str level-n))
+                                      "target" "rule-pop")))
+           (trial (fork-wrap
+                    (lambda ()
+                      (open-trial cand
+                        (fork-spec token
+                          (lambda (seen)
+                            (hash "status" "ok"
+                                  "objectives"
+                                  (hash "fair" (fork-fair seen token fair))
+                                  "constraints"
+                                  (hash "budget" 0.0
+                                        "geometry" 0.0
+                                        "reachable" (if fair 0.0 1.0)
+                                        "safe" 0.0)
+                                  "behavior"
+                                  (hash "band" (exact->inexact band)
+                                        "fuse" (exact->inexact (bomb-fuse params)))))))))))
+      (if (trial-later? trial)
+        (begin
+          (set! gate-followups
+            (append gate-followups (list (lambda () (bomb-apply-choice! rows)))))
+          #f)
+        (if (trial-busy? trial)
+          #f
+          (begin
+            (if (or (not fair)
+                    (not trial)
+                    (not (evo:trial-ok? trial))
+                    (not (evo:feasible? trial)))
+              (note! "ROLLBACK" (if (string=? why "") "trial" why) "pop"
+                     (bomb-cue label) "pop")
+              (begin
+                (set! bomb-params
+                      (bomb-keep bomb-params
+                                 (hash "moved" #t
+                                       "why" label
+                                       "knob" (hash-ref winner "knob" 0)
+                                       "params" params)))
+                (note-fork! (note! "KEEP" label "pop"
+                                   (bomb-cue label) "pop")
+                            (> (length rows) 1))))
+            (release-slot!)
+            #t))))))
+
+(define (bomb-fork-row cand pace)
+  (let* ((params (hash-ref cand "params" bomb-params))
+         (audit (bomb-consider bomb-params params pace))
+         (fair (string=? (hash-ref audit "kind" "") "KEEP")))
+    (hash "score" (bomb-fork-rank fair)
+          "fair" fair
+          "params" params
+          "why" (hash-ref audit "why" "trial")
+          "label" (hash-ref cand "why" "hop")
+          "knob" (hash-ref cand "knob" 0))))
+
+(define (bomb-score-rest! cands acc pace)
+  (if (or (not (pair? cands)) (null? cands))
+    (bomb-apply-choice! (reverse acc))
+    (let ((row (bomb-fork-row (car cands) pace)))
+      (set! gate-followups
+        (cons (lambda () (bomb-score-rest! (cdr cands) (cons row acc) pace))
+              gate-followups))
+      #t)))
+
+; Hold on the opening form and after a single bump. A clean level or a
+; rough one queues the genes. Nothing here writes bomb-params.
+(define (consider-bombs! played bumps pace-now)
+  (load-bombs!)
+  (let ((pace (if (and (number? pace-now) (> pace-now 0.1)) pace-now 8.0))
+        (mood (bomb-mood played bumps))
+        (knob (bomb-get bomb-params "knob" 0)))
+    (if (string=? mood "hold")
+      #f
+      (let ((forks (bomb-forks bomb-params mood knob)))
+        (if (or (not (pair? forks)) (null? forks))
+          #f
+          (begin
+            (set! gate-followups
+              (cons (lambda () (bomb-score-rest! forks (list) pace))
+                    gate-followups))
+            #t))))))
 
 (define (consider-coins! played bumps coins swaps near . rest)
   (load-coins!)
@@ -6259,6 +6385,7 @@
         "banner-id" banner-id "banner-kind" banner-kind
         "banner-text" banner-text "banner-gain" banner-gain
         "chase" chase "recent" chase-recent "spread" coin-params
+        "pop" bomb-params
         "card-phase" card-phase "hold-phase" hold-phase
         "primer-phase" primer-phase
         "dream-phase" dream-phase "chase-phase" chase-phase
@@ -6339,6 +6466,9 @@
   (load-coins!)
   (set! coin-params (let ((row (hash-ref saved "spread" #f)))
                       (if (and (hash? row) (coin-bounds? row)) row (coin-blank))))
+  (load-bombs!)
+  (set! bomb-params (let ((row (hash-ref saved "pop" #f)))
+                      (if (and (hash? row) (bomb-bounds? row)) row (bomb-blank))))
   (set! card-phase (hash-ref saved "card-phase"))
   (set! primer-phase (hash-ref saved "primer-phase"))
   (set! hold-phase (hash-ref saved "hold-phase"))

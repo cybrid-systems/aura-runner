@@ -1,0 +1,109 @@
+; Popper genes. The blank piece stays the ten-field toss. A look, a
+; bounce, and a fuse are kept only when the snapshot still meets.
+(require "lib/bombs")
+
+(define (expect name ok)
+  (display name)
+  (display " ")
+  (display (if ok 1 0))
+  (newline)
+  (if ok #t (error (string-append "bomb: " name))))
+
+(define blank (bomb-blank))
+(define ground (list (piece 1.0 0.0 80.0 0.45 0.0)))
+(define literal (piece 9.0 20.0 0.64 0.64 1.85 1.0 0.0 3.6 2.8 1.05))
+(define born (pop-make 20.0 1.0 blank))
+(define stepped-l (step-one-pop literal 1.0 PHYS-DT ground))
+(define stepped-b (step-one-pop born 1.0 PHYS-DT ground))
+
+(expect "blank-len" (= (length born) 10))
+(expect "blank-vy" (bomb-near? (piece-nth born 8 0.0) 2.8))
+(expect "blank-fuse" (bomb-near? (piece-nth born 9 0.0) 1.05))
+(expect "blank-step"
+        (and (= (length stepped-b) 10)
+             (bomb-near? (piece-x stepped-l) (piece-x stepped-b))
+             (bomb-near? (piece-y stepped-l) (piece-y stepped-b))))
+
+(define tossed (popper-for 0 0.0 40.0 1 blank))
+(expect "toss-blank"
+        (and tossed (= (length tossed) 10) (= (piece-lane tossed) 1.0)
+             (> (piece-x tossed) 36.0) (< (piece-x tossed) 38.0)))
+
+(define styled (bomb-with blank 2.8 0.8 1.05 1.0))
+(define shell (pop-make 16.0 1.0 styled))
+(define shell-step (step-one-pop shell 1.0 PHYS-DT ground))
+(define shell-blast (step-one-pop (piece 9.0 16.0 0.64 0.64 1.85 1.0 0.0 3.6 2.8 0.01 1.0 0.8)
+                                  10.0 PHYS-DT ground))
+(expect "style-kept"
+        (and (= (length shell) 12)
+             (bomb-near? (piece-nth shell-step 10 0.0) 1.0)
+             (bomb-near? (piece-nth shell-step 11 0.0) 0.8)))
+(expect "style-blast"
+        (and (> (piece-nth shell-blast 6 0.0) 0.5)
+             (> (piece-h shell-blast) 1.0)
+             (bomb-near? (piece-nth shell-blast 10 -1.0) 1.0)
+             (bomb-near? (piece-nth shell-blast 11 -1.0) 0.8)))
+
+(expect "mood-hold" (string=? (bomb-mood 0 0) "hold"))
+(expect "mood-keen" (string=? (bomb-mood 1 0) "keen"))
+(expect "mood-gentle" (string=? (bomb-mood 2 2) "gentle"))
+
+(define forks (bomb-forks blank "keen" 0))
+(define (fork-why rows name)
+  (let loop ((xs rows))
+    (if (or (not (pair? xs)) (null? xs))
+      #f
+      (if (and (hash? (car xs)) (string=? (hash-ref (car xs) "why" "") name))
+        #t
+        (loop (cdr xs))))))
+(expect "forks"
+        (and (pair? forks) (<= (length forks) 4) (fork-why forks "hop") (fork-why forks "style")))
+(expect "untouched" (bomb-same? blank (bomb-blank)))
+
+(define hop-row (car forks))
+(define hop-params (hash-ref hop-row "params" blank))
+(expect "one-gene"
+        (and (string=? (hash-ref hop-row "why" "") "hop")
+             (bomb-apart? (bomb-hop hop-params) 2.8)
+             (bomb-near? (bomb-spring hop-params) 0.7)
+             (bomb-near? (bomb-fuse hop-params) 1.05)
+             (bomb-near? (bomb-style hop-params) 0.0)))
+
+(expect "bounds-fuse" (not (bomb-bounds? (bomb-with blank 2.8 0.7 0.05 0.0))))
+(expect "bounds-two"
+        (string=? (bomb-static-why blank (bomb-with blank 3.15 0.76 1.05 0.0)) "step"))
+
+(define (fair-row? row pace)
+  (string=? (hash-ref (bomb-consider blank (hash-ref row "params" blank) pace) "kind" "") "KEEP"))
+(define (forks-fair? rows pace)
+  (let loop ((xs rows))
+    (if (or (not (pair? xs)) (null? xs))
+      #t
+      (if (fair-row? (car xs) pace)
+        (loop (cdr xs))
+        #f))))
+(expect "keen-fair" (forks-fair? forks 8.0))
+(expect "gentle-fair" (forks-fair? (bomb-forks blank "gentle" 0) 8.0))
+
+(define blank-tr (bomb-trace blank 8.0))
+(define hop-tr (bomb-trace hop-params 8.0))
+(define fuse-params (bomb-with blank 2.8 0.7 0.93 0.0))
+(define fuse-tr (bomb-trace fuse-params 8.0))
+(define style-params (bomb-with blank 2.8 0.7 1.05 1.0))
+(define style-tr (bomb-trace style-params 8.0))
+(expect "blank-meet" (bomb-fair? blank 8.0))
+(expect "hop-higher" (> (hash-ref hop-tr "peak" 0.0) (hash-ref blank-tr "peak" 0.0)))
+(expect "fuse-sooner" (< (hash-ref fuse-tr "boom" 999) (hash-ref blank-tr "boom" 0)))
+(expect "style-same"
+        (and (= (hash-ref style-tr "boom" -1) (hash-ref blank-tr "boom" -2))
+             (bomb-near? (hash-ref style-tr "peak" 0.0) (hash-ref blank-tr "peak" 0.0))))
+
+(define kept (bomb-keep blank hop-row))
+(expect "kept-hop" (bomb-near? (bomb-hop kept) (bomb-hop hop-params)))
+(expect "undo" (bomb-near? (bomb-hop (bomb-undo kept)) 2.8))
+; A fast pace outruns the blank fuse, so the shorter fuse is the one that
+; still meets. A slow pace needs the longer fuse. The blank stays fair
+; at the opening pace.
+(expect "pace-12" (and (not (bomb-fair? blank 12.0)) (bomb-fair? fuse-params 12.0)))
+(expect "pace-6" (and (not (bomb-fair? blank 6.0))
+                      (bomb-fair? (bomb-with blank 2.8 0.7 1.17 0.0) 6.0)))

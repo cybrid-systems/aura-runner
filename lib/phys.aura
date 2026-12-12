@@ -31,7 +31,9 @@
 ;   Kind 8 flies toward the runner: each step subtracts speed from x.
 ;   Kind 9 is a popper the course tosses in. It is not a phrase. After
 ;   lane it keeps phase, approach speed, vy, and a fuse. It bounces
-;   toward the runner, then bursts on that one lane.
+;   toward the runner, then bursts on that one lane. Field 10 is a look
+;   and field 11 is the bounce. Missing ones are the round body and
+;   POP-BOUNCE, so a blank piece stays on the old trace.
 ;   lane -1 means every lane. kinds: 1 ground, 2 gap, 3 hurdle, 4 gate,
 ;   5 coin, 6 spring, 7 block (a crate you change lanes to avoid).
 ;   Kind 10 is a rival. It runs toward the hero on one lane, steps
@@ -605,8 +607,58 @@
 ; long enough. Later ids stay a short way down their own stretch.
 ; Pressure 0 skips more and tosses later. Pressure 3 and 4 allow the
 ; fifth id and bring the toss forward. Still one lane, still past 6 m.
+; A blank gene hash is the same piece as no hash: vx 3.6, vy 2.8, fuse
+; 1.05, and no look or bounce field.
+(define (pop-near? a b)
+  (let ((d (- a b)))
+    (< (if (< d 0.0) (- 0.0 d) d) 0.0001)))
+
+(define (pop-gene params key blank)
+  (if (not (hash? params))
+    blank
+    (let ((v (hash-ref params key #f)))
+      (if (number? v) (exact->inexact v) blank))))
+
+(define (pop-style-code params)
+  (let ((n (pop-gene params "style" 0.0)))
+    (if (< n 0.5) 0.0 (if (< n 1.5) 1.0 2.0))))
+
+; Fields after the fuse. A blank piece has none, so the next step writes
+; the same ten-field list the golden trace already has.
+(define (pop-tail q)
+  (let loop ((xs q) (n 0))
+    (if (or (not (pair? xs)) (null? xs))
+      (list)
+      (if (>= n 10) xs (loop (cdr xs) (+ n 1))))))
+
+(define (pop-bounce q)
+  (let ((v (piece-nth q 11 #f)))
+    (if (and (number? v) (> v 0.05) (< v 0.99))
+      (exact->inexact v)
+      POP-BOUNCE)))
+
+(define (pop-go x w h y lane phase vx vy fuse tail)
+  (if (or (not (pair? tail)) (null? tail))
+    (piece 9.0 x w h y lane phase vx vy fuse)
+    (piece 9.0 x w h y lane phase vx vy fuse (car tail) (car (cdr tail)))))
+
+(define (pop-make x lane params)
+  (let ((vy (pop-gene params "hop" 2.8))
+        (fuse (pop-gene params "fuse" 1.05))
+        (bounce (pop-gene params "spring" 0.7))
+        (style (pop-style-code params)))
+    (if (and (pop-near? vy 2.8) (pop-near? fuse 1.05)
+             (pop-near? bounce 0.7) (< style 0.5))
+      (piece 9.0 x POP-W POP-H 1.85 lane 0.0 3.6 2.8 1.05)
+      (if (and (< style 0.5) (pop-near? bounce 0.7))
+        (piece 9.0 x POP-W POP-H 1.85 lane 0.0 3.6 vy fuse)
+        (piece 9.0 x POP-W POP-H 1.85 lane 0.0 3.6 vy fuse style bounce)))))
+
 (define (popper-for id x0 span . rest)
-  (let ((pressure (if (and (pair? rest) (number? (car rest))) (pressure-band (car rest)) 1)))
+  (let ((pressure (if (and (pair? rest) (number? (car rest))) (pressure-band (car rest)) 1))
+        (params (if (and (pair? rest) (pair? (cdr rest)) (hash? (car (cdr rest))))
+                  (car (cdr rest))
+                  #f)))
     (if (< span (if (<= pressure 0) 16.0 12.0))
       #f
       (if (and (> id 0)
@@ -622,33 +674,37 @@
                (lane (if (= id 0) 1.0 (exact->inexact (modulo id 3)))))
           (if (< along 6.0)
             #f
-            (piece 9.0 (+ x0 along) POP-W POP-H 1.85 lane 0.0 3.6 2.8 1.05)))))))
+            (pop-make (+ x0 along) lane params)))))))
 
 (define (step-one-pop q px dt pieces)
   (let ((phase (piece-nth q 6 0.0))
         (fuse (piece-nth q 9 0.0))
-        (lane (piece-lane q)))
+        (lane (piece-lane q))
+        (tail (pop-tail q)))
     (if (> phase 0.5)
       (let ((left (- fuse dt)))
         (if (<= left 0.0)
           (piece 0.0 (piece-x q) (piece-w q) (piece-h q) 0.0 lane)
-          (piece 9.0 (piece-x q) (piece-w q) (piece-h q) (road-height (piece-x q) pieces) lane 1.0 0.0 0.0 left)))
+          (pop-go (piece-x q) (piece-w q) (piece-h q) (road-height (piece-x q) pieces)
+                  lane 1.0 0.0 0.0 left tail)))
       (let* ((vx (piece-nth q 7 0.0))
              (vy0 (piece-nth q 8 0.0))
+             (bounce (pop-bounce q))
              (x (- (piece-x q) (* vx dt)))
              (vy (- vy0 (* POP-G dt)))
              (y (+ (piece-y q) (* vy dt)))
              (floor (road-height x pieces))
              (landed (< y floor))
              (y1 (if landed floor y))
-             (vy1 (if landed (max POP-MIN (* (- 0.0 vy) POP-BOUNCE)) vy))
+             (vy1 (if landed (max POP-MIN (* (- 0.0 vy) bounce)) vy))
              (ahead (- x px))
              (close (and (<= ahead POP-ARM) (> (+ x (piece-w q)) (- px 1.0))))
              (fuse1 (if close (- fuse dt) fuse)))
         (if (<= fuse1 0.0)
           (let ((mid (+ x (* (piece-w q) 0.5))))
-            (piece 9.0 (- mid (* POP-BW 0.5)) POP-BW POP-BH (road-height x pieces) lane 1.0 0.0 0.0 POP-BLAST))
-          (piece 9.0 x (piece-w q) (piece-h q) y1 lane 0.0 vx vy1 fuse1))))))
+            (pop-go (- mid (* POP-BW 0.5)) POP-BW POP-BH (road-height x pieces)
+                    lane 1.0 0.0 0.0 POP-BLAST tail))
+          (pop-go x (piece-w q) (piece-h q) y1 lane 0.0 vx vy1 fuse1 tail))))))
 
 (define (step-poppers pieces player dt)
   (if (not (has-kind? pieces 9.0))
@@ -1248,30 +1304,32 @@
 (define (step-one-pop-slab q px dt slabs sn)
   (let ((phase (piece-nth q 6 0.0))
         (fuse (piece-nth q 9 0.0))
-        (lane (piece-lane q)))
+        (lane (piece-lane q))
+        (tail (pop-tail q)))
     (if (> phase 0.5)
       (let ((left (- fuse dt)))
         (if (<= left 0.0)
           (piece 0.0 (piece-x q) (piece-w q) (piece-h q) 0.0 lane)
-          (piece 9.0 (piece-x q) (piece-w q) (piece-h q)
-                 (slab-h (piece-x q) slabs sn) lane 1.0 0.0 0.0 left)))
+          (pop-go (piece-x q) (piece-w q) (piece-h q)
+                  (slab-h (piece-x q) slabs sn) lane 1.0 0.0 0.0 left tail)))
       (let* ((vx (piece-nth q 7 0.0))
              (vy0 (piece-nth q 8 0.0))
+             (bounce (pop-bounce q))
              (x (- (piece-x q) (* vx dt)))
              (vy (- vy0 (* POP-G dt)))
              (y (+ (piece-y q) (* vy dt)))
              (floor (slab-h x slabs sn))
              (landed (< y floor))
              (y1 (if landed floor y))
-             (vy1 (if landed (max POP-MIN (* (- 0.0 vy) POP-BOUNCE)) vy))
+             (vy1 (if landed (max POP-MIN (* (- 0.0 vy) bounce)) vy))
              (ahead (- x px))
              (close (and (<= ahead POP-ARM) (> (+ x (piece-w q)) (- px 1.0))))
              (fuse1 (if close (- fuse dt) fuse)))
         (if (<= fuse1 0.0)
           (let ((mid (+ x (* (piece-w q) 0.5))))
-            (piece 9.0 (- mid (* POP-BW 0.5)) POP-BW POP-BH (slab-h x slabs sn)
-                   lane 1.0 0.0 0.0 POP-BLAST))
-          (piece 9.0 x (piece-w q) (piece-h q) y1 lane 0.0 vx vy1 fuse1))))))
+            (pop-go (- mid (* POP-BW 0.5)) POP-BW POP-BH (slab-h x slabs sn)
+                    lane 1.0 0.0 0.0 POP-BLAST tail))
+          (pop-go x (piece-w q) (piece-h q) y1 lane 0.0 vx vy1 fuse1 tail))))))
 
 (define (step-poppers-slab pieces player dt slabs sn)
   (if (null? pieces)
