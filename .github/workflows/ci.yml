@@ -62,6 +62,7 @@ jobs:
           node --check web/music.mjs
           node --check web/main.mjs
           node --check web/evolver.mjs
+          node --check web/law.mjs
           node --check web/hearts.mjs
           node --check web/race.mjs
           node --check bridge/server.mjs
@@ -106,6 +107,7 @@ jobs:
           node --check scripts/check-i18n.mjs
           node --check scripts/check-evolver.mjs
           node --check scripts/check-style.mjs
+          node --check scripts/check-law.mjs
       - name: Physics parity with the Aura golden
         run: node scripts/check-sim.mjs
       - name: Feel table, tune rollback, and the twin trace
@@ -198,5 +200,7 @@ jobs:
         run: node scripts/check-idle.mjs
       - name: Style buckets are deterministic and optional
         run: node scripts/check-style.mjs
+      - name: World laws match the JS twin
+        run: node scripts/check-law.mjs
       - name: Ten minute run with a hung model call
         run: node scripts/check-play.mjs

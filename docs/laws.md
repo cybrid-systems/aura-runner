@@ -26,3 +26,40 @@ the rules, or the road.
 The tick path adds O(1) counters with `set!` on a flat list. It does not
 `hash-set!` a shared table. `reset-run!`, a restart, and a rewind all
 return the blank state.
+
+## Law EDSL (S2)
+
+`lib/law.aura` is the only source of law values. A card is data:
+
+```
+(law feather
+  (tier 2)
+  (rule gravity -4.0)
+  (rule jump 1.2)
+  (icon feather)
+  (tags air soft))
+```
+
+- The whitelist reader never eval's. Quotes, backslashes, newlines, and
+  `(define`, `(collide`, `(finish-step`, `(road-`, `(launch-jump` refuse
+  the whole form. The rules must match the archetype/tier table; an
+  unknown icon or tag, a bad tier, or a forged value refuses it.
+- Canonical id is `ARCHETYPE.TIER.1`. `light.1`, `double.1`, and
+  `magnet.1` are aliases for the ancestor cards and keep `cards-spec`
+  values (g 22, air 1, magnet 2.4) on any baseline.
+- The table has 10 archetypes, each three tiers: feather, boot, spring,
+  magnet, slide, cushion, pocket, bounce, plus the ancestors light and
+  double. Values live in one table; the ten faces are zh/en.
+- `law-compose` adds the deltas, applies the legacy absolute overrides,
+  then clamps: g 18–40, jump 9–16, slide 0.2–1.0, magnet 0–3, air 0–1,
+  pad 0–0.5, coyote/jump-buffer/slide-buffer 0.10–0.20. One slot per
+  archetype, highest tier wins, at most three slots in table order, so
+  the result is independent of input order.
+- `law-offer seed level bucket active band` uses `evolve-ant` over the
+  six style axes, then a seeded ordering for the other two archetypes.
+  `evolve-pso` sets the tier. Same inputs return the same three ids;
+  the first fits the bucket's strongest axis, the second prefers an
+  archetype not in `active`, and the third prefers different tags. A
+  deterministic fallback triple always exists.
+- `web/law.mjs` is the JS twin for parse/compose/face; `scripts/check-law.mjs`
+  compares 14 sets and all 30 ids against the Aura output.
