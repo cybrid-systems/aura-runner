@@ -55,6 +55,22 @@
   (let ((best (swarm:best)))
     (if (pair? best) best #f)))
 
+; A generation's fitness values, already computed in population order.
+; swarm:step! draws its velocity randoms only after every fitness call,
+; so handing those scores back in the same order keeps the child identical
+; to evolve-pso. The queue is replaced at the start of the step; a later
+; search does not see the previous scores. parallel stays off.
+(define *evolve-score-q* (list))
+
+(define (evolve-score-pop!)
+  (let ((s (if (pair? *evolve-score-q*) (car *evolve-score-q*) 0.0)))
+    (set! *evolve-score-q* (if (pair? *evolve-score-q*) (cdr *evolve-score-q*) (list)))
+    s))
+
+(define (evolve-score-step! scores)
+  (set! *evolve-score-q* (if (pair? scores) scores (list)))
+  (swarm:step! (lambda (ind) (evolve-score-pop!))))
+
 ; The nightly pheromone table only accepts these trail names. A new
 ; name makes hash-ref raise, so semantic ops are ranked through them
 ; and translated back. Seven is the whole table, so a longer list keeps

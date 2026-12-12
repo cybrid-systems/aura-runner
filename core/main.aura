@@ -88,6 +88,19 @@
      (begin (require "lib/evolve") (set! slow-step 4)))
     ((= slow-step 4)
      (begin (require "lib/wish") (set! slow-step 5)))
+    ; Sky, the archive, and the mix used to compile on the first clear.
+    ; That require sat inside the crossing tick. Load each one here,
+    ; and set the flag the later call checks, so the gate does not.
+    ((= slow-step 5)
+     (begin (require "lib/sky") (set! sky-on #t) (set! slow-step 6)))
+    ((= slow-step 6)
+     (begin
+       (require "lib/archive")
+       (set! world-archive (archive-blank))
+       (set! archive-on #t)
+       (set! slow-step 7)))
+    ((= slow-step 7)
+     (begin (require "lib/mix") (set! mix-on #t) (set! slow-step 8)))
     (else
      (begin
        (require "lib/voice")
@@ -96,7 +109,7 @@
        (require "lib/model")
        (set! edsl-pool (edsl-boot))
        (set! slow-mods #t)
-       (set! slow-step 6)))))
+       (set! slow-step 9)))))
 (define (load-slow!)
   (let loop ()
     (if slow-mods
@@ -1066,7 +1079,9 @@
       #t)))
 
 ; Install one local combination. Does not pin, so the next clear still
-; moves. A spoken city never reaches here.
+; moves. A spoken city never reaches here. The mix itself and the trial
+; are separate follow-ups: mix-step is pure in (seed, level), and the
+; trial is the only part that has to stay one call.
 (define (mix-install!)
   (load-slow!)
   (mix-load!)
@@ -1075,42 +1090,61 @@
     (let ((step (try (mix-step seed level-n) (catch (e) #f))))
       (if (not (and (hash? step) (string? (hash-ref step "form" #f))))
         #f
-        (let ((form (hash-ref step "form")))
-          (if (and llm-slot (not (channel:try-recv llm-slot)))
-            #f
-            (begin
-              (set! slot-mine #t)
-              (set! trial-open #t)
-              (let ((gate (try (edsl-gate form) (catch (e) #f))))
-                (set! trial-open #f)
-                (if (and (hash? gate) (string=? (hash-ref gate "verdict" "") "WAIT"))
-                  (begin
-                    (release-slot!)
-                    (set! gate-followups
-                      (cons (lambda () (mix-install!)) gate-followups))
+        (begin
+          (set! gate-followups (cons (lambda () (mix-commit! step)) gate-followups))
+          #f)))))
+
+(define (mix-commit! step)
+  (if (or biome-pin (pair? wish-hold))
+    #f
+    (let ((form (hash-ref step "form" #f)))
+      (if (not (string? form))
+        #f
+        (if (and llm-slot (not (channel:try-recv llm-slot)))
+          #f
+          (begin
+            (set! slot-mine #t)
+            (set! trial-open #t)
+            (let ((gate (try (edsl-gate form) (catch (e) #f))))
+              (set! trial-open #f)
+              (if (and (hash? gate) (string=? (hash-ref gate "verdict" "") "WAIT"))
+                (begin
+                  (release-slot!)
+                  (set! gate-followups
+                    (cons (lambda () (mix-commit! step)) gate-followups))
+                  #f)
+                (begin
+                  (if (and (hash? gate) (string=? (hash-ref gate "verdict" "") "KEEP"))
+                    (begin
+                      (edsl-remember! form (hash-ref gate "id" ""))
+                      (edsl-enter-look form)
+                      (set! mood-now (hash-ref step "mood" mood-now))
+                      (set! sky-body-now (hash-ref step "body" sky-body-now))
+                      (raise-banner! "venue"
+                                     (mix-line (hash-ref step "plate" biome-now)
+                                               (hash-ref step "mood" mood-now)
+                                               (hash-ref step "weather" "none")
+                                               wish-locale)
+                                     0)
+                      (note! "KEEP" "fair" "biome"
+                             (mix-line (hash-ref step "plate" biome-now)
+                                       (hash-ref step "mood" mood-now)
+                                       (hash-ref step "weather" "none")
+                                       wish-locale)
+                             "world"))
                     #f)
-                  (begin
-                    (if (and (hash? gate) (string=? (hash-ref gate "verdict" "") "KEEP"))
-                      (begin
-                        (edsl-remember! form (hash-ref gate "id" ""))
-                        (edsl-enter-look form)
-                        (set! mood-now (hash-ref step "mood" mood-now))
-                        (set! sky-body-now (hash-ref step "body" sky-body-now))
-                        (raise-banner! "venue"
-                                       (mix-line (hash-ref step "plate" biome-now)
-                                                 (hash-ref step "mood" mood-now)
-                                                 (hash-ref step "weather" "none")
-                                                 wish-locale)
-                                       0)
-                        (note! "KEEP" "fair" "biome"
-                               (mix-line (hash-ref step "plate" biome-now)
-                                         (hash-ref step "mood" mood-now)
-                                         (hash-ref step "weather" "none")
-                                         wish-locale)
-                               "world"))
-                      #f)
-                    (release-slot!)
-                    (and (hash? gate) (string=? (hash-ref gate "verdict" "") "KEEP"))))))))))))
+                  (release-slot!)
+                  (and (hash? gate) (string=? (hash-ref gate "verdict" "") "KEEP")))))))))))
+
+; Quiet clear. A kept child is done. Anything else paints the mix on
+; the following window, the same fallback archive-visit! used inline.
+(define (archive-or-mix!)
+  (let ((offered (archive-offer! #f)))
+    (if (or (equal? offered #t) (string? offered))
+      offered
+      (begin
+        (set! gate-followups (cons (lambda () (mix-install!)) gate-followups))
+        #f))))
 
 ; Remember the venue this clear stepped to. While a recombined child is
 ; still on its cooldown, paint a new combination instead of another
@@ -1130,19 +1164,19 @@
       (if (> archive-wait 0)
         (begin
           (set! archive-wait (- archive-wait 1))
-          (mix-install!))
+          (set! gate-followups (cons (lambda () (mix-install!)) gate-followups))
+          #f)
         (if (and (= (modulo (biome-level level-n) 3) 0)
                  (< archive-offers 4)
                  (archive-ready? world-archive))
-          (let ((offered (archive-offer! #f)))
-            ; A failed child waits one tick, so this tick keeps a single trial.
-            ; "later" already queued the same offer again.
-            (if (or (equal? offered #t) (string? offered))
-              offered
-              (begin
-                (set! gate-followups (cons (lambda () (mix-install!)) gate-followups))
-                #f)))
-          (mix-install!))))))
+          (begin
+            ; The offer's trial is the next window. A failed child then
+            ; queues the mix, so this visit itself holds no trial.
+            (set! gate-followups (cons (lambda () (archive-or-mix!)) gate-followups))
+            #f)
+          (begin
+            (set! gate-followups (cons (lambda () (mix-install!)) gate-followups))
+            #f))))))
 
 ; evo:trial on the tick, holding the chat token the way a garden phrase does.
 (define (consider-edsl! text say enter? banner?)
@@ -1887,9 +1921,12 @@
   (set! gate-followups (list))
   (set! next-dream 1500.0)
   (set! dream-slice #f)
+  (set! dream-found #f)
+  (set! dream-cleared #f)
   (set! model-at 0.0)
   (set! model-i 0)
   (set! model-slice #f)
+  (set! model-land #f)
   (set! cast-open #f)
   (set! cast-out 0)
   (set! cast-pending #f)
@@ -2652,13 +2689,19 @@
 
 ; The slice already ran the autopilot. The trial records that verdict
 ; and rebinds the kept phrase; it does not simulate the chunk again.
+(define (seal-layout!)
+  (set! dream-found (layout-form dream-form (rules-hash)))
+  (set! dream-open "seal-trial")
+  #t)
+
+; Layout already ran in its own window. This call is only the trial.
 (define (seal-sliced! cleared?)
   (let ((form dream-form)
         (pieces dream-pieces)
-        (span dream-span))
-    (let ((found (layout-form form (rules-hash))))
-      (let* ((cand (evo:candidate form (hash "id" (string-append "d" (int-str next-id))
-                                            "target" "motif-form")))
+        (span dream-span)
+        (found dream-found))
+    (let* ((cand (evo:candidate form (hash "id" (string-append "d" (int-str next-id))
+                                          "target" "motif-form")))
              (trial (open-trial cand
                                (hash "timeout-ms" 1500
                                      "apply" (lambda (c) #t)
@@ -2715,17 +2758,23 @@
             ; when this returns true, so the seal has to say so itself,
             ; the same way seal-hold! and seal-chase! do.
             (release-slot!)
-            #t))))))
+            (set! dream-open #f)
+            (set! dream-found #f)
+            (set! dream-phase 0)
+            (set! next-dream (+ run-ms 22000.0))
+            #t)))))
 
 ; The phrase, then its layout, then the hint. Each is its own tick.
 ; The phrase is the seeded PSO child. A miss backs off, and does not
 ; record a decision on every tick.
 (define dream-open #f)
 (define dream-laid #f)
-; The obstacle search, one swarm generation per idle window. The slice
+; The obstacle search scores one particle per idle window. The slice
 ; holds the only swarm user until it is done; dream-open stays "consider"
 ; and maybe-model! / maybe-dream! already stand down while it is set.
 (define dream-slice #f)
+(define dream-cleared #f)
+(define dream-found #f)
 (define (dream-take-form! form)
   (if (not (string? form))
     (begin
@@ -2741,6 +2790,7 @@
 (define (dream-open-step!)
   (cond
     ((string=? dream-open "consider")
+     (set! idle-phase "dream-consider")
      (load-slow!)
      (if dream-slice
        (let ((r (model-obstacle-step dream-slice)))
@@ -2755,8 +2805,15 @@
      (set! dream-form (pattern-form seed (+ next-id 1) band))
      (set! dream-open "layout"))
     ((string=? dream-open "layout")
+     (set! idle-phase "dream-layout")
      (set! dream-laid (layout-form dream-form (rules-hash)))
      (set! dream-open "hint"))
+    ((string=? dream-open "seal-layout")
+     (set! idle-phase "dream-layout")
+     (seal-layout!))
+    ((string=? dream-open "seal-trial")
+     (set! idle-phase "dream-arm")
+     (seal-sliced! dream-cleared))
     (else
      (let ((laid dream-laid))
        (set! dream-open #f)
@@ -2787,10 +2844,12 @@
     (set! dream-i (lref r 1))
     (set! dream-body (lref r 2))
     (set! dream-sim (lref r 3))
-    (if (and (lref r 0) (not gate-tick) (not (llm-posting?)) (not (chat-open?)) (seal-sliced! (if (lref r 4) #t #f)))
+    ; The walk's last step only arms the seal. Layout and the trial
+    ; each take the next idle window, so this one stays a single slice.
+    (if (and (lref r 0) (not gate-tick) (not (llm-posting?)) (not (chat-open?)))
       (begin
-        (set! dream-phase 0)
-        (set! next-dream (+ run-ms 22000.0)))
+        (set! dream-cleared (if (lref r 4) #t #f))
+        (set! dream-open "seal-layout"))
       #f)))
 
 ; The held phrase already passed layout. This records the sliced
@@ -3958,25 +4017,35 @@
 ; One domain a turn. Obstacles offline stay with the dream. With a
 ; model, this turn asks the cast fibers and the ant picks after they
 ; answer. LUMEN_SKIP_DREAM leaves the clocked asks on their own workers.
-; The world search is the one model turn that costs ~90 ms. It runs one
-; swarm generation per idle window; while the slice is live, no other
-; swarm user (dream open, another model turn) may start.
+; The world search used to cost ~90 ms in one turn. Each idle window now
+; pays one check, or one swarm step over scores already computed. While
+; the slice is live, no other swarm user may start.
 (define model-slice #f)
+; The finished form waits one window so the install's trial does not
+; share the last search step. The car is the form, and #f is a real result.
+(define model-land #f)
 (define (model-world-slice!)
-  (if model-slice
-    (let ((r (model-world-step model-slice)))
-      (if (car r)
-        (begin
-          (set! model-slice #f)
-          (model-install! "world" (car (cdr r)) (model-line "world" "")))
-        (begin (set! model-slice (car (cdr r))) #t)))
-    (let ((r (model-world-start (+ seed (floor level-n)) edsl-pool)))
-      (if (car r)
-        (model-install! "world" (car (cdr r)) (model-line "world" ""))
-        (begin (set! model-slice (car (cdr r))) #t)))))
+  (if (pair? model-land)
+    (let ((form (car model-land)))
+      (set! model-land #f)
+      (model-install! "world" form (model-line "world" "")))
+    (if model-slice
+      (let ((r (model-world-step model-slice)))
+        (if (car r)
+          (begin
+            (set! model-slice #f)
+            (set! model-land (list (car (cdr r))))
+            #t)
+          (begin (set! model-slice (car (cdr r))) #t)))
+      (let ((r (model-world-start (+ seed (floor level-n)) edsl-pool)))
+        (if (car r)
+          (begin
+            (set! model-land (list (car (cdr r))))
+            #t)
+          (begin (set! model-slice (car (cdr r))) #t))))))
 
 (define (maybe-model!)
-  (if model-slice
+  (if (or model-slice (pair? model-land))
     (model-world-slice!)
     (if (or (env-on? "LUMEN_SKIP_DREAM")
           (not (player-alive? player))
@@ -4013,7 +4082,7 @@
                     (model-apply-local! arm))))))))))
 
 (define (maybe-dream!)
-  (if (or tick-built dream-open model-slice (env-on? "LUMEN_SKIP_DREAM") (> hold-phase 0) (> card-phase 0) (> primer-phase 0) (llm-posting?) (chat-open?))
+  (if (or tick-built dream-open model-slice (pair? model-land) (env-on? "LUMEN_SKIP_DREAM") (> hold-phase 0) (> card-phase 0) (> primer-phase 0) (llm-posting?) (chat-open?))
     #f
     (cond
       ((= dream-phase 1) (begin (step-dream!) #t))
@@ -6243,7 +6312,10 @@
   (set! dream-form "")
   (set! dream-open #f)
   (set! dream-slice #f)
+  (set! dream-found #f)
+  (set! dream-cleared #f)
   (set! model-slice #f)
+  (set! model-land #f)
   (set! gate-followups (list))
   (set! grade-job #f))
 
@@ -6595,11 +6667,35 @@
           (pace (list-ref tune-job 4)))
       (cond
         ((string=? phase "e0")
-         (set! tune-job (list "e1" (list (music-evolve tune-now base)) (list) base pace "")))
+         (let ((plan (music-evolve-open tune-now base)))
+           (set! tune-job (list (if (hash-ref plan "need-home" #f) "e0h" "e0c")
+                                forms (list) base pace plan))))
+        ((string=? phase "e0h")
+         (set! tune-job (list "e0c" forms (list) base pace
+                              (music-evolve-home (list-ref tune-job 5)))))
+        ((string=? phase "e0c")
+         (let ((built (music-evolve-close (music-evolve-vary (list-ref tune-job 5)))))
+           (set! tune-job (list "e1" (list built) (list) base pace ""))))
         ((string=? phase "e1")
-         (set! tune-job (list "e2" (append forms (list (music-evolve tune-now (+ base 3)))) (list) base pace "")))
+         (let ((plan (music-evolve-open tune-now (+ base 3))))
+           (set! tune-job (list (if (hash-ref plan "need-home" #f) "e1h" "e1c")
+                                forms (list) base pace plan))))
+        ((string=? phase "e1h")
+         (set! tune-job (list "e1c" forms (list) base pace
+                              (music-evolve-home (list-ref tune-job 5)))))
+        ((string=? phase "e1c")
+         (let ((built (music-evolve-close (music-evolve-vary (list-ref tune-job 5)))))
+           (set! tune-job (list "e2" (append forms (list built)) (list) base pace ""))))
         ((string=? phase "e2")
-         (set! tune-job (list "r0" (append forms (list (music-evolve tune-now (+ base 7)))) (list) base pace "")))
+         (let ((plan (music-evolve-open tune-now (+ base 7))))
+           (set! tune-job (list (if (hash-ref plan "need-home" #f) "e2h" "e2c")
+                                forms (list) base pace plan))))
+        ((string=? phase "e2h")
+         (set! tune-job (list "e2c" forms (list) base pace
+                              (music-evolve-home (list-ref tune-job 5)))))
+        ((string=? phase "e2c")
+         (let ((built (music-evolve-close (music-evolve-vary (list-ref tune-job 5)))))
+           (set! tune-job (list "r0" (append forms (list built)) (list) base pace ""))))
         ((string=? phase "r0")
          (set! tune-job (list "r1" forms (list (tune-row (car forms) pace)) base pace "")))
         ((string=? phase "r1")
@@ -6651,7 +6747,11 @@
       #f
       (let ((job (car gate-followups)))
         (set! gate-followups (cdr gate-followups))
-        (try (job) (catch (e) #f)))))
+        (idle-mark!)
+        (set! idle-phase "gate")
+        (let ((r (try (job) (catch (e) #f))))
+          (idle-trace!)
+          r))))
 
 (define (flush-publish-later!)
   ; One attempt. reject-trial! is the propose path, and it already waited
@@ -6909,11 +7009,34 @@
       (if (<= idle-tick-mod 0)
         (begin (set! idle-token 1) (set! idle-tick-mod 8))
         (set! idle-tick-mod (- idle-tick-mod 1))))))
+(define idle-t0 0.0)
+(define idle-phase "tick")
+(define (idle-mark!)
+  (set! idle-t0 (monotonic-ms)))
+(define (idle-trace!)
+  (if (not (env-on? "LUMEN_IDLE_TRACE"))
+    #f
+    (let ((ms (- (monotonic-ms) idle-t0)))
+      (if (> ms 12.0)
+        (begin
+          (display "IDLE ")
+          (display idle-phase)
+          (display " ")
+          (display (floor ms))
+          (newline))
+        #f))))
+(define (idle-span! name)
+  (idle-trace!)
+  (set! idle-phase name)
+  (idle-mark!))
 (define (on-tick c msg)
   (note-tick-time!)
+  (idle-mark!)
+  (set! idle-phase "publish")
   (proxy-expire!)
   (set! gate-tick #f)
   (flush-publish-later!)
+  (idle-span! "input")
   (set! tick-built #f)
   (set! tick-rules #f)
   (set! tick-held (tick-held? msg))
@@ -6946,6 +7069,7 @@
     #f)
   ; A page that is still waiting for the child's first move (web/ready.mjs)
   ; keeps the socket and the workers going but does not move the run.
+  (idle-span! "pump")
   (let ((ev (pump! (if (tick-wait? msg) 0.0 (tick-slice msg)))))
     (if (or (string=? ev "bump") (string=? ev "oops"))
       (note! "BUMP" ev "run"
@@ -6954,17 +7078,21 @@
     (thing-watch! ev)
     (thing-poll! c)
     (advance-pace!)
+    (idle-span! "hold")
     (maybe-hold!)
     (maybe-cards!)
     ; A chunk install lays coins. That tick does not also walk a chase
     ; or a dream, so the two costs do not share the frame.
+    (idle-span! "road")
     (let ((hint (hash-ref msg "x" 0)))
       (if (or road-job (road-due? hint))
         #f
         (maybe-chase!))
       (ensure-ahead! hint 1))
+    (idle-span! "poll")
     (maybe-primer!)
     (poll-llm! c)
+    (idle-span! "send")
     ; Everything the page reads for this tick is one write. See send.
     (send-begin!)
     (let ((send-err
@@ -6995,6 +7123,7 @@
       (if send-err
         (begin (send c (hash "op" "err" "why" "drop")) #f)
         #f))
+    (idle-trace!)
     #t))
 
 ; The evolution tail runs between ticks, never inside one. The tick's
@@ -7005,18 +7134,20 @@
 (define (tick-tail!)
   ; The archive write is not a verdict. Do it after the snapshot, and do
   ; not also walk a friend or a tune on that same gap.
+  (idle-mark!)
   (if (pair? tell-later)
-    (flush-tell!)
+    (begin (set! idle-phase "tell") (flush-tell!))
     (if (or tick-built road-job)
-      #f
+      (set! idle-phase "skip")
       (cond
-        ((or pals-job (pair? pals-queue)) (pals-step!))
-        (tune-job (tune-step!))
-        (dream-open (dream-open-step!))
-        ((= chase-phase 2) (chase-seal-step!))
-        ((maybe-dream!) #t)
-        ((maybe-model!) #t)
-        (else (maybe-guests!))))))
+        ((or pals-job (pair? pals-queue)) (set! idle-phase "pals") (pals-step!))
+        (tune-job (set! idle-phase "tune") (tune-step!))
+        (dream-open (set! idle-phase "dream") (dream-open-step!))
+        ((= chase-phase 2) (set! idle-phase "chase") (chase-seal-step!))
+        ((maybe-dream!) (set! idle-phase "dream-arm"))
+        ((maybe-model!) (set! idle-phase "model"))
+        (else (set! idle-phase "guests") (maybe-guests!)))))
+  (idle-trace!))
 
 (define (on-cards c msg)
   (let ((act (hash-ref msg "action" "equip")))
@@ -7528,10 +7659,15 @@
       (if (<= (tick-force-ms) 0.0)
         (set! idle-token (- idle-token 1))
         #f)
-      (if (or dream-slice model-slice)
+      (if (or dream-slice model-slice (pair? model-land)
+            (and (string? dream-open)
+                 (or (string=? dream-open "seal-layout")
+                     (string=? dream-open "seal-trial"))))
         ; A slice owns the one swarm population. A gate follow-up can
         ; call evolve-ant (a friend's motion), so it waits until the
-        ; slice lands rather than clobbering its population.
+        ; slice lands rather than clobbering its population. The seal's
+        ; layout and its trial, and a finished world's install, stay
+        ; on this path too so another thunk cannot sit between them.
         (tick-tail!)
         (begin
           (set! idle-turn (not idle-turn))

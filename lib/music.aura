@@ -473,15 +473,40 @@
                      (hash-ref found "padrel")
                      kick snare hat swing layers gain))))))
 
-(define (music-evolve form seed)
+; music-check is the slow part. Open checks the current phrase, vary is
+; pure, and close checks the child. music-evolve is those three in one
+; call. A tune phase runs only one of them.
+(define (music-evolve-open form seed)
   (let* ((found0 (if (string? form) (music-check form) (music-refuse "shape")))
-         (found (if (hash-ref found0 "ok" #f) found0 (music-check music-home)))
-         (sid (modulo (floor (exact->inexact (if (number? seed) seed 0))) 9000))
+         (ok (and (hash? found0) (hash-ref found0 "ok" #f)))
+         (sid (modulo (floor (exact->inexact (if (number? seed) seed 0))) 9000)))
+    (hash "found" (if ok found0 #f)
+          "sid" sid
+          "need-home" (not ok))))
+
+(define (music-evolve-home plan)
+  (hash "found" (music-check music-home)
+        "sid" (hash-ref plan "sid" 0)
+        "need-home" #f))
+
+(define (music-evolve-vary plan)
+  (let* ((found (hash-ref plan "found" (hash)))
+         (sid (hash-ref plan "sid" 0))
          (kind (modulo sid 8))
-         (id (string-append "evo-" (music-int sid)))
-         (built (music-vary found id sid kind)))
-    (let ((chk (music-check built)))
-      (if (hash-ref chk "ok" #f) built music-home))))
+         (id (string-append "evo-" (music-int sid))))
+    (music-vary found id sid kind)))
+
+(define (music-evolve-close built)
+  (let ((chk (music-check (if (string? built) built ""))))
+    (if (and (hash? chk) (hash-ref chk "ok" #f)) built music-home)))
+
+(define (music-evolve form seed)
+  (let ((plan (music-evolve-open form seed)))
+    (music-evolve-close
+      (music-evolve-vary
+        (if (hash-ref plan "need-home" #f)
+          (music-evolve-home plan)
+          plan)))))
 
 (define (music-book form)
   (let ((f (if (and (string? form) (hash-ref (music-check form) "ok" #f)) form music-home)))

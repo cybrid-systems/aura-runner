@@ -214,23 +214,44 @@
                           "parallel" #f "w" 0.7 "c1" 1.4 "c2" 1.4))
         (list #f (hash "base" base "specs" specs
                        "base-score" base-score "rules" rules "gen" 0
+                       "phase" "eval" "scored" (list)
                        "fit" (model-obstacle-fit specs rules)))))))
 
+; One layout per call. A generation is three scores, then one swarm:step!
+; whose fitness returns those scores in population order, so the velocity
+; draws stay inside the step and the phrase matches model-obstacle-raw.
+; The nudge score is its own call. The caller owns the swarm until done.
 (define (model-obstacle-step job)
-  (let ((gen (hash-ref job "gen" 0)))
-    (if (< gen 2)
-      (begin
-        (swarm:step! (hash-ref job "fit"))
-        (list #f (hash-set job "gen" (+ gen 1))))
-      (let* ((specs (hash-ref job "specs" (list)))
-             (rules (hash-ref job "rules" (hash)))
-             (base-score (hash-ref job "base-score" 0.0))
-             (nudged (model-obstacle-nudged specs (swarm:best)))
-             (nscore (if (string? nudged) (model-obstacle-score nudged rules) 0.0)))
-        (list #t
-              (if (and (string? nudged) (> nscore base-score) (> nscore 0.0))
-                nudged
-                (if (> base-score 0.0) (hash-ref job "base" #f) #f)))))))
+  (let ((phase (hash-ref job "phase" "eval")))
+    (cond
+      ((string=? phase "nudge")
+       (let* ((specs (hash-ref job "specs" (list)))
+              (rules (hash-ref job "rules" (hash)))
+              (base-score (hash-ref job "base-score" 0.0))
+              (nudged (model-obstacle-nudged specs (swarm:best)))
+              (nscore (if (string? nudged) (model-obstacle-score nudged rules) 0.0)))
+         (list #t
+               (if (and (string? nudged) (> nscore base-score) (> nscore 0.0))
+                 nudged
+                 (if (> base-score 0.0) (hash-ref job "base" #f) #f)))))
+      ((string=? phase "move")
+       (evolve-score-step! (hash-ref job "scored" (list)))
+       (if (< (hash-ref job "gen" 0) 1)
+         (list #f (hash-set (hash-set (hash-set job "phase" "eval")
+                                      "scored" (list))
+                            "gen" (+ (hash-ref job "gen" 0) 1)))
+         (list #f (hash-set job "phase" "nudge"))))
+      (else
+       (let* ((scored (hash-ref job "scored" (list)))
+              (i (evolve-len scored))
+              (pop (swarm:population))
+              (n (evolve-len pop))
+              (fit (hash-ref job "fit" (lambda (k) 0.0))))
+         (if (or (< n 1) (>= i n))
+           (list #f (hash-set job "phase" "move"))
+           (let ((score (fit (evolve-nth pop i))))
+             (list #f (hash-set (hash-set job "scored" (append scored (list score)))
+                                "phase" (if (>= (+ i 1) n) "move" "eval"))))))))))
 
 ; Restyle the newest friend, then pick a motion with the ant. The roster
 ; does not grow. #f means this seed would not change the line.
