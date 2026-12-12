@@ -183,6 +183,7 @@ CI pins an immutable nightly in `baseline/aura-baseline.json`. [`.github/workflo
 | `node scripts/check-interp.mjs` | Fixed-step picture at 75–165 Hz |
 | `node scripts/check-edsl.mjs` | Biome EDSL view |
 | `node scripts/check-run.mjs` | Multiplier, venues, voice |
+| `node scripts/check-fever.mjs` | Flow bar, eight-second fever, mercy |
 | `node scripts/check-probe.mjs` | Startup model probe |
 | `node scripts/check-config.mjs` | Settings precedence, masked key, music mount |
 | `node scripts/check-musicdir.mjs` | Music folder discovery and local files |

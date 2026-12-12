@@ -81,7 +81,7 @@ export function createAudio() {
   let bendUntil = 0;
   let fxKind = "";
   let fileTimer = 0;
-  const live = { speed: 8, level: 1, reduced: false, phase: "" };
+  const live = { speed: 8, level: 1, reduced: false, phase: "", fever: false };
   const want = [];
   let seenLevel = -1;
   let lastCombo = 0;
@@ -602,6 +602,7 @@ export function createAudio() {
     if (Number.isFinite(snap.speed)) live.speed = snap.speed;
     if (Number.isFinite(snap.level)) live.level = snap.level;
     live.reduced = !!snap.reduced;
+    live.fever = !!snap.fever;
     const combo = snap.combo | 0;
     if (combo >= 3 && combo !== lastCombo) {
       lastCombo = combo;
@@ -671,7 +672,8 @@ export function createAudio() {
   function resetTune() {
     book = createBook(check(HOME).phrase);
     bpm = tempoFor(book.current.tempo, live.speed, live.level);
-    layers = layersFor(book.current.layers, live.speed, live.level, live.reduced, live.phase);
+    live.fever = false;
+    layers = layersFor(book.current.layers, live.speed, live.level, live.reduced, live.phase, live.fever);
     swing = book.current.swing;
     seenLevel = -1;
     lastCombo = 0;
@@ -803,7 +805,7 @@ export function createAudio() {
     }
     const phrase = book.current;
     bpm = tempoFor(phrase.tempo, live.speed, live.level);
-    layers = layersFor(phrase.layers, live.speed, live.level, live.reduced, live.phase);
+    layers = layersFor(phrase.layers, live.speed, live.level, live.reduced, live.phase, live.fever);
     swing = phrase.swing;
     if (busFilter) {
       const cut = Math.max(280, Math.min(1600, phrase.cutoff));

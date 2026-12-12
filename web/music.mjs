@@ -457,8 +457,9 @@ export function tempoFor(base, speed, level) {
 
 // Layer count. Higher speed and level add a part. Reduced motion keeps one.
 // Peak adds one part and a breather drops one. Build, or no phase, leaves
-// the count alone. The player reads this when a bar starts.
-export function layersFor(base, speed, level, reduced, phase) {
+// the count alone. Fever adds one more, still inside the cap. The player
+// reads this when a bar starts.
+export function layersFor(base, speed, level, reduced, phase, fever) {
   let n = Number.isFinite(base) ? base : 2;
   const sp = Number.isFinite(speed) ? speed : 8;
   const lv = Number.isFinite(level) && level >= 1 ? level : 1;
@@ -467,6 +468,7 @@ export function layersFor(base, speed, level, reduced, phase) {
   if (sp >= 11) n += 1;
   if (phase === "peak") n += 1;
   else if (phase === "breather") n -= 1;
+  if (fever) n += 1;
   n = clamp(Math.round(n), LIMITS.layers[0], LIMITS.layers[1]);
   return reduced ? 1 : n;
 }
@@ -507,6 +509,8 @@ export function effectFor(kind) {
   if (kind === "combo" || kind === "near") return { kind, filter: 1, bend: 1, beats: 0, stinger: false, fill: true, lift: false };
   if (kind === "level") return { kind, filter: 1, bend: 1, beats: 0, stinger: true, fill: false, lift: true };
   if (kind === "rollback") return { kind, filter: 1, bend: 1, beats: 0, stinger: true, fill: false, lift: false };
+  if (kind === "fever") return { kind, filter: 1.08, bend: 1.02, beats: 1, stinger: true, fill: false, lift: false };
+  if (kind === "fever-end") return { kind, filter: 0.94, bend: 0.99, beats: 1, stinger: true, fill: false, lift: false };
   return null;
 }
 

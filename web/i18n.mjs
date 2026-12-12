@@ -75,6 +75,8 @@ const CUES_ZH = {
   "A circlet": "头冠",
   "The runner is the light-keeper again": "守灯人",
   "Faster!": "更快",
+  "Fever!": "爆发！",
+  "Fever over": "结束啦",
   "A bee buzzed along": "蜜蜂来了",
   "A bird flew along": "小鸟来了",
   "A bunny hopped in": "小兔来了",
@@ -125,6 +127,12 @@ const BECAME_ZH = {
 
 export function isZh(lang) {
   return lang === "zh";
+}
+
+// The flow bar reuses #meter. English stays the short word.
+export function feverLabel(lang, on) {
+  if (on) return isZh(lang) ? "爆发" : "Fever";
+  return isZh(lang) ? "心流" : "Flow";
 }
 
 export function cueText(lang, text) {

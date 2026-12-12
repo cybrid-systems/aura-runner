@@ -113,7 +113,7 @@ checkOk("layers-phase", layersFor(2, 8, 1, false, "peak") === layersFor(2, 8, 1)
   && layersFor(4, 20, 20, true, "peak") === 1);
 const audioSrc = readFileSync(new URL("../web/audio.mjs", import.meta.url), "utf8");
 checkOk("phase-hook", audioSrc.includes("window.__musicPhase")
-  && audioSrc.includes("layersFor(phrase.layers, live.speed, live.level, live.reduced, live.phase)"));
+  && audioSrc.includes("layersFor(phrase.layers, live.speed, live.level, live.reduced, live.phase, live.fever)"));
 
 checkOk("fallback-missing", chooseBed(204, true) === "synth" && chooseBed(404, true) === "synth" && chooseBed(0, false) === "synth");
 checkOk("fallback-file", chooseBed(200, true) === "file");

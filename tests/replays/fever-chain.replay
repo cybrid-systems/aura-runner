@@ -1,0 +1,70 @@
+;
+; Flow into Fever. lib/phys does not see this file.
+; One 60 Hz step per frame. The same events land on the same frames.
+name fever-chain
+run chain
+frames 600
+enabled 1
+mercy 1
+mult 1
+worth 25
+at 0 near
+at 8 nice
+at 16 overtake
+at 24 line
+at 40 coin
+expect-start 24
+expect-end 504
+expect-score 50
+expect-hearts 0
+expect-on 0
+run mercy
+frames 80
+enabled 1
+mercy 1
+mult 1
+worth 25
+at 0 line
+at 0 overtake
+at 0 nice
+at 0 near
+at 30 hit
+at 40 hit
+expect-start 0
+expect-end 30
+expect-score 0
+expect-hearts 1
+expect-on 0
+run nomercy
+frames 80
+enabled 1
+mercy 0
+mult 1
+worth 25
+at 0 line
+at 0 overtake
+at 0 nice
+at 0 near
+at 10 hit
+expect-start 0
+expect-end -1
+expect-score 0
+expect-hearts 1
+expect-on 1
+run off
+frames 40
+enabled 0
+mercy 1
+mult 1
+worth 25
+at 0 line
+at 0 overtake
+at 0 nice
+at 0 near
+at 5 coin
+at 10 hit
+expect-start -1
+expect-end -1
+expect-score 25
+expect-hearts 1
+expect-on 0

@@ -1,5 +1,5 @@
 import { DT, bodyLane, clearVarJump, makePlayer, praiseClear, pressJump, pressLane, pressSlide, rulesOf, step } from "./sim.mjs";
-import { awardPickup, challengeFor, challengeMet, dropGrade, gradeLabel, lootWorth, nearMiss, overtake, praise, skimmed, trackOvertake } from "./score.mjs";
+import { awardPickup, challengeFor, challengeMet, dropGrade, feverMagnet, feverPickupMult, flowBlank, flowFill, flowHit, flowTick, gradeLabel, lineCleared, lootWorth, nearMiss, overtake, praise, skimmed, stampCoinLines, trackOvertake } from "./score.mjs";
 import { clampMult } from "./runstate.mjs";
 import { COMBO_HEART, HEART_IFRAME, HEARTS_MAX, heartsBlank, heartsHit, heartsRecover, heartsTick } from "./hearts.mjs";
 import { raceGate, raceRead } from "./race.mjs";
@@ -21,7 +21,7 @@ import { adoptDecision, loadWorld, paintWorld, saveWorld } from "./world.mjs";
 import { gapLine, overKeyAction, overKeyKind, overReady, overShows, restartPlan } from "./over.mjs";
 import { nextHear } from "./cue.mjs";
 import { pickLang, readyNeeded, readyStep, readyText } from "./ready.mjs";
-import { bannerLine, challengeText, cueText, gradeName, saidLine, zh } from "./i18n.mjs";
+import { bannerLine, challengeText, cueText, feverLabel, gradeName, saidLine, zh } from "./i18n.mjs";
 import { mountTune } from "./tune.mjs";
 import { MOTION_KEYS, feelDefaults, feelNum, feelValues, gradeEvent } from "./feel-table.mjs";
 import { dailyFlag, evolverFlag } from "./evolver.mjs";
@@ -73,6 +73,11 @@ const params = new URLSearchParams(location.search);
 function waveFlag() {
   return params.get("pace") === "0" ? 0 : 1;
 }
+// On for a child. ?fever=0 leaves the score, the magnet, and the grade
+// bar as they are, so a sim that never asks still matches its golden.
+// ?mercy=0 spends the heart and keeps the burst.
+const feverEnabled = params.get("fever") !== "0";
+const mercyOn = params.get("mercy") !== "0";
 // zh or en for the words a child reads. See i18n.mjs.
 const LANG = pickLang(params, navigator.language);
 if (LANG === "zh") document.documentElement.lang = "zh-CN";
@@ -268,6 +273,7 @@ let challengeDone = false;
 let rewardUntil = 0;
 let hearts = heartsBlank();
 let heartsShown = -1;
+let flow = flowBlank();
 let hurtUntil = 0;
 let runOver = false;
 let overAt = 0;
@@ -724,12 +730,15 @@ function addChunk(msg) {
     thingChunks.push({ id: msg.id, x0: msg.x0, x1: msg.x1, thing });
     if (thingChunks.length > 12) thingChunks.shift();
   }
+  const fresh = [];
   for (const q of msg.pieces) {
     const copy = q.slice();
     if (born) copy.born = born;
     if (thing) copy.thing = thing;
     pieces.push(copy);
+    fresh.push(copy);
   }
+  if (feverEnabled) stampCoinLines(fresh);
 }
 
 function prune() {
@@ -797,6 +806,8 @@ function resetLocal() {
   rewardUntil = 0;
   hearts = heartsBlank();
   heartsShown = -1;
+  flow = flowBlank();
+  document.documentElement.dataset.fever = "0";
   musicHit = false;
   musicShield = false;
   audio.resetTune();
@@ -849,6 +860,7 @@ function resetLocal() {
   stumble = 0;
   flashEl.hidden = true;
   flashEl.classList.remove("on");
+  flashEl.classList.remove("halo");
   serverRun = -1;
 }
 
@@ -1944,10 +1956,16 @@ function noteGrade(event, now) {
 
 function paintHitFlash() {
   if (!flashEl) return;
+  const low = pictureTier() === "low";
+  const halo = feverEnabled && flow.on && (low || reduced) && !(flashAmt > 0.02);
+  flashEl.classList.toggle("halo", halo);
   if (flashAmt > 0.02) {
     flashEl.hidden = false;
     flashEl.classList.remove("on");
     flashEl.style.background = "rgba(255, 236, 190, " + (0.4 * flashAmt).toFixed(3) + ")";
+  } else if (halo) {
+    flashEl.hidden = false;
+    flashEl.style.background = "";
   } else {
     flashEl.hidden = true;
     flashEl.style.background = "";
@@ -2066,9 +2084,14 @@ function frame(now) {
       hearts = heartsTick(hearts, DT);
       // Clamp inside the step, before the floor is sampled. Rewinding x
       // afterwards left the body on a hill it had not reached.
+      if (feverEnabled) applyFlow(flowTick(flow, DT, true));
       const preX = player[0];
       present.note(poseFrom(player), pieces);
+      const magnetWas = rules.magnet;
+      const feverPull = feverEnabled && flow.on;
+      if (feverPull) rules.magnet = feverMagnet(magnetWas, true);
       const ev0 = step(player, pieces, rules, DT, roadStop, jumpHeld);
+      if (feverPull) rules.magnet = magnetWas;
       const jumped = before <= 0 && player[2] > 0;
       const landed = wasY > player[1] + 0.2 && player[2] === 0 && player[5] > 0;
       const relocated = Math.abs(player[0] - preX) > 0.75;
@@ -2099,8 +2122,10 @@ function frame(now) {
         noteGrade(rareLoot, now);
         audio.pickup(loot, gradeEvent(rareLoot).layers);
         spark = "coin";
+        if (feverEnabled && lineCleared(pieces)) noteFlow("line");
         const worth = takeCoinWorth(pieces) || rules.worth;
-        const got = awardPickup(worth, combo, comboUntil, now, grade, gradeBank, runMult);
+        const payMult = feverEnabled && flow.on ? feverPickupMult(runMult, true) : runMult;
+        const got = awardPickup(worth, combo, comboUntil, now, grade, gradeBank, payMult);
         combo = got.combo;
         comboUntil = got.comboUntil;
         player[6] += got.extra;
@@ -2131,36 +2156,47 @@ function frame(now) {
       }
       if (!ward.held && ev !== "bump" && ev !== "oops" && scanPraise()) {
         paySkill(praise(grade, gradeBank, runMult), false);
+        noteFlow("nice");
         noteGrade("nice", now);
         audio.nice(gradeEvent("nice").layers);
         nearSpark = true;
       }
       if (ev === "spring") { audio.spring(); spark = "spring"; }
       if (ev === "bump" || ev === "oops") {
-        stumble = 1500;
-        player[5] = 1;
-        showCue(ev === "oops" ? "Back on the path" : "Oops! Keep going");
-        audio.near();
-        musicHit = true;
-        if (ev === "bump") {
-          holdFreeze("hit", now);
-          const flashed = noteFlash(flashStamps, now);
-          flashStamps = flashed.stamps;
-          if (flashed.fire) flashAmt = 1;
-          const next = heartsHit(hearts, false);
-          const lost = next.heart;
-          hearts = next;
-          levelBumps += 1;
-          grade = dropGrade(grade);
-          gradeBank = 0;
-          combo = 0;
-          comboUntil = 0;
-          paintChallenge();
-          if (lost) hurtUntil = now + HEART_IFRAME * 1000;
-          if (hearts.over) {
-            acc = 0;
-            settleOver();
-            break;
+        let spared = false;
+        if (ev === "bump" && feverEnabled && flow.on) {
+          const hit = flowHit(flow, mercyOn, true);
+          applyFlow(hit);
+          spared = !hit.spendHeart;
+        }
+        if (spared) {
+          showCue("Fever over");
+        } else {
+          stumble = 1500;
+          player[5] = 1;
+          showCue(ev === "oops" ? "Back on the path" : "Oops! Keep going");
+          audio.near();
+          musicHit = true;
+          if (ev === "bump") {
+            holdFreeze("hit", now);
+            const flashed = noteFlash(flashStamps, now);
+            flashStamps = flashed.stamps;
+            if (flashed.fire) flashAmt = 1;
+            const next = heartsHit(hearts, false);
+            const lost = next.heart;
+            hearts = next;
+            levelBumps += 1;
+            grade = dropGrade(grade);
+            gradeBank = 0;
+            combo = 0;
+            comboUntil = 0;
+            paintChallenge();
+            if (lost) hurtUntil = now + HEART_IFRAME * 1000;
+            if (hearts.over) {
+              acc = 0;
+              settleOver();
+              break;
+            }
           }
         }
       }
@@ -2168,6 +2204,7 @@ function frame(now) {
       if (hearPoppers(pieces)) audio.pop();
       if (scanNear(now)) {
         paySkill(nearMiss(grade, gradeBank, runMult), false);
+        noteFlow("near");
         levelNear += 1;
         nearSpark = true;
         noteGrade("near", now);
@@ -2176,6 +2213,7 @@ function frame(now) {
       const passes = scanOvertakes();
       for (let pass = 0; pass < passes; pass++) {
         paySkill(overtake(grade, gradeBank, runMult), false);
+        noteFlow("overtake");
         levelOvertakes += 1;
         noteGrade("overtake", now);
         audio.nice(gradeEvent("overtake").layers);
@@ -2241,6 +2279,7 @@ function frame(now) {
     hit: musicHit,
     shield: musicShield,
     phase: wavePhase,
+    fever: feverEnabled && !!flow.on,
   });
   musicHit = false;
   musicShield = false;
@@ -2291,6 +2330,7 @@ function frame(now) {
         gear: gearTier(),
         ward: wardReady ? 1 : Math.max(0, (WARD_WAIT - wardLeft) / WARD_WAIT),
         fork: forkUntil > now ? (forkUntil - now) / 1100 : 0,
+        fever: feverEnabled && !!flow.on,
       });
     } catch (err) {
       window.__lumenErr = String(err && err.stack || err);
@@ -2584,9 +2624,50 @@ function celebrateGrade() {
 
 function paintMeter() {
   if (!meterFill) return;
+  if (feverEnabled) {
+    const fill = flow.on ? 100 : Math.max(0, Math.min(100, Math.round(flow.bar)));
+    meterFill.style.width = fill + "%";
+    document.documentElement.dataset.flow = "1";
+    if (meterEl) {
+      meterEl.classList.toggle("full", !!flow.on);
+      meterEl.setAttribute("aria-label", feverLabel(LANG, !!flow.on));
+      meterEl.removeAttribute("aria-hidden");
+    }
+    return;
+  }
   const fill = grade >= 5 ? 100 : Math.max(0, Math.min(99, Math.round(gradeBank)));
   meterFill.style.width = fill + "%";
   if (meterEl) meterEl.classList.toggle("full", grade >= 5);
+}
+
+function applyFlow(next) {
+  const was = !!flow.on;
+  flow = {
+    bar: next.bar,
+    left: next.left,
+    frames: next.frames | 0,
+    on: !!next.on,
+    mercy: !!next.mercy,
+  };
+  if (next.started && !was) openFever();
+  else if (next.ended && was) closeFever();
+}
+
+function noteFlow(kind) {
+  if (!feverEnabled) return;
+  applyFlow(flowFill(flow, kind, true));
+}
+
+function openFever() {
+  document.documentElement.dataset.fever = "1";
+  if (!reduced) flashAmt = Math.max(flashAmt, pictureTier() === "low" ? 0.85 : 0.22);
+  showCue("Fever!");
+  if (typeof window.__musicEvent === "function") window.__musicEvent("fever");
+}
+
+function closeFever() {
+  document.documentElement.dataset.fever = "0";
+  if (typeof window.__musicEvent === "function") window.__musicEvent("fever-end");
 }
 
 function hearPoppers(list) {

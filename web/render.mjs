@@ -22,7 +22,7 @@ import { DEPTH_FS, highFragment, highSky, litFragment, litSky } from "./lit.mjs"
 import { POST_SOURCES, createPost, probeFloat, shaderCompiler } from "./post.mjs";
 import { absorbTrauma, applyViewShake, approachExp, blurAmount, dangerVignette, decayLinear, decayTrauma, feedbackMask, fovKick, glossFor, gradeTrauma, groundId, heroShape, JUICE, JUICE_ON, laneEase, PRESENT, sceneGrade, SHAKE, shakeAngles, stackZoom, sunScreen, whooshNudge, zoomPunch } from "./feel.mjs";
 import { feelNum } from "./feel-table.mjs";
-import { skimmed } from "./score.mjs";
+import { feverBloom, feverTrailEmit, skimmed } from "./score.mjs";
 import {
   DEFAULT_POLICY, DPR_STALL_MS, bindContextLoss, contextPlan, createQuality, nextDprCap, noteFbo,
   noteReduced, noteRefresh, noteVisibility, observe, probeCaps, resolutionScale, setMode,
@@ -4532,7 +4532,8 @@ export function createRenderer(canvas, hooks) {
           const fade = 1 - t / (extra + 1);
           const step = highTrail ? 0.24 * (1 + speedK * 0.65) : 0.24;
           const ribbon = spot(-0.7 - t * step, leanLat * 0.15);
-          const emit = highTrail ? (0.55 + fade * 0.4) * (0.8 + speedK * 0.85 + combo * 0.06) : 0.55 + fade * 0.4;
+          const emit0 = highTrail ? (0.55 + fade * 0.4) * (0.8 + speedK * 0.85 + combo * 0.06) : 0.55 + fade * 0.4;
+          const emit = feverTrailEmit(emit0, !!st.fever);
           const depth = highTrail ? (0.34 * fade + 0.12) * (1 + speedK * 0.7) : 0.34 * fade + 0.12;
           push(ribbon.x, floorDraw + 0.28 + fade * 0.22, ribbon.z, 0.05, 0.04 + fade * 0.06, depth, 0, pal.cape, 0.18, emit, feet.psi);
         }
@@ -4888,7 +4889,10 @@ export function createRenderer(canvas, hooks) {
     }
     if (usePost && post) {
       const graded = sceneGrade(pal);
-      post.present(w, h, activeProfile, {
+      const feverProfile = st.fever && !reduced && activeProfile.tier !== "low"
+        ? { ...activeProfile, bloomAmt: feverBloom(activeProfile.bloomAmt, st.time || 0) }
+        : activeProfile;
+      post.present(w, h, feverProfile, {
         exposure: activeProfile.exposure || 1,
         grade: activeProfile.grade || 0,
         sat: graded.sat,

@@ -87,6 +87,7 @@ jobs:
           node --check scripts/check-edsl.mjs
           node --check scripts/check-edsl-e2e.mjs
           node --check scripts/check-run.mjs
+          node --check scripts/check-fever.mjs
           node --check scripts/shot-biomes.mjs
           node --check scripts/shot-tiers.mjs
           node --check web/runstate.mjs
@@ -142,6 +143,8 @@ jobs:
         run: node scripts/check-edsl.mjs
       - name: Multiplier, venues, and voice state
         run: node scripts/check-run.mjs
+      - name: Flow bar and the eight-second fever
+        run: node scripts/check-fever.mjs
       - name: Startup model probe
         run: node scripts/check-probe.mjs
       - name: Tune bounds, phrase gate, and missing-file bed

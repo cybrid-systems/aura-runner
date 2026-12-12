@@ -838,6 +838,19 @@ html, body {
   display: block;
   animation: stumble 1.5s linear both;
 }
+#flash.halo {
+  display: block;
+  background: radial-gradient(circle at 50% 62%, rgba(255, 214, 120, 0.22), rgba(255, 214, 120, 0) 55%);
+}
+html[data-motion="reduce"] #flash.halo {
+  background: rgba(255, 214, 120, 0.07);
+}
+html[data-flow="1"] #meter-fill { background: #ffc56a; }
+html[data-flow="1"] #meter.full #meter-fill { background: #fff6e8; }
+html[data-fever="1"] #meter.full {
+  box-shadow: 0 0 10px rgba(255, 224, 138, 0.85);
+}
+html[data-motion="reduce"][data-fever="1"] #meter.full { box-shadow: none; }
 #danger[hidden] { display: none; }
 #danger {
   position: fixed;
