@@ -178,13 +178,18 @@
 (define tune-prev music-home)
 (define tune-due #f)
 ; The level gate's cosmetic follow-up (a friend's restyle) is queued
-; here and drained one per tick. The gate itself keeps the pace, the
-; venue name for this level, the garden scene, the banner, coins, and
-; the chase queue. An unpinned clear then paints one combination of a
-; place, a mood, and a weather, or recombines two kept worlds. A dream
-; is not started on a clock. Each entry is a thunk; maybe-gate-followup!
-; runs at most one per tick.
+; here and drained one per idle window. The gate itself keeps the pace,
+; the venue name for this level, the garden scene, the banner, coins,
+; and the chase queue. Every third unpinned level then paints one
+; combination of a place, a mood, and a weather, or recombines two kept
+; worlds. The clears between stay on the venue. A dream is not started
+; on a clock. Each entry is a thunk; maybe-gate-followup! runs at most
+; one per window, and a slow slice rests before the next one.
 (define gate-followups (list))
+; Wall clock. After a slice that cost a frame, live play waits out this
+; instant before the next trial, dream step, or model step. Zero means
+; the gap is free. Fast-forward tests never arm it.
+(define evo-quiet-until 0.0)
 ; True only on the tick that crossed a level gate. finish-level! sets it
 ; inside pump!; the cosmetic trial drainers (tune, gate follow-up, and a
 ; slice seal) stand down for that one tick so three trials do not stack on
@@ -1192,12 +1197,14 @@
 ; moves. A spoken city never reaches here. The mix, the trial, and the
 ; install are three follow-ups: mix-step is pure in (seed, level), and
 ; the trial stays one call. The install runs on the next idle window.
-(define (mix-install!)
+; at is the level that queued the visit, so a later clear does not
+; retarget the combination.
+(define (mix-install! at)
   (load-slow!)
   (mix-load!)
   (if (or biome-pin (pair? wish-hold))
     #f
-    (let ((step (try (mix-step seed level-n) (catch (e) #f))))
+    (let ((step (try (mix-step seed (if (number? at) at level-n)) (catch (e) #f))))
       (if (not (and (hash? step) (string? (hash-ref step "form" #f))))
         #f
         (begin
@@ -1234,45 +1241,48 @@
 
 ; Quiet clear. A kept child is done. Anything else paints the mix on
 ; the following window, the same fallback archive-visit! used inline.
-(define (archive-or-mix!)
+(define (archive-or-mix! at)
   (let ((offered (archive-offer! #f)))
     (if (or (equal? offered #t) (string? offered))
       offered
       (begin
-        (set! gate-followups (cons (lambda () (mix-install!)) gate-followups))
+        (set! gate-followups (cons (lambda () (mix-install! at)) gate-followups))
         #f))))
 
-; Remember the venue this clear stepped to. While a recombined child is
-; still on its cooldown, paint a new combination instead of another
-; child. When the cooldown is over, every third level recombines two
-; kept worlds; any other unpinned clear paints place × mood × weather.
-; A spoken city is not queued onto this path.
-(define (archive-visit!)
+; Remember the venue this clear stepped to. A combination is a trial
+; and a sky change, so it waits for every third level. That turn
+; recombines two kept worlds when the cooldown is over; otherwise it
+; paints one place × mood × weather. The clears between keep the venue
+; the gate just stepped to. A child still waits two visits, and those
+; visits do not paint another combination. A spoken city is not queued
+; onto this path.
+(define (archive-visit! at name)
   (load-slow!)
   (archive-load!)
   (if (or biome-pin (pair? wish-hold))
     #f
-    (begin
-      (let ((form (venue-form biome-now)))
+    (let ((lv (if (number? at) at level-n))
+          (who (if (string? name) name biome-now)))
+      (let ((form (venue-form who)))
         (if (string? form)
           (archive-keep! world-archive form band)
           #f))
       (if (> archive-wait 0)
         (begin
           (set! archive-wait (- archive-wait 1))
-          (set! gate-followups (cons (lambda () (mix-install!)) gate-followups))
           #f)
-        (if (and (= (modulo (biome-level level-n) 3) 0)
-                 (< archive-offers 4)
-                 (archive-ready? world-archive))
-          (begin
-            ; The offer's trial is the next window. A failed child then
-            ; queues the mix, so this visit itself holds no trial.
-            (set! gate-followups (cons (lambda () (archive-or-mix!)) gate-followups))
-            #f)
-          (begin
-            (set! gate-followups (cons (lambda () (mix-install!)) gate-followups))
-            #f))))))
+        (if (= (modulo (biome-level lv) 3) 0)
+          (if (and (< archive-offers 4)
+                   (archive-ready? world-archive))
+            (begin
+              ; The offer's trial is the next window. A failed child then
+              ; queues the mix, so this visit itself holds no trial.
+              (set! gate-followups (cons (lambda () (archive-or-mix! lv)) gate-followups))
+              #f)
+            (begin
+              (set! gate-followups (cons (lambda () (mix-install! lv)) gate-followups))
+              #f))
+          #f)))))
 
 ; evo:trial on the tick, holding the chat token the way a garden phrase does.
 (define (consider-edsl! text say enter? banner?)
@@ -1446,9 +1456,10 @@
     (set! level-overtakes 0)
     (set! goal-lock #f)
     ; A spoken world stays through the gate. An unpinned clear steps the
-    ; venue name for this level. A later tick paints a combination of a
-    ; place, a mood, and a weather, or recombines two kept worlds. The
-    ; scene below follows how the run went. A dream is not started on a clock.
+    ; venue name for this level. Every third such level, a later tick
+    ; paints a combination of a place, a mood, and a weather, or
+    ; recombines two kept worlds. The scene below follows how the run
+    ; went. A dream is not started on a clock.
     (if (or biome-pin (pair? wish-hold))
       (begin
         (set! edsl-ready #f)
@@ -1508,22 +1519,27 @@
     ;; drainer runs one per tick after the gate. Same KEEP/ROLLBACK verdict,
     ;; a tick or two later. The popper's look, bounce, and fuse are the
     ;; same kind of queue: one gene a tick, off this crossing frame.
-    ;; An unpinned clear also queues one world step:
+    ;; Every third unpinned level also queues one world step:
     ;; a place, a mood, and a weather, or a recombined child.
     ;; queue-chase! only arms the sliced autopilot (no trial here), so it
-    ;; stays inline.
+    ;; stays inline. A live run that is still scoring the last clear does
+    ;; not pile another set of trials on top of it.
     (let ((gate-pace speed-now)
+          (visit-at level-n)
+          (visit-name biome-now)
           (jobs (list (lambda () (consider-coins! played bumps got-coins got-swaps near gate-pace))
                       (lambda () (consider-bombs! played bumps gate-pace))
                       (lambda () (roster-evolve! "Level clear")))))
-      (set! gate-followups
-            (append gate-followups
-                    (if (or biome-pin (pair? wish-hold))
-                      (append jobs (list (lambda () (grade-step!))
-                                       (lambda () (dress-step!))))
-                      (append jobs (list (lambda () (archive-visit!))
-                                         (lambda () (grade-step!))
-                                         (lambda () (dress-step!))))))))
+      (if (and (<= (tick-force-ms) 0.0) (pair? gate-followups))
+        #f
+        (set! gate-followups
+              (append gate-followups
+                      (if (or biome-pin (pair? wish-hold))
+                        (append jobs (list (lambda () (grade-step!))
+                                         (lambda () (dress-step!))))
+                        (append jobs (list (lambda () (archive-visit! visit-at visit-name))
+                                           (lambda () (grade-step!))
+                                           (lambda () (dress-step!)))))))))
     (queue-chase! played bumps (chase-sum chase-recent) speed-now race)
     (set! tune-due #t)))
 
@@ -2046,6 +2062,7 @@
   (set! tune-prev music-home)
   (set! tune-due #f)
   (set! gate-followups (list))
+  (set! evo-quiet-until 0.0)
   (set! next-dream 1500.0)
   (set! dream-slice #f)
   (set! dream-found #f)
@@ -7091,6 +7108,7 @@
   (set! model-slice #f)
   (set! model-land #f)
   (set! gate-followups (list))
+  (set! evo-quiet-until 0.0)
   (set! grade-job #f))
 
 (define (how-ok? how)
@@ -7598,8 +7616,10 @@
         (set! gate-followups (cdr gate-followups))
         (idle-mark!)
         (set! idle-phase "gate")
-        (let ((r (try (job) (catch (e) #f))))
+        (let ((t0 idle-t0)
+              (r (try (job) (catch (e) #f))))
           (idle-trace!)
+          (evo-note-from! t0)
           r))))
 
 (define (flush-publish-later!)
@@ -8008,6 +8028,7 @@
   ; build still win: the commit stays queued and retries the next quiet
   ; window.
   (idle-mark!)
+  (let ((t0 idle-t0))
   (if (pair? scene-queue)
     (begin (set! idle-phase "scene") (scene-step!))
     (if (pair? motif-queue)
@@ -8031,7 +8052,8 @@
           ((maybe-dream!) (set! idle-phase "dream-arm"))
           ((maybe-model!) (set! idle-phase "model"))
           (else (set! idle-phase "guests") (maybe-guests!)))))))
-  (idle-trace!))
+  (idle-trace!)
+  (evo-note-from! t0)))
 
 (define (on-cards c msg)
   (let ((act (hash-ref msg "action" "equip")))
@@ -8564,50 +8586,84 @@
 ; short read timeout gives a waiting tick priority: the slice starts
 ; only when no line is ready, so the state send never waits on it.
 ; grade-step! is one grade-eval per slice; the other jobs are one thunk.
+; A slice slower than one paint rests LUMEN_EVO_QUIET_MS (default 1.5 s)
+; so the next combination does not hitch the following frame.
+(define evo-quiet-ms-cache -1.0)
+(define (evo-quiet-ms)
+  (if (>= evo-quiet-ms-cache 0.0)
+    evo-quiet-ms-cache
+    (let ((raw (try (getenv "LUMEN_EVO_QUIET_MS") (catch (e) ""))))
+      (let ((n (if (and (string? raw) (> (string-length raw) 0)) (string->number raw) #f)))
+        (set! evo-quiet-ms-cache
+              (if (and (number? n) (>= n 0))
+                (min 10000.0 (exact->inexact n))
+                1500.0))
+        evo-quiet-ms-cache))))
+(define (evo-resting?)
+  (and (<= (tick-force-ms) 0.0)
+       (> evo-quiet-until 0.0)
+       (< (monotonic-ms) evo-quiet-until)))
+(define (evo-note-from! t0)
+  (if (and (<= (tick-force-ms) 0.0)
+           (number? t0)
+           (> (- (monotonic-ms) t0) 8.0))
+    (set! evo-quiet-until (+ (monotonic-ms) (evo-quiet-ms)))
+    #f))
 (define idle-turn #f)
 (define (idle-step!)
   ; One unit per idle window at the page's 50 ms cadence. A gate
   ; follow-up and an evolution step used to be able to stack in the
-  ; same gap; alternating keeps one window to one slice. The tick still
-  ; has priority: this only runs after a 1 ms read timeout, and a line
-  ; already in the socket is handled by read-msg before the next window.
-  ; A fast-forward test (LUMEN_TICK_MS) bypasses the token and runs
-  ; every window, as before.
+  ; same gap; alternating keeps one window to one slice. A slice that
+  ; costs a frame then rests, so the next trial does not land on the
+  ; next paint. The tick still has priority: this only runs after a
+  ; 1 ms read timeout, and a line already in the socket is handled by
+  ; read-msg before the next window. A fast-forward test
+  ; (LUMEN_TICK_MS) bypasses the token and the rest and runs every
+  ; window, as before.
   (if (or (> (tick-force-ms) 0.0) (> idle-token 0))
     (begin
       (if (<= (tick-force-ms) 0.0)
         (set! idle-token (- idle-token 1))
         #f)
       ; A scene commit waiting for the reply is the next window, ahead
-      ; of a land or a gate. It is the same work the reply used to do.
+      ; of a land or a gate. It is the same work the reply used to do,
+      ; and it does not share this window with another slice.
       (if (pair? scene-queue)
-        (begin (set! idle-phase "scene") (scene-step!))
-        #f)
-      ; A kept world's install is its own window, ahead of a friend, a
-      ; tune, or another gate. The token stays held until that window.
-      (if land-job
-        (let ((job land-job))
-          (set! land-job #f)
-          (set! idle-phase "land")
+        (begin
           (idle-mark!)
-          (try (job) (catch (e) (if slot-mine (release-slot!) #f)))
-          (idle-trace!))
-        (if (or dream-slice model-slice (pair? model-land)
-                (and (string? dream-open)
-                     (or (string=? dream-open "seal-layout")
-                         (string=? dream-open "seal-trial")
-                         (string=? dream-open "seal-commit"))))
-          ; A slice owns the one swarm population. A gate follow-up can
-          ; call evolve-ant (a friend's motion), so it waits until the
-          ; slice lands rather than clobbering its population. The seal's
-          ; layout, its trial, and the rebind after it stay on this path
-          ; so another thunk cannot sit between them.
-          (tick-tail!)
-          (begin
-            (set! idle-turn (not idle-turn))
-            (if idle-turn
-              (maybe-gate-followup!)
-              (tick-tail!)))))
+          (set! idle-phase "scene")
+          (let ((t0 idle-t0))
+            (scene-step!)
+            (evo-note-from! t0)))
+        (if (evo-resting?)
+          #f
+          ; A kept world's install is its own window, ahead of a friend,
+          ; a tune, or another gate.
+          (if land-job
+            (let ((job land-job))
+              (set! land-job #f)
+              (set! idle-phase "land")
+              (idle-mark!)
+              (let ((t0 idle-t0))
+                (try (job) (catch (e) (if slot-mine (release-slot!) #f)))
+                (idle-trace!)
+                (evo-note-from! t0)))
+            (if (or dream-slice model-slice (pair? model-land)
+                    (and (string? dream-open)
+                         (or (string=? dream-open "seal-layout")
+                             (string=? dream-open "seal-trial")
+                             (string=? dream-open "seal-commit"))))
+              ; A slice owns the one swarm population. A gate follow-up can
+              ; call evolve-ant (a friend's motion), so it waits until the
+              ; slice lands rather than clobbering its population. The seal's
+              ; layout, its trial, and the rebind after it stay on this path
+              ; so another thunk cannot sit between them.
+              (tick-tail!)
+              (begin
+                (set! idle-turn (not idle-turn))
+                (if idle-turn
+                  (maybe-gate-followup!)
+                  (tick-tail!)))))))
       #t)
     #f))
 
