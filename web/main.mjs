@@ -14,7 +14,7 @@ import { createFallback } from "./fallback.mjs";
 import { readQualityMode, writeQualityMode } from "./quality.mjs";
 import { createInput } from "./input.mjs";
 import { createLatency, LATENCY_BUDGET_MS } from "./latency.mjs";
-import { clampAlpha, createPresent, poseFrom } from "./present.mjs";
+import { clampAlpha, createPresent, poseFrom, presentStats } from "./present.mjs";
 import { createSupply } from "./supply.mjs";
 import { CATCH_CAP, JUICE_ON, armFreeze, dangerVignette, noteFlash, planCatchup, takeDue, tickFreeze } from "./feel.mjs";
 import { createAudio } from "./audio.mjs";
@@ -208,6 +208,9 @@ function makeRenderer() {
   }
 }
 const renderer = makeRenderer();
+// One frame argument object. The renderer reads it synchronously and
+// does not keep a reference, so the hot path does not allocate it again.
+const frameArgs = {};
 const input = createInput(canvas, {
   profile: params.get("kids") === "1" ? "kid" : "",
 });
@@ -2023,6 +2026,7 @@ function perfSnapshot() {
     frameWorkMs: window.__lumenFrameWork || 0,
     road: window.__lumenRoad || null,
     proto: window.__lumenPropCache || null,
+    alloc: window.__lumenAlloc || null,
   };
   return snapshot;
 }
@@ -2031,6 +2035,7 @@ function paintPerf() {
   perfEl.hidden = false;
   perfEl.textContent = formatPerf(perfSnapshot());
 }
+window.__lumenAlloc = presentStats;
 window.__lumenPerf = () => perfSnapshot();
 window.__lumenPump = () => pumpNet(performance.now());
 window.__lumenPublish = () => publishProbe(performance.now(), true);
@@ -2786,43 +2791,60 @@ function frame(now) {
       window.__lumenShown = shown.pose;
       const drawNow = freezeLeft > 0 ? freezeMark : now;
       const drawPieces = present.pieces(pieces, shown.alpha);
-      renderer.frame({
-        x: shown.pose.x, y: shown.pose.y, vy: player[2], lx: shown.pose.lx,
-        slide: player[3], hue, time: drawNow / 1000, now: drawNow, reduced,
-        hearts: hearts.hearts | 0,
-        gradeAdd: reduced ? 0 : gradeTraumaAmt,
-        zoom: reduced ? null : gradeZoom,
-        gapMs: freezeLeft > 0 ? 0 : dt * 1000,
-        visible: document.visibilityState !== "hidden",
-        event: spark, alive: true, speed: rules.speed, g: rules.g, pieces: drawPieces,
-        near: nearSpark || !!window.__lumenForceNearCue,
-        nearCue: window.__lumenForceNearCue || null,
-        reject: rejectSpark, evo: evoCue, combo,
-        blink: 0,
-        takeoff: takeoffFrame,
-        pop: JUICE_ON.pop,
-        duel,
-        scene: sceneView, stumble: stumble / 1500, pals, hero, bend, loot,
-        goal: levelGoal,
-        seed,
-        level: levelN,
-        level0: levelStart,
-        biome: biomeName,
-        mood: moodName,
-        skybody: skyBody,
-        sunuv: sunUv,
-        propshift: propShift,
-        spec: biomeSpec,
-        props,
-        sunHide,
-        shown: shownToys,
-        thingChunks,
-        gear: gearTier(),
-        ward: wardReady ? 1 : Math.max(0, (WARD_WAIT - wardLeft) / WARD_WAIT),
-        fork: forkUntil > now ? (forkUntil - now) / 1100 : 0,
-        fever: feverEnabled && !!flow.on,
-        cape: trailLook(meta),
-      });
+      frameArgs.x = shown.pose.x;
+      frameArgs.y = shown.pose.y;
+      frameArgs.vy = player[2];
+      frameArgs.lx = shown.pose.lx;
+      frameArgs.slide = player[3];
+      frameArgs.time = drawNow / 1000;
+      frameArgs.now = drawNow;
+      frameArgs.hearts = hearts.hearts | 0;
+      frameArgs.gradeAdd = reduced ? 0 : gradeTraumaAmt;
+      frameArgs.zoom = reduced ? null : gradeZoom;
+      frameArgs.gapMs = freezeLeft > 0 ? 0 : dt * 1000;
+      frameArgs.visible = document.visibilityState !== "hidden";
+      frameArgs.event = spark;
+      frameArgs.alive = true;
+      frameArgs.speed = rules.speed;
+      frameArgs.g = rules.g;
+      frameArgs.pieces = drawPieces;
+      frameArgs.near = nearSpark || !!window.__lumenForceNearCue;
+      frameArgs.nearCue = window.__lumenForceNearCue || null;
+      frameArgs.reject = rejectSpark;
+      frameArgs.evo = evoCue;
+      frameArgs.blink = 0;
+      frameArgs.takeoff = takeoffFrame;
+      frameArgs.pop = JUICE_ON.pop;
+      frameArgs.scene = sceneView;
+      frameArgs.stumble = stumble / 1500;
+      frameArgs.goal = levelGoal;
+      frameArgs.level = levelN;
+      frameArgs.level0 = levelStart;
+      frameArgs.biome = biomeName;
+      frameArgs.mood = moodName;
+      frameArgs.skybody = skyBody;
+      frameArgs.sunuv = sunUv;
+      frameArgs.propshift = propShift;
+      frameArgs.spec = biomeSpec;
+      frameArgs.shown = shownToys;
+      frameArgs.gear = gearTier();
+      frameArgs.ward = wardReady ? 1 : Math.max(0, (WARD_WAIT - wardLeft) / WARD_WAIT);
+      frameArgs.fork = forkUntil > now ? (forkUntil - now) / 1100 : 0;
+      frameArgs.fever = feverEnabled && !!flow.on;
+      frameArgs.cape = trailLook(meta);
+      frameArgs.hue = hue;
+      frameArgs.reduced = reduced;
+      frameArgs.combo = combo;
+      frameArgs.duel = duel;
+      frameArgs.pals = pals;
+      frameArgs.hero = hero;
+      frameArgs.bend = bend;
+      frameArgs.loot = loot;
+      frameArgs.seed = seed;
+      frameArgs.props = props;
+      frameArgs.sunHide = sunHide;
+      frameArgs.thingChunks = thingChunks;
+      renderer.frame(frameArgs);
       if (perfMode) perfNote("render", performance.now() - perfRenderStart);
     } catch (err) {
       window.__lumenErr = String(err && err.stack || err);

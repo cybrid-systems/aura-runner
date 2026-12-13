@@ -141,14 +141,14 @@ assert(main.includes("present.commit("), "a normal step keeps both samples");
 assert(main.includes("present.snap("), "a teleport snaps the previous pose");
 assert(main.includes("clampAlpha(acc, DT)"), "the blend uses the accumulator");
 assert(main.includes("window.__lumenShown"), "the shown pose is published after each picture");
-assert(main.includes('x: shown.pose.x'), "the picture reads the blended pose");
+assert(main.includes("frameArgs.x = shown.pose.x"), "the picture reads the blended pose");
 
 let lag60 = 0;
 for (let i = 0; i < at60.lag.length; i++) if (at60.lag[i] > lag60) lag60 = at60.lag[i];
 const worstCv = Math.max(...RATES.map((hz) => cvs[hz]));
 const poseHook = main.slice(main.indexOf("window.__lumenPose"));
 assert(poseHook.includes("present.snap("), "a posed teleport snaps before the next picture");
-assert(main.includes("pieces: drawPieces"), "the picture draws the blended pieces");
+assert(main.includes("frameArgs.pieces = drawPieces"), "the picture draws the blended pieces");
 assert(!main.includes("reduced, pieces,"), "the live piece list is not passed beside the blended one");
 console.log(
   "interp ok  60 Hz lag " + lag60.toFixed(4) + " m (" + ((lag60 / SPEED) * 1000).toFixed(2) +

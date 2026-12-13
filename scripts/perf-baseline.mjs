@@ -371,6 +371,8 @@ async function oneRun(index, opts) {
     result.bytes = perf.bytes;
     result.frameWorkMs = perf.frameWorkMs;
     result.road = perf.road;
+    result.proto = perf.proto;
+    result.alloc = perf.alloc;
     result.delayMs = delayMs;
     result.quality = quality;
     result.page = page;

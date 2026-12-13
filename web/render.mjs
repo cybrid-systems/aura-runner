@@ -2422,17 +2422,19 @@ export function createRenderer(canvas, hooks) {
   // only when the typical frame is late, not on one hitch. A window that
   // is back on the refresh may give 2x back once; a second drop stays
   // down. Samples at the 50 ms gap cap are stalls and do not vote.
+  const dprScratch = new Float64Array(1024);
   function noteFrameTime(buf, count) {
     if (software || !buf) return;
     const n = Math.min(count | 0, buf.length);
     if (n < 120) return;
-    const copy = [];
-    for (let i = 0; i < n; i++) {
+    let kept = 0;
+    for (let i = 0; i < n && kept < dprScratch.length; i++) {
       const v = buf[i];
-      if (v > 0.4 && v < DPR_STALL_MS) copy.push(v);
+      if (v > 0.4 && v < DPR_STALL_MS) dprScratch[kept++] = v;
     }
-    if (copy.length < 80) return;
-    copy.sort((a, b) => a - b);
+    if (kept < 80) return;
+    const copy = dprScratch.subarray(0, kept);
+    copy.sort();
     const p50 = copy[Math.floor(0.5 * (copy.length - 1))];
     const p95 = copy[Math.min(copy.length - 1, Math.floor(0.95 * (copy.length - 1)))];
     const step = nextDprCap(dprCap, dprDrops, dprCalm, p50, p95);
