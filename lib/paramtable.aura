@@ -1,0 +1,299 @@
+; S-expr recipe -> compact deterministic parameter table.
+;
+; Aura stays the only place that decides what a coin, a friend, a law,
+; a physics rule or a world does. This module only serialises the
+; already-parsed values into the table the kernel and the page read.
+; It has no theme branch and no gameplay default beyond the documented
+; numeric bounds below.
+;
+; Layout (all doubles):
+;   0 magic 0x4c554d45, 1 version, 2 words, 3 seq, 4 effective frame,
+;   5 flags, 6 reserved (0), 7 checksum
+;   8 physics count (30), 9..38 physics words (kernel LUMEN_R_*)
+;   39 row count, then rows of PARAM-STRIDE words.
+;
+; A row is [kind id-lo id-hi p0 .. p12]. Kinds below 100 are physical
+; pieces; 100+ are recipe descriptors (coins, pals, laws, slots).
+(require "std/string" all:)
+
+(define PARAM-VERSION 1)
+(define PARAM-MAGIC 1280658757)
+(define PARAM-STRIDE 16)
+(define PARAM-HDR 8)
+(define PARAM-PHYS 30)
+(define PARAM-MAX-ROWS 2048)
+
+(define (param-num x fallback)
+  (if (number? x) (exact->inexact x) fallback))
+
+(define (param-bit x)
+  (cond ((equal? x #t) 1.0)
+        ((number? x) (if (>= (exact->inexact x) 1.0) 1.0 0.0))
+        (else 0.0)))
+
+(define (param-finite? x)
+  (and (number? x)
+       (= x x)
+       (< (abs (exact->inexact x)) 1e15)))
+
+; FNV-1a over the characters, kept below 2^32 so a double holds it
+; exactly. Two strings with one byte different get a different word.
+(define (param-mod x m)
+  (let ((q (floor (/ x m)))) (- x (* q m))))
+
+(define (param-text-hash s)
+  (if (not (string? s))
+    0
+    (let loop ((i 0) (h 2166136261.0))
+      (if (>= i (string-length s))
+        h
+        (loop (+ i 1)
+              (param-mod (+ (* h 16777619.0) (exact->inexact (char->integer (string-ref s i))))
+                              4294967291.0))))))
+
+(define (param-text-lo s) (param-text-hash s))
+(define (param-text-hi s)
+  (if (not (string? s))
+    0
+    (let loop ((i 0) (h 2166136261.0))
+      (if (>= i (string-length s))
+        (param-mod (+ (* h 2246822519.0) (exact->inexact (string-length s))) 4294967291.0)
+        (loop (+ i 1)
+              (param-mod (+ (* h 2246822519.0) (exact->inexact (char->integer (string-ref s i))))
+                              4294967291.0))))))
+
+(define (param-insert row rows before?)
+  (cond ((null? rows) (list row))
+        ((before? row (car rows)) (cons row rows))
+        (else (cons (car rows) (param-insert row (cdr rows) before?)))))
+
+(define (param-row-key row) (+ (* 1000.0 (list-ref row 0))
+                               (* 1.0 (list-ref row 1))))
+
+(define (param-row-before? a b)
+  (or (< (list-ref a 0) (list-ref b 0))
+      (and (= (list-ref a 0) (list-ref b 0))
+           (< (list-ref a 1) (list-ref b 1)))))
+
+(define (param-sort-rows rows)
+  (let loop ((xs rows) (out '()))
+    (if (null? xs)
+      out
+      (loop (cdr xs) (param-insert (car xs) out param-row-before?)))))
+
+; The physics words are the kernel's documented order. A missing rule
+; keeps the same fallback the Aura step uses.
+(define (param-physics rules feel)
+  (let ((r (if (hash? rules) rules (hash)))
+        (f (if (hash? feel) feel (hash))))
+    (list
+     (param-num (hash-ref r "g" 32.0) 32.0)
+     (param-num (hash-ref r "jump" 11.2) 11.2)
+     (param-num (hash-ref r "speed" 5.0) 5.0)
+     (param-num (hash-ref r "slide" 0.48) 0.48)
+     (param-num (hash-ref r "coyote" 0.12) 0.12)
+     (param-num (hash-ref r "forgive" 0.12) 0.12)
+     (param-num (hash-ref r "ph" 1.05) 1.05)
+     (param-num (hash-ref r "pw" 0.56) 0.56)
+     (param-num (hash-ref r "sh" 0.46) 0.46)
+     (param-num (hash-ref r "worth" 25.0) 25.0)
+     (param-bit (hash-ref r "air" 0.0))
+     (param-num (hash-ref r "magnet" 0.0) 0.0)
+     (param-num (hash-ref r "pickup-pad" 0.10) 0.10)
+     (param-num (hash-ref r "jump-buffer" 0.14) 0.14)
+     (param-num (hash-ref r "slide-buffer" 0.14) 0.14)
+     (param-bit (hash-ref r "strict" 0.0))
+     (param-bit (hash-ref r "var-jump" 0.0))
+     (param-num (hash-ref r "var-min" 0.06) 0.06)
+     (param-num (hash-ref r "var-fall" 1.45) 1.45)
+     (param-num (hash-ref r "var-cut" 3.0) 3.0)
+     (param-num (hash-ref r "var-half" 1.0) 1.0)
+     (param-num (hash-ref r "var-snap" 0.0) 0.0)
+     (param-num (hash-ref f "grace" 1.5) 1.5)
+     (param-num (hash-ref f "drag" 1.15) 1.15)
+     (param-num (hash-ref f "drag-scale" 0.45) 0.45)
+     (param-num (hash-ref f "takeoff" 0.05) 0.05)
+     (param-num (hash-ref f "lane-w" 1.8) 1.8)
+     (param-num (hash-ref f "lane-a" 160.0) 160.0)
+     (param-num (hash-ref f "lane-v" 16.0) 16.0)
+     (param-num (hash-ref f "bump-cost" 15.0) 15.0))))
+
+; Bounds are the existing world/card bounds. A rejected recipe never
+; reaches the kernel; the caller keeps the last good table.
+(define (param-phys-ok? ps)
+  (and (= (length ps) PARAM-PHYS)
+       (let loop ((xs ps))
+         (if (null? xs) #t
+           (if (not (param-finite? (car xs))) #f (loop (cdr xs)))))
+       (let ((g (list-ref ps 0)) (j (list-ref ps 1)) (s (list-ref ps 2))
+             (sl (list-ref ps 3)) (co (list-ref ps 4)) (fo (list-ref ps 5))
+             (ph (list-ref ps 6)) (pw (list-ref ps 7)) (sh (list-ref ps 8))
+             (wo (list-ref ps 9)) (mag (list-ref ps 11))
+             (pad (list-ref ps 12)) (jb (list-ref ps 13)) (sb (list-ref ps 14)))
+         (and (>= g 18.0) (<= g 40.0)
+              (>= j 9.0) (<= j 16.0)
+              (>= s 6.0) (<= s 16.0)
+              (>= sl 0.2) (<= sl 1.0)
+              (>= co 0.1) (<= co 0.2)
+              (>= fo 0.0) (<= fo 0.5)
+              (>= ph 0.6) (<= ph 1.6)
+              (>= pw 0.3) (<= pw 0.9)
+              (>= sh 0.2) (<= sh 0.8)
+              (> wo 0.0) (<= wo 1000.0)
+              (>= mag 0.0) (<= mag 3.0)
+              (>= pad 0.0) (<= pad 0.5)
+              (>= jb 0.1) (<= jb 0.2)
+              (>= sb 0.1) (<= sb 0.2)))))
+
+(define (param-piece-row q)
+  (if (not (pair? q))
+    #f
+    (let ((k (param-num (if (pair? q) (car q) 0.0) -1.0))
+          (x (param-num (if (pair? (cdr q)) (car (cdr q)) 0.0) 0.0))
+          (w (param-num (if (pair? (cdr (cdr q))) (car (cdr (cdr q))) 0.0) 0.0))
+          (h (param-num (if (pair? (cdr (cdr (cdr q)))) (car (cdr (cdr (cdr q)))) 0.0) 0.0))
+          (y (param-num (if (pair? (cdr (cdr (cdr (cdr q))))) (car (cdr (cdr (cdr (cdr q))))) 0.0) 0.0)))
+      (if (or (< k 0.0) (> k 99.0) (< w 0.0) (> w 500.0) (< h 0.0) (> h 100.0)
+              (< y -1000.0) (> y 1000.0) (< x -1e6) (> x 1e6))
+        #f
+        (let ((lane (param-num (if (pair? (cdr (cdr (cdr (cdr (cdr q))))))
+                                 (car (cdr (cdr (cdr (cdr (cdr q)))))) -1.0) -1.0)))
+          (list k 0.0 0.0 x w h y lane
+                (param-num (if (> (length q) 6) (list-ref q 6) 0.0) 0.0)
+                (param-num (if (> (length q) 7) (list-ref q 7) 0.0) 0.0)
+                (param-num (if (> (length q) 8) (list-ref q 8) 0.0) 0.0)
+                (param-num (if (> (length q) 9) (list-ref q 9) 0.0) 0.0)
+                (param-num (if (> (length q) 10) (list-ref q 10) 0.0) 0.0)
+                (param-num (if (> (length q) 11) (list-ref q 11) 0.0) 0.0)))))))
+
+(define (param-pieces rows)
+  (let loop ((ps rows) (out '()))
+    (if (or (not (pair? ps)) (null? ps))
+      (reverse out)
+      (let ((row (param-piece-row (car ps))))
+        (if (not row)
+          #f
+          (loop (cdr ps) (cons row out)))))))
+
+; A pal row is data: colour and motion only. The name is hashed, not
+; branched on.
+(define (param-pal-row p)
+  (if (not (hash? p))
+    #f
+    (list 100.0
+          (param-text-lo (hash-ref p "kind" ""))
+          (param-text-hi (hash-ref p "kind" ""))
+          (param-num (hash-ref p "r" 1.0) 1.0)
+          (param-num (hash-ref p "g" 1.0) 1.0)
+          (param-num (hash-ref p "b" 1.0) 1.0)
+          0.0 0.0 0.0 0.0 0.0 0.0 0.0 0.0 0.0)))
+
+(define (param-law-row l)
+  (cond
+    ((hash? l) (list 101.0
+                     (param-text-lo (hash-ref l "id" ""))
+                     (param-text-hi (hash-ref l "id" ""))
+                     (param-num (hash-ref l "ttl" 0.0) 0.0)
+                     0.0 0.0 0.0 0.0 0.0 0.0 0.0 0.0 0.0 0.0))
+    ((string? l) (list 101.0 (param-text-lo l) (param-text-hi l)
+                       0.0 0.0 0.0 0.0 0.0 0.0 0.0 0.0 0.0 0.0))
+    (else #f)))
+
+; Coin and popper spread are the existing numeric knobs. A hash that is
+; absent contributes nothing, so an old recipe stays the same bytes.
+(define (param-spread-row kind h keys)
+  (if (not (hash? h)) (list)
+    (let loop ((ks keys) (vals '()))
+      (if (null? ks)
+        (list (append (list (exact->inexact kind) 0.0 0.0) (reverse vals)))
+        (let ((v (hash-ref h (car ks) 0.0)))
+          (loop (cdr ks) (cons (param-num v 0.0) vals)))))))
+
+(define (param-coin-rows h)
+  (param-spread-row 102.0 h
+    (list "left" "center" "right" "mix" "density" "arc" "knob")))
+(define (param-pop-rows h)
+  (param-spread-row 103.0 h
+    (list "hop" "spring" "fuse" "style" "knob")))
+
+; Compile one recipe hash. Returns the table list or #f. The same hash
+; always produces the same words; rows are sorted by kind and id.
+(define (param-build recipe)
+  (if (not (hash? recipe))
+    #f
+    (let* ((rules (hash-ref recipe "rules" (hash)))
+           (feel (hash-ref recipe "feel" (hash)))
+           (phys (param-physics rules feel))
+           (pieces (param-pieces (hash-ref recipe "pieces" (list))))
+           (pals (let loop ((xs (hash-ref recipe "pals" (list))) (out '()))
+                   (if (or (not (pair? xs)) (null? xs)) (reverse out)
+                     (let ((r (param-pal-row (car xs))))
+                       (if r (loop (cdr xs) (cons r out)) #f)))))
+           (laws (let loop ((xs (hash-ref recipe "laws" (list))) (out '()))
+                   (if (or (not (pair? xs)) (null? xs)) (reverse out)
+                     (let ((r (param-law-row (car xs))))
+                       (if r (loop (cdr xs) (cons r out)) #f)))))
+           (coins (param-coin-rows (hash-ref recipe "coins" #f)))
+           (pops (param-pop-rows (hash-ref recipe "pops" #f))))
+      (if (or (not phys) (not (param-phys-ok? phys)) (not pieces) (not pals) (not laws))
+        #f
+        (let* ((rows (param-sort-rows (append pieces pals laws coins pops)))
+               (n (length rows)))
+          (if (> n PARAM-MAX-ROWS)
+            #f
+            (let* ((words (append (list PARAM-MAGIC PARAM-VERSION 0.0 0.0 0.0 0.0 0.0 0.0
+                                        (exact->inexact PARAM-PHYS))
+                                  phys
+                                  (list (exact->inexact n))
+                                  (let flat ((rs rows) (out '()))
+                                    (if (null? rs) (reverse out)
+                                      (flat (cdr rs) (append (reverse (car rs)) out)))))))
+              (let* ((len (length words))
+                     (sum (let loop ((i 0) (xs words) (acc 0))
+                            (if (null? xs) acc
+                              (loop (+ i 1) (cdr xs)
+                                    (modulo (+ acc (* (+ i 1) (round (* (car xs) 1000000))))
+                                            1000000007)))))
+                     (out (append (list PARAM-MAGIC PARAM-VERSION (exact->inexact len) 0.0 0.0 0.0 0.0
+                                        (exact->inexact sum))
+                                  (param-drop 8 words))))
+                out))))))))
+
+(define (param-drop n xs)
+  (let loop ((k n) (ys xs))
+    (if (or (<= k 0) (null? ys)) ys (loop (- k 1) (cdr ys)))))
+(define (param-debug recipe)
+  (let* ((rules (hash-ref recipe "rules" (hash)))
+         (feel (hash-ref recipe "feel" (hash)))
+         (phys (param-physics rules feel))
+         (pieces (param-pieces (hash-ref recipe "pieces" (list))))
+         (pals (hash-ref recipe "pals" (list)))
+         (laws (hash-ref recipe "laws" (list))))
+    (list (if (hash? recipe) 1 0)
+          (if (param-phys-ok? phys) 1 0)
+          (length phys)
+          (if pieces (length pieces) -1)
+          (if (list? pals) (length pals) -2)
+          (if (list? laws) (length laws) -3))))
+
+(define (param-words t) (length t))
+(define (param-version-ok? t)
+  (and (pair? t) (> (length t) PARAM-HDR)
+       (= (list-ref t 0) (exact->inexact PARAM-MAGIC))
+       (= (list-ref t 1) (exact->inexact PARAM-VERSION))
+       (= (list-ref t 2) (exact->inexact (length t)))
+       (= (list-ref t 6) 0.0)))
+(define (param-hash t)
+  (let loop ((i 0) (xs t) (h 2166136261.0))
+    (if (null? xs) h
+      (loop (+ i 1) (cdr xs)
+            (param-mod (+ (* h 16777619.0) (round (* (car xs) 1000.0))) 4294967291.0)))))
+(define (param-seq t) (if (and (pair? t) (> (length t) 3)) (list-ref t 3) 0.0))
+(define (param-set-seq t seq eff)
+  (let ((out (list)))
+    (let loop ((i 0) (xs t) (acc '()))
+      (if (null? xs) (reverse acc)
+        (loop (+ i 1) (cdr xs)
+              (cons (cond ((= i 3) (exact->inexact seq))
+                          ((= i 4) (exact->inexact eff))
+                          (else (car xs))) acc))))))

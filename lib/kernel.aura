@@ -25,6 +25,11 @@
 (define kernel-hashf #f)
 (define kernel-hashlo #f)
 (define kernel-hashi #f)
+(define kernel-tablef #f)
+(define kernel-tablecheck #f)
+(define kernel-table-view #f)
+(define kernel-table-seq 0)
+(define kernel-table-check -99)
 (define kernel-pv #f)
 (define kernel-qv #f)
 (define kernel-lv #f)
@@ -41,7 +46,8 @@
     (if (string? v) v "")))
 
 (define (kernel-requested?)
-  (not (string=? (kern-env "LUMEN_KERNEL") "0")))
+  (let ((v (kern-env "LUMEN_KERNEL")))
+    (or (string=? v "1") (string=? v "auto"))))
 
 (define (kernel-open!)
   (try
@@ -57,9 +63,9 @@
             (if (or (equal? verf 0) (not verf))
               (begin (set! kernel-why "no-library") #f)
               (let* ((ver verf)
-                     (got (try (ver) (catch (e) -1))))
+                     (got (try (ver) (catch (e) (begin (set! kernel-why (if (string? e) e "ver-error")) -1)))))
               (if (not (= got KERNEL-ABI))
-                (begin (set! kernel-why "abi-mismatch") #f)
+                (begin #f)
                 (begin
                   (set! kernel-inst ((c-func lib "lumen_create" "(Int) -> Opaque") KERNEL-CAP))
                   (set! kernel-stepf
@@ -74,6 +80,12 @@
                   (set! kernel-hashi
                         (c-func lib "lumen_state_hash_hi"
                                 "(Opaque Opaque Int Opaque) -> Int"))
+                  (set! kernel-tablef
+                        (c-func lib "lumen_table_publish"
+                                "(Opaque Opaque Int Float) -> Int"))
+                  (set! kernel-tablecheck
+                        (c-func lib "lumen_table_check" "(Opaque Int) -> Int"))
+                  (set! kernel-table-view (c-view (c-alloc (* 4096 8)) 0 4096 "f64"))
                   (set! kernel-pv (c-view (c-alloc (* 16 8)) 0 16 "f64"))
                   (set! kernel-qv (c-view (c-alloc (* KERNEL-CAP KERNEL-STRIDE 8)) 0
                                           (* KERNEL-CAP KERNEL-STRIDE) "f64"))
@@ -105,9 +117,37 @@
                (kernel-hashi kernel-pv kernel-qv kernel-n kernel-lv))
          (catch (e) (list 0 0)))))
 
+; Publish one compiled parameter table. The kernel validates the header
+; before it copies, and the front flip is a seqlock; a step that is
+; already running finishes on the old table. Returns the sequence
+; (even) or 0 when the table was refused.
+(define (kernel-publish-table! table)
+  (if (and (not kernel-ready) (kernel-boot!)) #t #f)
+  (if (or (not kernel-ready) (not (list? table)))
+    0
+    (let ((n (length table)))
+      (if (or (> n 4096) (< n 8))
+        0
+        (begin
+          (let loop ((xs table) (i 0))
+            (if (or (null? xs) (>= i 4096))
+              #t
+              (begin
+                (c-view-set! kernel-table-view i
+                             (let ((v (car xs))) (if (number? v) (exact->inexact v) 0.0)))
+                (loop (cdr xs) (+ i 1)))))
+          (set! kernel-table-check (try (kernel-tablecheck kernel-table-view n) (catch (e) -1)))
+          (if (not (= kernel-table-check 0))
+            0
+            (let ((seq (try (kernel-tablef kernel-inst kernel-table-view n 1.0) (catch (e) 0))))
+              (if (> seq 0)
+                (begin (set! kernel-table-seq seq) seq)
+                0))))))))
+
 (define (kernel-status)
   (hash "ready" kernel-ready "why" kernel-why "abi" KERNEL-ABI
-          "steps" kernel-steps "fallbacks" kernel-fallbacks))
+          "steps" kernel-steps "fallbacks" kernel-fallbacks
+          "table-seq" kernel-table-seq "table-check" kernel-table-check))
 
 (define (kern-nth xs i fallback)
   (let loop ((ys xs) (n 0))

@@ -1,5 +1,6 @@
 import { DT, bodyLane, clearVarJump, makePlayer, praiseClear, pressJump, pressLane, pressSlide, rulesOf, step } from "./sim.mjs";
 import { gradeForPace, paceOnGrade } from "./road.mjs";
+import { applyParamTable } from "./paramtable.mjs";
 import { awardPickup, challengeFor, challengeMet, daring, dropGrade, feverMagnet, feverPickupMult, flowBlank, flowFill, flowHit, flowTick, gradeLabel, lineCleared, lootWorth, nearMiss, overtake, praise, skimmed, stampCoinLines, trackOvertake } from "./score.mjs";
 import { clampMult } from "./runstate.mjs";
 import { COMBO_HEART, HEART_IFRAME, HEARTS_MAX, heartsBlank, heartsHit, heartsRecover, heartsTick } from "./hearts.mjs";
@@ -670,6 +671,7 @@ function applyVar(msg, prev) {
 
 function applyRules(msg) {
   const prev = rules;
+  applyParamTable(msg);
   const slide = typeof msg["slide-dur"] === "number" ? msg["slide-dur"] : msg.slide;
   rules = rulesOf(
     num(msg.g, rules.g),
