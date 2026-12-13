@@ -1,4 +1,5 @@
-import { DT, bodyLane, clearVarJump, makePlayer, praiseClear, pressJump, pressLane, pressSlide, rulesOf, step } from "./sim.mjs";
+import { DT, bodyLane, clearVarJump, makePlayer, praiseClear, pressJump, pressLane, pressSlide, rulesOf, step, useKernel } from "./sim.mjs";
+import { loadKernel } from "./kernel.mjs";
 import { gradeForPace, paceOnGrade } from "./road.mjs";
 import { applyParamTable } from "./paramtable.mjs";
 import { awardPickup, challengeFor, challengeMet, daring, dropGrade, feverMagnet, feverPickupMult, flowBlank, flowFill, flowHit, flowTick, gradeLabel, lineCleared, lootWorth, nearMiss, overtake, praise, skimmed, stampCoinLines, trackOvertake } from "./score.mjs";
@@ -34,6 +35,15 @@ import { betterDaily, noteStreak, pageSeed, readDaily, readStreak, shareDaily, u
 import { jobLabel, jobProgress, missionsFor, tierWord } from "./missions.mjs";
 import { addDust, buyTrail, grantDust, readMeta, saveMeta, trailLook, TRAILS } from "./meta.mjs";
 import { formatPerf, heapNow, summarize, watchLongTasks } from "./perf.mjs";
+
+// The shared kernel is optional. Until it loads, and whenever it
+// refuses a step, web/sim.mjs runs its JavaScript twin.
+loadKernel().then((k) => {
+  if (k) {
+    useKernel(k);
+    window.__lumenKernelActive = true;
+  }
+}).catch(() => { window.__lumenKernelActive = false; });
 
 const canvas = document.getElementById("view");
 const scoreEl = document.getElementById("score");

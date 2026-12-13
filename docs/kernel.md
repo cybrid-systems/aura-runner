@@ -81,3 +81,36 @@ On 2026-12-13, Debian arm64, load1 7.05 (shared host):
 
 The empty-call number is the cost of crossing FFI, not a gameplay step;
 a 60-piece step is measured in #117.
+
+## Physics path (M2c)
+
+The same `lumen_step` now runs fixed-step body physics, collision, flyers,
+poppers, rivals and pickups. `lib/phys.aura` dispatches `step` to
+`kernel-step` and `step-live` builds the all-pieces list (the same shape
+the magnet fallback already used), calls `step`, and packs the result
+back with `live-absorb`. The JavaScript twin calls the wasm kernel when
+`web/kernel.mjs` finishes loading; `web/sim.mjs` keeps `stepJS` as the
+fallback and default in Node checks.
+
+The wrapper packs a piece list once per list identity, so the per-step
+cost is the player copy, the rules words and one native call. A C-side
+hash says whether any piece word changed; when nothing moved the
+caller's list identity is kept, which is what made the first port slow
+(720 `c-view` reads per step).
+
+Verification on 2026-12-13, arm64 shared host, load1 ~7:
+
+| gate | result |
+| --- | --- |
+| `node scripts/check-kernel-sim.mjs` | 200 random scenes, 60000 steps, every player slot and piece field bitwise equal |
+| `LUMEN_SIM_KERNEL=1 node scripts/check-sim.mjs` | `sim matches aura golden (69 lines)` |
+| `node scripts/check-physics-kernel.mjs` | Aura 12647 ms -> kernel 2062 ms (**6.13x**), identical 19558-byte trace (4 courses, 2400 steps, 60 pieces) |
+| `tests/phys_test.aura` kernel on/off | `tests/phys_test.golden` equal |
+| `tests/varjump_test.aura`, `slice_test`, `road_fast_test` | equal with kernel on/off |
+| `aura test --preset dev --grant ffi` (kernel on) | 46 passed / 2 failed; `advance_test` and `trial_test` also fail on the clean pin with this cached binary (environment/pin contract), unchanged by this work |
+
+`perf/golden-coins.txt` was **not** regenerated: the cached binary here is
+`nightly 18645dcd`, while `baseline/aura-baseline.json` pins `19adf7a5b`.
+The committed coin golden came from the pin, so regenerating it here would
+record a binary difference, not a kernel difference. Kernel on/off both
+produce the same 18645dcd bytes; the diff against the file is the pin.

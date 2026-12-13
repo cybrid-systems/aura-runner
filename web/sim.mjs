@@ -394,7 +394,7 @@ function varJumpG(p, rules, g, dt, held) {
 // roadScale < 1 is the supply fallback: it scales forward distance only
 // when the sent road is about to end. The default 1 keeps every test and
 // replay bit-identical.
-export function step(p, pieces, rules, dt, maxX = Infinity, held = false, roadScale = 1) {
+function stepJS(p, pieces, rules, dt, maxX = Infinity, held = false, roadScale = 1) {
   if (p[5] <= 0) return "dead";
   nudgeFlyers(pieces, dt);
   stepRivals(pieces, p, dt);
@@ -520,6 +520,27 @@ export function step(p, pieces, rules, dt, maxX = Infinity, held = false, roadSc
   }
   easeLane(p, dt);
   return ev;
+}
+
+// The shared wasm kernel returns null when it is absent or refuses a
+// step; the twin above then stays the executable definition. `useKernel`
+// is called once after the module fetches /lumen_kernel.wasm.
+let kernel = null;
+
+export function useKernel(k) {
+  kernel = k || null;
+}
+
+export function kernelActive() {
+  return !!kernel;
+}
+
+export function step(p, pieces, rules, dt, maxX = Infinity, held = false, roadScale = 1) {
+  if (kernel) {
+    const ev = kernel.step(p, pieces, rules, dt, maxX, held, roadScale);
+    if (ev !== null) return ev;
+  }
+  return stepJS(p, pieces, rules, dt, maxX, held, roadScale);
 }
 
 function hitSpan(q) {

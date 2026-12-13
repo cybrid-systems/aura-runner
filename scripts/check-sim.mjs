@@ -1,12 +1,24 @@
 // Replay the Aura physics golden with web/sim.js. The two runtimes must
 // agree on the jump trace to the millimetre and on the pass/fail cases.
 import { readFileSync } from "node:fs";
-import { DT, bodyLane, collide, makePlayer, mm, praiseClear, pressJump, pressLane, pressSlide, rulesOf, step } from "../web/sim.mjs";
+import { DT, bodyLane, collide, makePlayer, mm, praiseClear, pressJump, pressLane, pressSlide, rulesOf, step, useKernel } from "../web/sim.mjs";
+import { createKernelFromInstance } from "../web/kernel.mjs";
+import fs from "node:fs";
 import { feelNum } from "../web/feel-table.mjs";
 import { NEAR_POINTS, NICE_POINTS, OVERTAKE_POINTS, challengeFor, challengeMet, nearMiss, overtake, skimmed, trackOvertake } from "../web/score.mjs";
 import { COMBO_HEART, HEART_IFRAME, HEARTS_MAX, heartsBlank, heartsHit, heartsRecover, heartsTick } from "../web/hearts.mjs";
 import { gateLine, raceGate, raceRead } from "../web/race.mjs";
 
+if (process.env.LUMEN_SIM_KERNEL === "1") {
+  const wasm = fs.readFileSync(new URL("../web/lumen_kernel.wasm", import.meta.url));
+  const { instance } = await WebAssembly.instantiate(wasm, {});
+  const kernel = createKernelFromInstance(instance);
+  if (!kernel) {
+    console.error("sim kernel: wasm did not load");
+    process.exit(1);
+  }
+  useKernel(kernel);
+}
 const rules = rulesOf(32, 11.2, 5, 0.48, 0.12, 0.12);
 if (feelNum("takeoff") !== 1 / 20 || feelNum("grace") !== 1.5 || feelNum("drag") !== 1.15 || feelNum("drag-scale") !== 0.45) {
   console.error("feel motion defaults moved");
