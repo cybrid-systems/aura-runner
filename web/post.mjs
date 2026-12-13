@@ -413,10 +413,13 @@ void main() {
   o = vec4(hitCol, clamp(w, 0.0, 0.72));
 }`;
 
+export const shaderStats = { compiles: 0, links: 0 };
+
 function compile(gl, type, src) {
   const shader = gl.createShader(type);
   gl.shaderSource(shader, src);
   gl.compileShader(shader);
+  shaderStats.compiles += 1;
   if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) {
     const log = gl.getShaderInfoLog(shader) || "shader";
     gl.deleteShader(shader);
@@ -432,6 +435,7 @@ function link(gl, vs, fs) {
   gl.attachShader(program, v);
   gl.attachShader(program, f);
   gl.linkProgram(program);
+  shaderStats.links += 1;
   gl.deleteShader(v);
   gl.deleteShader(f);
   if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
@@ -477,6 +481,7 @@ export function shaderCompiler(gl) {
         gl.attachShader(program, job.vs);
         gl.attachShader(program, job.fs);
         gl.linkProgram(program);
+        shaderStats.links += 1;
         job.program = program;
         job.state = "linking";
       }
@@ -506,6 +511,7 @@ export function shaderCompiler(gl) {
       gl.attachShader(program, job.vs);
       gl.attachShader(program, job.fs);
       gl.linkProgram(program);
+      shaderStats.links += 1;
       job.program = program;
       job.state = "linking";
     }

@@ -349,6 +349,8 @@ async function oneRun(index, opts) {
     );
     const perf = await evalIn(chrome.cdp, chrome.session, "window.__lumenPerf()");
     const quality = await evalIn(chrome.cdp, chrome.session, "window.__lumenQuality && window.__lumenQuality()");
+    const shader = await evalIn(chrome.cdp, chrome.session, "window.__lumenShader || null");
+    const scene = await evalIn(chrome.cdp, chrome.session, "window.__lumenSceneInfo && window.__lumenSceneInfo()");
     const page = await evalIn(chrome.cdp, chrome.session, "({shown: window.__lumenShown || null, err: window.__lumenErr || ''})");
     const loadEnd = os.loadavg();
     const idle = parseIdle(coreOut.split("\n"));
@@ -373,6 +375,8 @@ async function oneRun(index, opts) {
     result.road = perf.road;
     result.proto = perf.proto;
     result.alloc = perf.alloc;
+    result.shader = shader;
+    result.scene = scene;
     result.delayMs = delayMs;
     result.quality = quality;
     result.page = page;
