@@ -2681,7 +2681,7 @@
   ; A test can advance a whole second per message. A live tick stays at
   ; a tenth of a second so one slow frame cannot skip the road.
   (let ((cap (if (> (tick-force-ms) 0.0) 3.0 0.1))
-        (limit (if (> (tick-force-ms) 0.0) 180 6)))
+        (limit (if (> (tick-force-ms) 0.0) 180 3)))
     (set! acc (+ acc (min cap (/ (exact->inexact dt-ms) 1000.0))))
     (let loop ((n 0) (ev "ok"))
       (if (or (< acc PHYS-DT) (>= n limit))
@@ -8133,9 +8133,8 @@
     ; or a dream, so the two costs do not share the frame.
     (idle-span! "road")
     (let ((hint (hash-ref msg "x" 0)))
-      (if (or road-job (road-due? hint))
-        #f
-        (maybe-chase!))
+      ; The chase trial is bookkeeping, not a tick step. It runs in
+      ; tick-tail after the state is on the wire.
       (ensure-ahead! hint 1))
 (idle-span! "poll")
     (maybe-primer!)
@@ -8228,6 +8227,7 @@
            (thing-poll! conn))
           (dream-open (set! idle-phase "dream") (dream-open-step!))
           ((= chase-phase 2) (set! idle-phase "chase") (chase-seal-step!))
+          ((maybe-chase!) (set! idle-phase "chase-arm"))
           ((maybe-dream!) (set! idle-phase "dream-arm"))
           ((maybe-model!) (set! idle-phase "model"))
           (else (set! idle-phase "guests") (maybe-guests!)))))))
