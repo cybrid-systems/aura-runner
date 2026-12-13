@@ -63,6 +63,38 @@ Raw JSON: `out/perf-baseline-m1.json` (git-ignored). The quiet-machine
 condition in issue #111 (three runs, p95 relative deviation ≤ 10%) could
 not be met on this shared host; every run is marked contaminated.
 
+## HP-M1 result (M1d, 2026-12-13)
+
+One 90 s run after #112/#113/#114 on the same host, seed 42, evolver on,
+quality auto. The host was shared and the end load spiked to 295, so the
+run is **contaminated**; only the byte and core-phase numbers are
+stable, the frame/state timing is a reference.
+
+| metric | before M1 | after M1d |
+| --- | --- | --- |
+| frame work p50 / p95 / p99 / max | 1.1 / 30.7 / 74.6 / 2058.5 ms | 1.6 / 20.4 / 52.4 / 1822.3 ms |
+| frames > 33 ms / > 50 ms | 4.2% / 2.0% | 2.5% / 1.3% |
+| state packets | 10.73 Hz | 13.9 Hz |
+| state gap p50 / p95 / p99 / max | 67.8 / 159.9 / 890.1 / 2142.3 ms | 63.7 / 80.6 / 134.7 / 1916 ms |
+| down bytes per state | **719 B** | **132 B** (−81.7%) |
+| tick `send` phase mean / max | 1.04 / 26 ms | 0.64 / 7 ms |
+| idle slice max (> 16 ms count) | 24 ms (6) | 49 ms (4) |
+| slowest idle phases | dream-arm 24, dream-consider 22, dream 17 | dream-commit 49, pals-bind 38, dream-layout 11, dream-arm 9 |
+| road limited / stopped frames | n/a | 0 / 0 |
+| GC STW reclaims per tick | 1.8 (perf/README nightly) | 1.89 (395 totals / 209 ticks) |
+
+The 8 ms per-slice target is not met on this host. The remaining large
+slices are Aura publishes (`binding-landed?` on a kept pals phrase and
+`seal-commit!` for a dream), which stay on the core by the architecture
+rule; at load 11 they measured 33-38 ms, and the quiet-machine
+condition (load < 2) was never available. The same run's non-publish
+idle phases peaked at 11 ms (dream-layout), so the two Aura publishes
+are the only idle slices left above 16 ms.
+
+The compact state is negotiated: the page sends `compact:1` in `hello`,
+the core answers with `{op:"state","s":[...]}`; a client that does not
+ask keeps the named `state-slim-msg`, so an old page still plays.
+
 ## Core IDLE naming
 
 `kind=tick` lines are the game tick's own phases (`pump`, `send`, ...).

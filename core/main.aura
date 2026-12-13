@@ -1853,9 +1853,12 @@
           (nj (feel-jump f))
           (nsl (feel-slide f))
           (nv (feel-speed f)))
+      ; The slim state no longer repeats g/jump/slide/speed every tick.
+      ; A pace step sends the full rules first, exactly like another keep.
       (if (not (= ng g-now))
         (begin
           (set! g-now ng)
+          (set! rules-dirty #t)
           (if (= (string-length feel-cue) 0)
             (set! feel-cue (if (< ng (feel-g opening-feel)) "Lighter steps" "A bit heavier"))
             #f))
@@ -1863,15 +1866,18 @@
       (if (not (= nj jump-now))
         (begin
           (set! jump-now nj)
+          (set! rules-dirty #t)
           (if (= (string-length feel-cue) 0) (set! feel-cue "Higher jumps") #f))
         #f)
       (if (not (= nsl slide-now))
         (begin
           (set! slide-now nsl)
+          (set! rules-dirty #t)
           (if (= (string-length feel-cue) 0) (set! feel-cue "Longer slides") #f))
         #f)
       (if (and (not speed-lock) (not (= nv speed-now)))
         (begin
+          (set! rules-dirty #t)
           (let ((up (> nv speed-now)))
             (set! speed-now nv)
             (set! feel-cue (if up "Faster now" "A gentler pace"))))
@@ -2514,6 +2520,7 @@
 ; is built. A later hash-set! on this value is the site
 ; cybrid-systems/aura #5274 exits from.
 (define state-full #t)
+(define compact-state #f)
 (define (state-msg ev)
   (wave-note!)
   (let ((full state-full))
@@ -2522,51 +2529,55 @@
       (state-full-msg ev)
       (state-slim-msg ev))))
 
+; The steady packet carries only what changes between rules messages.
+; The page keeps the last look and rule values when a key is absent:
+; g/magnet/var-*/speed/hue/worth/sky arrive in rules-msg, and pace steps
+; now mark rules-dirty. Fields the tests pin (g, magnet, seed, ahead)
+; stay. This removes about half the steady JSON and its parse/encode
+; churn without changing any reported value.
+(define (state-compact-msg)
+  (hash "op" "state" "s"
+        (list (player-x player)
+              1
+              (floor (score-now player))
+              g-now
+              magnet-now
+              pace
+              level-n
+              level-x1
+              level-x0
+              wave-phase
+              (floor run-ms)
+              seed
+              (if run-over #t #f)
+              level-combo
+              (length chunks)
+              (obstacles-ahead)
+              (+ (if motif-busy 1 0) (if scene-busy 2 0) (if pals-busy 4 0))
+              llm-watchdogs
+              (if stall-waiting #t #f)
+              run-mult
+              biome-now
+              mood-now)))
 (define (state-slim-msg ev)
-  (hash "op" "state"
+  (if compact-state
+    (state-compact-msg)
+    (hash "op" "state"
         "x" (player-x player)
-        "y" (player-y player)
-        "vy" (player-vy player)
         "alive" #t
         "score" (floor (score-now player))
-        "slide" (if (> (pxs player 3) 0.0) 1 0)
-        "lane" (player-lane player)
-        "lx" (player-lx player)
-        "band" band
         "g" g-now
-        "jump" jump-now
-        "air" air-now
         "magnet" magnet-now
-        "var-jump" var-jump-now
-        "var-cut" var-cut-now
-        "var-fall" var-fall-now
-        "var-half" var-half-now
-        "var-min" var-min-now
-        "speed" speed-now
-        "worth" (loot-worth loot-now)
         "pace" pace
         "level" level-n
         "goal" level-x1
         "level0" level-x0
         "phase" wave-phase
-        "slide-dur" slide-now
-        "rev" rule-rev
         "run" (floor run-ms)
-        "hue" hue-now
         "seed" seed
-        "event" ev
-        "grace" (player-grace player)
-        "hearts" run-hearts
         "over" (if run-over #t #f)
-        "defeats" run-defeats
-        "pressure" pressure-now
         "combo" level-combo
-        "near" level-near
-        "overtakes" level-overtakes
-        "skill" (floor skill-seen)
         "chunks" (length chunks)
-        "bend" bend-now
-        "loot" loot-now
         "ahead" (obstacles-ahead)
         "llm-busy" (if (or motif-busy scene-busy pals-busy) #t #f)
         "motif-busy" (if motif-busy #t #f)
@@ -2575,10 +2586,7 @@
         "watchdogs" llm-watchdogs
         "stall" (if stall-waiting #t #f)
         "mult" run-mult
-        "biome" biome-now
-        "mood" mood-now
-        "skybody" sky-body-now "sunuv" (list sun-x-now sun-y-now)
-        "propshift" sky-shift))
+        "biome" biome-now)))
 
 (define (state-full-msg ev)
   (hash "op" "state"
@@ -7926,7 +7934,10 @@
   (set! kids-on (msg-on? msg "kids")))
 
 (define (on-hello c msg)
-  (let ((parsed (parse-seed (hash-ref msg "seed" #f))))
+  (let ((parsed (parse-seed (hash-ref msg "seed" #f)))
+        (compact (hash-ref msg "compact" #f)))
+    (set! compact-state (or (equal? compact #t)
+                            (and (number? compact) (> compact 0))))
     (work-flush!)
     (world-trunk!)
     (set! seed (if parsed parsed (exact->inexact (fresh-seed))))

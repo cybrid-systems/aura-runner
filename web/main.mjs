@@ -1112,6 +1112,28 @@ function onLevelChange(prev, goal) {
   noteJobs();
 }
 
+// The core sends a compact array when hello carries compact:1. Old
+// clients never ask, so they keep the named state. The order is fixed
+// in core/main.aura's state-compact-msg.
+function decodeCompactState(msg) {
+  const s = msg && msg.s;
+  if (!Array.isArray(s) || s.length < 22) return msg;
+  const busy = s[16] | 0;
+  return {
+    op: "state",
+    x: s[0], alive: s[1] === 1, score: s[2], g: s[3], magnet: s[4],
+    pace: s[5], level: s[6], goal: s[7], level0: s[8], phase: s[9],
+    run: s[10], seed: s[11], over: s[12] === 1, combo: s[13],
+    chunks: s[14], ahead: s[15],
+    "llm-busy": busy !== 0,
+    "motif-busy": (busy & 1) !== 0,
+    "scene-busy": (busy & 2) !== 0,
+    "pals-busy": (busy & 4) !== 0,
+    watchdogs: s[17], stall: s[18] === 1,
+    mult: s[19], biome: s[20], mood: s[21],
+  };
+}
+
 function applyLevel(msg) {
   // A gate updates the level. The combo and the distance stay.
   const prev = levelN;
@@ -1711,6 +1733,7 @@ function connect() {
         bench: params.has("bench") ? 1 : 0,
         risk: riskFlag(),
         kids: kidsFlag(),
+        compact: 1,
       };
       const resumeWorld = record.level > 1 || record.form > 0 || record.points > 0
         || (record.spec && record.spec.id)
@@ -1804,6 +1827,7 @@ function connect() {
     } else if (msg.op === "chunk") {
       addChunk(msg);
     } else if (msg.op === "state") {
+      if (Array.isArray(msg.s)) msg = decodeCompactState(msg);
       reconcile(msg);
       applyScene(msg);
       applyLook(msg);

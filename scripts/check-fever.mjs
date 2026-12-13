@@ -84,7 +84,7 @@ const render = readFileSync("web/render.mjs", "utf8");
 const magnet = /CARD-MAGNET-R\s+([0-9.]+)/.exec(cards);
 check("magnet-card", !!(magnet && Number(magnet[1]) === FEVER_MAGNET));
 check("page-switch", page.includes('params.get("fever") !== "0"') && page.includes('params.get("mercy") !== "0"'));
-check("page-step", page.includes("step(player, pieces, rules, DT, roadStop, jumpHeld)"));
+check("page-step", page.includes("step(player, pieces, rules, DT, roadStop, jumpHeld, roadScaleNow)"));
 check("page-flow", page.includes("flowTick(flow, DT, true)") && page.includes("flowFill(flow, kind, true)")
   && page.includes("flowHit(flow, mercyOn, true)") && page.includes("feverMagnet(magnetWas, true)"));
 check("page-score", page.includes("feverPickupMult(runMult, true)") && page.includes("skillBank += got.extra"));
