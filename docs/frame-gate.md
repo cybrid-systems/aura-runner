@@ -17,15 +17,22 @@ from `baseline/aura-baseline.json`, and the git commit. The nightly job
 `out/frame-gate.json`, and leaves the decision to move it into the PR
 gate until the numbers are stable.
 
-## 2026-12-14 run (30 s, arm64 shared host)
+## 2026-12-14 runs (arm64 shared host)
+
+90 s, start load 1.51:
 
 ```
-frame-gate: invalid  frame p95 48.0 p99 84.9 ms, >33 ms 14.8%,
-state gap p99 261.2 max 2844.6 ms, load 1.16->7.47
+frame-gate: invalid  frame p95 1.4 p99 3.1 ms, >33 ms 0.0%,
+state gap p99 72.7 max 79.1 ms, load 1.51->11.72
 ```
 
-The load crossed the 2.0 threshold, so the gate is invalid, not red:
-`out/frame-gate.json` keeps the numbers and the machine record. The same
-branch earlier measured p95 8.8 ms at load 2.96 (also invalid) and
-p95 1.7 ms at load 3.62; those runs show the host is the variable. A
-quiet-machine run is required before the thresholds decide a merge.
+Every threshold check was **true** (p95 1.4 <= 18, p99 3.1 <= 25,
+>33 ms 0%, gap p99 72.7 <= 75, gap max 79.1 <= 150, and even the 120 Hz
+reference p95 1.4 <= 10), but the end load spiked to 11.72, so the gate
+correctly reports **invalid** rather than pass. `out/frame-gate.json`
+keeps the numbers and the machine record.
+
+An earlier 30 s run was invalid at p95 48.0 ms (load 1.16->7.47); another
+p95 8.8 ms (load 2.96->7.51) and 1.7 ms (load 3.62->6.81). The host is
+the variable. A run with both start and end load under 2.0 is still
+required before the thresholds decide a merge.
