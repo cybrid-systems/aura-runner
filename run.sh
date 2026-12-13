@@ -159,6 +159,7 @@ bash "$ROOT/scripts/build-kernel.sh" || true
 KERNEL_GRANT="network"
 if [[ -f "$ROOT/out/kernel/liblumen_kernel.so" ]]; then
   KERNEL_GRANT="network,ffi"
+  export LUMEN_KERNEL="${LUMEN_KERNEL:-1}"
 fi
 
 # The prebuilt binary loads the game in-process. That needs no compiler.

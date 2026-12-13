@@ -92,6 +92,11 @@
   (load-bombs!)
   (boot-note! 92 "花园马上就好"))
 (load-fast!)
+(require "lib/paramtable")
+(require "lib/kernel" all:)
+; Load the shared kernel before set-code, so its FFI handle is made in
+; the file environment, not in a flat evaluated closure.
+(try (kernel-available?) (catch (e) #f))
 ; Warm the swarm, law, and roster closures before the port opens. Their
 ; first call compiles the hot path; it used to land in a live tick or an
 ; idle window as a multi-second stall.
@@ -498,6 +503,17 @@
     how))
 
 (define rules-dirty #f)
+; S-expr -> compact table. Compilation runs on its own fiber; the tick
+; drains the result, publishes it to the kernel back buffer and marks
+; the rules dirty so the page gets the same words. The last good table
+; stays if a recipe is rejected.
+(define param-out #f)
+(define param-busy #f)
+(define param-table (list))
+(define param-rev 0)
+(define param-seq 0)
+(define param-compile-ms 0.0)
+(define param-swap-ms 0.0)
 ; A thing-only change needs the shown list, not the full props/spec.
 (define rules-thin #f)
 (define next-dream 1500.0)
@@ -586,6 +602,96 @@
 (define chase-rules #f)
 (define tuned #f)
 
+(define (param-recipe-now)
+  (hash "rules" (rules-hash)
+        "feel" (hash "grace" (feel-num "grace")
+                     "drag" (feel-num "drag")
+                     "drag-scale" (feel-num "drag-scale")
+                     "takeoff" (feel-num "takeoff")
+                     "lane-w" 1.8 "lane-a" 160.0 "lane-v" 16.0
+                     "bump-cost" 15.0)
+        "pieces" motif-pieces
+        "pals" pals-rows
+        "laws" law-active
+        "coins" coin-params
+        "pops" bomb-params))
+
+; One recipe at a time. The fiber only builds the list and sends it back;
+; the tick owns every global, so a late compile cannot race a restore.
+(define (param-enabled?)
+  (not (env-on? "LUMEN_SKIP_PARAM")))
+
+(define (param-start!)
+  (if (or (not param-out) param-busy (not (param-enabled?)))
+    #f
+    (begin
+      (set! param-busy #t)
+      (let ((recipe (try (param-recipe-now) (catch (e) #f))))
+        (if (not (hash? recipe))
+          (begin (set! param-busy #f) #f)
+          (fiber:spawn
+            (lambda ()
+              (let* ((t0 (monotonic-ms))
+                     (t (try (param-build recipe) (catch (e) #f)))
+                     (ms (- (monotonic-ms) t0))
+                     (stamped (if (and (list? t) (> (length t) 8))
+                                (param-set-seq t 0.0 0.0)
+                                #f))
+                     (seq (if stamped
+                            (try (kernel-publish-table! stamped) (catch (e) 0))
+                            0)))
+                (channel:send param-out (list t ms seq))))))))))
+
+; Called from an idle window, before any other slice. A table compile
+; measured below 1 ms; the swap is one copy and one front flip.
+(define (param-drain!)
+  (if (not param-out)
+    #f
+    (let ((got (channel:try-recv param-out)))
+      (if (not (pair? got))
+        #f
+        (begin
+          (set! param-busy #f)
+          (set! param-compile-ms (if (number? (car (cdr got))) (exact->inexact (car (cdr got))) 0.0))
+          (let ((t (car got))
+                (seq (if (pair? (cdr (cdr got))) (car (cdr (cdr got))) 0)))
+            (if (and (list? t) (> (length t) 8))
+              (begin
+                (set! param-table t)
+                (set! param-rev (+ param-rev 1))
+                (set! param-seq (if (number? seq) seq 0))
+                (set! param-swap-ms 0.0)
+                (set! rules-dirty #t)
+                #t)
+              #f)))))))
+
+(define (param-boot!)
+  (if (or param-out (not (param-enabled?)))
+    #t
+    (begin
+      (set! param-out (channel:create 4))
+      ; One build before the port opens, so the first welcome already
+      ; carries the same words. The compile and the FFI publish run on
+      ; a fiber; set-code makes a foreign call from a flat main
+      ; closure fail, and a fiber has the normal environment.
+      (param-start!)
+      (let ((got (channel:recv param-out)))
+        (if (pair? got)
+          (begin
+            (set! param-busy #f)
+            (let ((t (car got))
+                  (seq (if (pair? (cdr (cdr got))) (car (cdr (cdr got))) 0)))
+              (if (and (list? t) (> (length t) 8))
+                (begin
+                  (set! param-table t)
+                  (set! param-rev 1)
+                  (set! param-seq (if (number? seq) seq 0))
+                  #t)
+                #f)))
+          #f))
+      (param-start!)
+      #t)))
+
 (define (publish-named! name value)
   (let ((how (publish-rule! name (rule-body value) (publish-src))))
     (if (string=? how "charter")
@@ -593,7 +699,8 @@
       (begin
         (set! publish-via how)
         (set! rule-rev (+ rule-rev 1))
-        (set! rules-dirty #t)))
+        (set! rules-dirty #t)
+        (param-start!)))
     how))
 
 ; A spare-time number rides along in rest. It stays inside the evidence
@@ -2418,8 +2525,18 @@
     (hash-ref hero-now "kind" "keeper")
     "keeper"))
 
+(define (param-put! m)
+  (if (> (length param-table) 8)
+    (begin
+      (hash-set! m "pt" param-table)
+      (hash-set! m "pt-rev" param-rev)
+      (hash-set! m "pt-seq" param-seq))
+    #f)
+  m)
+
 (define (rules-msg)
   (wave-note!)
+  (param-put!
   (hash "op" "rules" "rev" rule-rev
         "g" g-now "jump" jump-now "speed" speed-now
         "air" air-now "magnet" magnet-now
@@ -2453,7 +2570,7 @@
         "propshift" sky-shift
         "banner-id" banner-id "banner-kind" banner-kind
         "banner" banner-text "banner-gain" banner-gain
-        "tune" (tune-public)))
+        "tune" (tune-public))))
 
 ; A thing install changes the shown row and the live payload, not the
 ; sky, props, spec, pals or level. The page's applyRules keeps every
@@ -2475,6 +2592,7 @@
 
 (define (welcome-msg)
   (wave-note!)
+  (param-put!
   (hash "op" "welcome" "seed" seed
         "replay" (string-append "LUMEN-" (int-str seed))
         "rev" rule-rev "via" publish-via
@@ -2512,7 +2630,7 @@
         "propshift" sky-shift
         "banner-id" banner-id "banner-kind" banner-kind
         "banner" banner-text "banner-gain" banner-gain
-        "tune" (tune-public)))
+        "tune" (tune-public))))
 
 ; Steady ticks omit the look (pals, spec, scene, props). Welcome and a
 ; tick that also sends rules carry the full picture. The page keeps the
@@ -7528,7 +7646,8 @@
         "dream-form" dream-form
         "via" publish-via "rev" rule-rev "dirty" rules-dirty
         "pressure" pressure-now "streak" level-streak "skill-seen" skill-seen
-        "hearts" run-hearts "defeats" run-defeats "over" run-over))
+        "hearts" run-hearts "defeats" run-defeats "over" run-over
+        "pt" param-table "pt-rev" param-rev "pt-seq" param-seq))
 
 (define (restore-run! saved)
   (set! g-now (hash-ref saved "g"))
@@ -7627,6 +7746,15 @@
   (set! run-hearts (let ((n (hash-ref saved "hearts" 3))) (if (number? n) (max 0 (min 3 (floor n))) 3)))
   (set! run-defeats (let ((n (hash-ref saved "defeats" 0))) (if (number? n) (max 0 (min 4 (floor n))) 0)))
   (set! run-over (equal? (hash-ref saved "over" #f) #t))
+  (set! param-table (let ((pt (hash-ref saved "pt" (list))))
+                      (if (and (list? pt) (> (length pt) 8)) pt (list))))
+  (set! param-rev (let ((n (hash-ref saved "pt-rev" 0))) (if (number? n) (floor n) 0)))
+  (set! param-seq (let ((n (hash-ref saved "pt-seq" 0))) (if (number? n) n 0)))
+  (if (> (length param-table) 8)
+    (set! param-seq (try (kernel-publish-table!
+                           (param-set-seq param-table (+ param-rev 1) 0.0))
+                         (catch (e) param-seq)))
+    #f)
   (set! skill-seen (let ((n (hash-ref saved "skill-seen" 0.0))) (if (number? n) n 0.0)))
   ; The step is a function of (seed, level), so the restored level gets
   ; its own sky back instead of the one the rewind left behind.
@@ -9490,6 +9618,7 @@
   ; Tick effects ride the gap after the state send. They used to sit in
   ; one-step and shared the pump's frame with the physics.
   (set! idle-kind "idle")
+  (param-drain!)
   (gate-expire! (monotonic-ms))
   (roster-expire! (monotonic-ms))
   (dream-expire! (monotonic-ms))
@@ -9982,6 +10111,7 @@
          (check-roster "(pals (pal kitten mochi 0.95 0.62 0.35 hop))")
          (phrase-search "pals-form"))
        (catch (e) #f))
+  (param-boot!)
   (boot-note! 95 "规则好了")
   ; Readers are in. Later publishes must not mutate: the boundary
   ; stalls the tick even from the other fiber.
