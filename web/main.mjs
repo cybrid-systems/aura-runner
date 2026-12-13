@@ -2,6 +2,7 @@ import { DT, bodyLane, clearVarJump, makePlayer, praiseClear, pressJump, pressLa
 import { loadKernel } from "./kernel.mjs";
 import { gradeForPace, paceOnGrade } from "./road.mjs";
 import { applyParamTable } from "./paramtable.mjs";
+import { applyPrototypes } from "./prototypes.mjs";
 import { awardPickup, challengeFor, challengeMet, daring, dropGrade, feverMagnet, feverPickupMult, flowBlank, flowFill, flowHit, flowTick, gradeLabel, lineCleared, lootWorth, nearMiss, overtake, praise, skimmed, stampCoinLines, trackOvertake } from "./score.mjs";
 import { clampMult } from "./runstate.mjs";
 import { COMBO_HEART, HEART_IFRAME, HEARTS_MAX, heartsBlank, heartsHit, heartsRecover, heartsTick } from "./hearts.mjs";
@@ -682,6 +683,7 @@ function applyVar(msg, prev) {
 function applyRules(msg) {
   const prev = rules;
   applyParamTable(msg);
+  applyPrototypes(msg);
   const slide = typeof msg["slide-dur"] === "number" ? msg["slide-dur"] : msg.slide;
   rules = rulesOf(
     num(msg.g, rules.g),
@@ -2020,6 +2022,7 @@ function perfSnapshot() {
     },
     frameWorkMs: window.__lumenFrameWork || 0,
     road: window.__lumenRoad || null,
+    proto: window.__lumenPropCache || null,
   };
   return snapshot;
 }
