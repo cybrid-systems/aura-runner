@@ -316,6 +316,8 @@
 (define audit (list))
 (define policy #f)
 (define cleared (list))
+; Events from the live substeps, applied after the state is on the wire.
+(define tick-effects (list))
 ; Derived view of the two in-flight flags. Obstacle and garden each keep
 ; their own, so a hung garden call cannot stop obstacle phrases.
 (define llm-busy #f)
@@ -2044,6 +2046,7 @@
     (set! rules-dirty #t)))
 
 (define (reset-run!)
+  (set! tick-effects (list))
   ; A kept thing stays with the world. The new road carries it from 0.
   (if (hash? thing-live) (set! thing-live (hash-set thing-live "from" 0)) #f)
   (set! thing-bumps 0)
@@ -2620,11 +2623,11 @@
         (if held
           (set! player (pset (pset player 6 before) 12 0.0))
           #f)
-        (mark-cleared!)
         (let ((ev (if held "ok" ev0)))
-          (watch-level! ev)
-          (note-play! ev held)
-          (ease-watch! ev)
+          (set! tick-effects (cons (list ev held) tick-effects))
+          (if (> (length tick-effects) 64)
+            (set! tick-effects (take-n tick-effects 64))
+            #f)
           ev)))))
 
 ; Drop coins that were picked up and pieces that have fallen behind.
@@ -8868,8 +8871,28 @@
            (> (- (monotonic-ms) t0) 8.0))
     (set! evo-quiet-until (+ (monotonic-ms) (evo-quiet-ms)))
     #f))
+(define (flush-tick-effects!)
+  (if (pair? tick-effects)
+    (let ((evs (reverse tick-effects)))
+      (set! tick-effects (list))
+      (mark-cleared!)
+      (let loop ((xs evs))
+        (if (pair? xs)
+          (begin
+            (let ((ev (car (car xs))) (held (car (cdr (car xs)))))
+              (watch-level! ev)
+              (note-play! ev held)
+              (ease-watch! ev))
+            (loop (cdr xs)))
+          #f))
+      #t)
+    #f))
+
 (define idle-turn #f)
 (define (idle-step!)
+  ; Tick effects ride the gap after the state send. They used to sit in
+  ; one-step and shared the pump's frame with the physics.
+  (flush-tick-effects!)
   ; One unit per idle window at the page's 50 ms cadence. A gate
   ; follow-up and an evolution step used to be able to stack in the
   ; same gap; alternating keeps one window to one slice. A slice that
