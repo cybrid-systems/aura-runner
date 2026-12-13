@@ -92,6 +92,20 @@
     (reply (hash "op" "work-reply" "id" id "kind" "thing" "fair" fair
                  "ms" (- (monotonic-ms) t0)))))
 
+(define (archive-do msg)
+  (require "lib/archive")
+  (let* ((form (hash-ref msg "form" ""))
+         (band (hash-ref msg "band" 0))
+         (m0 (hash-ref msg "archive" #f))
+         (m (if (hash? m0) m0 (archive-blank))))
+    (let ((ok (try (archive-keep! m form band) (catch (e) #f))))
+      (let ((found (try (edsl-check form) (catch (e) #f))))
+        (reply (hash "op" "work-reply" "kind" "archive" "id" (hash-ref msg "id" "")
+                     "ok" (if ok #t #f)
+                     "bid" (if (hash? found) (hash-ref found "id" "") "")
+                     "form" form
+                     "archive" m))))))
+
 (define (handle line)
   (let ((msg (try (json-parse line) (catch (e) #f))))
     (if (hash? msg)
@@ -100,6 +114,7 @@
         (cond
           ((string=? kind "law") (law-do msg))
           ((string=? kind "thing") (thing-do msg))
+          ((string=? kind "archive") (archive-do msg))
           (else (reply (hash "op" "work-reply" "id" (hash-ref msg "id" "")
                              "kind" "" "error" "op")))))
       #f)))

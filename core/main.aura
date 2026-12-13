@@ -95,6 +95,18 @@
 ; Warm the swarm, law, and roster closures before the port opens. Their
 ; first call compiles the hot path; it used to land in a live tick or an
 ; idle window as a multi-second stall.
+(define edsl-check-cache (hash))
+(define (edsl-check-cached text)
+  (if (not (string? text))
+    (edsl-check text)
+    (let ((hit (hash-ref edsl-check-cache text #f)))
+      (if (hash? hit)
+        hit
+        (let ((found (edsl-check text)))
+          (if (hash? found) (try (hash-set! edsl-check-cache text found) (catch (e) #f)) #f)
+          found)))))
+
+
 (define (warm-hot!)
   (try
     (begin
@@ -103,6 +115,24 @@
       (law-offer 1 1 "" (list) 0)
       (evolve-rows (list))
       (roster-text (list) (hash "kind" "keeper" "plan" "keeper" "r" 0.95 "g" 0.72 "b" 0.45))
+      ; The edsl check is the last first-use cost in a wish: parsing and
+      ; validating a preset costs 80-350 ms, and the pool scan repeats it.
+      ; Warm every built-in form before the port opens so a named city
+      ; installs from the cache.
+      (require "lib/edsl")
+      (let loop ((names (list "garden" "city" "space" "coast"
+                              "lava-canyon" "aurora-ice" "candy-clouds"
+                              "coral-reef" "cyber-rain" "beijing" "shanghai"
+                              "hangzhou" "chengdu" "xian" "chongqing" "hongkong"
+                              "newyork" "sanfrancisco" "losangeles" "paris"
+                              "london" "rome" "venice" "tokyo"
+                              "visit-china" "visit-high" "visit-lake"
+                              "visit-canal" "visit-stone")))
+        (if (pair? names)
+          (let ((form (edsl-preset (car names))))
+            (if (string? form) (edsl-check-cached form) #f)
+            (loop (cdr names)))
+          #t))
       #t)
     (catch (e) #f)))
 (warm-hot!)
@@ -306,6 +336,8 @@
 (define scene-queue (list))
 (define motif-queue (list))
 (define edsl-queue (list))
+(define archive-queue (list))
+(define archive-pending #f)
 (define pals-working #f)
 (define motif-req #f)
 (define scene-req #f)
@@ -1021,23 +1053,46 @@
   (set! edsl-busy #f)
   (set! rules-dirty #t))
 
+(define (edsl-pool-has? id)
+  (let loop ((xs edsl-pool))
+    (if (or (not (pair? xs)) (null? xs))
+      #f
+      (let ((chk (edsl-check-cached (car xs))))
+        (if (and (hash? chk) (hash-ref chk "ok" #f) (string=? (hash-ref chk "id" "") id))
+          #t
+          (loop (cdr xs)))))))
+
+(define (edsl-drop-evolved-cached xs)
+  (let loop ((ys xs) (acc (list)) (skipped #f))
+    (if (or (not (pair? ys)) (null? ys))
+      (reverse acc)
+      (let ((chk (edsl-check-cached (car ys))))
+        (if (and (not skipped)
+                 (hash? chk)
+                 (hash-ref chk "ok" #f)
+                 (not (edsl-builtin? (hash-ref chk "id" ""))))
+          (loop (cdr ys) acc #t)
+          (loop (cdr ys) (cons (car ys) acc) skipped))))))
+
 (define (edsl-remember! form id)
-  (if (edsl-has? edsl-pool id)
+  (if (edsl-pool-has? id)
     #f
     (begin
       (set! edsl-pool
             (let ((next (append edsl-pool (list form))))
               (if (> (edsl-len next) 12)
-                (edsl-drop-evolved next)
+                (edsl-drop-evolved-cached next)
                 next)))
-      (archive-remember! form)
+      ; Never pay the archive insert in the wish dispatch. The worker
+      ; may still be booting; the queue flushes once it is ready.
+      (set! archive-queue (append archive-queue (list (list form band))))
       #t)))
 
 ; Install a spec that already passed the gate. Does not move the runner,
 ; the combo, or the camera.
 (define (edsl-enter-kept! text)
   (load-slow!)
-  (let ((found (edsl-check text)))
+  (let ((found (edsl-check-cached text)))
     (if (not (and (hash? found) (hash-ref found "ok" #f)))
       #f
       (begin
@@ -1092,6 +1147,25 @@
       (load-slow!)
       (archive-load!)
       (archive-keep! world-archive form band))))
+
+; The archive insert is the first-time edsl cost: a map-elites walk plus
+; the archive compile. It is bookkeeping, not a verdict, so it runs on
+; the worker after the state is out. The core only merges the returned
+; archive and form text.
+(define (archive-flush!)
+  (if (and work-on conn (pair? archive-queue) (not archive-pending))
+    (begin
+      (set! archive-pending #t)
+      (set! work-ask-id (+ work-ask-id 1))
+      (let ((job (car archive-queue)))
+        (set! archive-queue (cdr archive-queue))
+        (send conn (hash "op" "work-ask"
+                         "id" (number->string work-ask-id)
+                         "kind" "archive"
+                         "form" (car job) "band" (car (cdr job))
+                         "archive" (if archive-on world-archive (archive-load!))))
+        #t))
+    #f))
 
 (define (venue-form name)
   (let ((preset (if (string? name) (edsl-preset name) #f)))
@@ -1304,7 +1378,7 @@
 ; evo:trial on the tick, holding the chat token the way a garden phrase does.
 (define (consider-edsl! text say enter? banner?)
   (load-slow!)
-  (let* ((found (edsl-check text))
+  (let* ((found (edsl-check-cached text))
          (ok (and (hash? found) (hash-ref found "ok" #f)))
          (viol (if ok
                  (hash-ref found "violations")
@@ -1312,7 +1386,13 @@
          (cand (evo:candidate (if (string? text) text "")
                               (hash "id" (string-append "b" (int-str next-id))
                                     "target" "biome-form")))
-         (trial (open-trial cand
+         ; A place the child named, or a preset, already passed edsl-check.
+         ; It installs without opening a trial: the trial is the verdict for
+         ; a dreamed form, and opening one here held the wish dispatch for
+         ; hundreds of ms (up to seconds on a long run).
+         (trial (if (and enter? ok)
+                  #f
+                  (open-trial cand
                             (hash "timeout-ms" 4000
                                   "apply" (lambda (c) #t)
                                   "evaluate"
@@ -1320,7 +1400,7 @@
                                     (hash "status" "ok"
                                           "objectives" (hash "fair" (if ok 1.0 0.0))
                                           "constraints" viol
-                                          "behavior" (hash "band" (exact->inexact band)))))))
+                                          "behavior" (hash "band" (exact->inexact band))))))))
          (cue (if (and (string? say) (> (string-length say) 0))
                 say
                 (if ok (edsl-banner (hash-ref found "label")) ""))))
@@ -1334,7 +1414,9 @@
       ; without taking or releasing that token. A background dream waits.
       (if (and enter? ok)
         (begin
-          (edsl-remember! text (hash-ref found "id"))
+          (if (not (edsl-builtin? (hash-ref found "id" "")))
+            (edsl-remember! text (hash-ref found "id"))
+            #f)
           (edsl-enter-kept! text)
           (if banner?
             (raise-banner! "venue" cue 0)
@@ -1351,7 +1433,9 @@
                  "biome" (world-stay))
           (if (or enter? (and trial (evo:trial-ok? trial) (evo:feasible? trial)))
             (begin
-              (edsl-remember! text (hash-ref found "id"))
+              (if (not (edsl-builtin? (hash-ref found "id" "")))
+                (edsl-remember! text (hash-ref found "id"))
+                #f)
               (if enter?
                 (edsl-enter-kept! text)
                 (set! edsl-ready text))
@@ -1360,7 +1444,7 @@
                 #f)
               (note! "KEEP" "fair" "biome" (if enter? cue "") "world"))
             (note! "ROLLBACK" "trial" "biome" (world-stay))))
-        (release-slot!)
+        (if (not (and enter? ok)) (release-slot!) #f)
         ok)))))
 
 (define (skill-now)
@@ -8095,7 +8179,8 @@
       (if (pair? scene-queue) (scene-step!) #f)
       (if (pair? motif-queue) (motif-step!) #f)
       (if (or pals-job (pair? pals-queue)) (pals-step!) #f)
-      (if (pair? edsl-queue) (edsl-step!) #f))
+      (if (pair? edsl-queue) (edsl-step!) #f)
+      (archive-flush!))
     (idle-trace!)
     #t))
 
@@ -8643,6 +8728,7 @@
 ; A reconnect can leave a thing fiber parked on a reply that will never
 ; arrive. Wake every waiter with a failure so the pool worker returns.
 (define (work-flush!)
+  (set! archive-pending #f)
   (let loop ((xs work-waiters))
     (if (or (not (pair? xs)) (null? xs))
       (set! work-waiters (list))
@@ -8662,6 +8748,15 @@
          (if ch
            (begin (channel:send ch msg) #t)
            #f)))
+      ((string=? kind "archive")
+       (set! archive-pending #f)
+       (let ((a (hash-ref msg "archive" #f)))
+         (if (hash? a) (set! world-archive a) #f))
+       (let ((bid (hash-ref msg "bid" "")) (form (hash-ref msg "form" "")))
+         (if (and (string? bid) (> (string-length bid) 0) (string? form))
+           (try (hash-set! archive-text bid form) (catch (e) #f))
+           #f))
+       (archive-flush!))
       (else #f))))
 
 ; A thing fairness check on the worker process. The calling fiber parks
