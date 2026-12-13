@@ -3,37 +3,52 @@
 // across its width. A flat piece has neither, so the floor stays 0.
 // Over a gap the floor is the lip of the ground that ended just behind.
 
-export function roadAt(x, pieces) {
-  let hit = null;
+// One scratch for the draw and the step. roadHeight and roadGrade copy the
+// number out before the next sample, so the slab loop does not allocate a
+// pose per query. roadAt still returns a fresh object for a stored result.
+const roadScratch = { height: 0, grade: 0 };
+
+function readRoad(x, pieces, out) {
   let lip = 0;
   let bestEnd = -1;
-  if (!pieces) return { height: 0, grade: 0 };
-  for (let i = 0; i < pieces.length; i++) {
-    const q = pieces[i];
-    if (!q || q[0] !== 1) continue;
-    const x0 = q[1];
-    const w = q[2];
-    const x1 = x0 + w;
-    const y0 = q[4] || 0;
-    const rise = q.length > 6 ? q[6] : 0;
-    if (x >= x0 && x < x1) {
-      const t = w > 0.0001 ? (x - x0) / w : 0;
-      const grade = w > 0.0001 ? rise / w : 0;
-      hit = { height: y0 + rise * t, grade };
-    } else if (x1 <= x && x1 > bestEnd) {
-      lip = y0 + rise;
-      bestEnd = x1;
+  let height = 0;
+  let grade = 0;
+  let hit = false;
+  if (pieces) {
+    for (let i = 0; i < pieces.length; i++) {
+      const q = pieces[i];
+      if (!q || q[0] !== 1) continue;
+      const x0 = q[1];
+      const w = q[2];
+      const x1 = x0 + w;
+      const y0 = q[4] || 0;
+      const rise = q.length > 6 ? q[6] : 0;
+      if (x >= x0 && x < x1) {
+        const t = w > 0.0001 ? (x - x0) / w : 0;
+        height = y0 + rise * t;
+        grade = w > 0.0001 ? rise / w : 0;
+        hit = true;
+      } else if (x1 <= x && x1 > bestEnd) {
+        lip = y0 + rise;
+        bestEnd = x1;
+      }
     }
   }
-  return hit || { height: lip, grade: 0 };
+  out.height = hit ? height : lip;
+  out.grade = hit ? grade : 0;
+  return out;
+}
+
+export function roadAt(x, pieces) {
+  return readRoad(x, pieces, { height: 0, grade: 0 });
 }
 
 export function roadHeight(x, pieces) {
-  return roadAt(x, pieces).height;
+  return readRoad(x, pieces, roadScratch).height;
 }
 
 export function roadGrade(x, pieces) {
-  return roadAt(x, pieces).grade;
+  return readRoad(x, pieces, roadScratch).grade;
 }
 
 // Pace looks a step ahead and behind so a crest does not lurch the speed

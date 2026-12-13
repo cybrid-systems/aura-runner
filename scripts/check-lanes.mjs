@@ -90,6 +90,9 @@ if (Math.abs(weaveBend(WEAVE_SPAN, 0.38) + weaveBend(0, 0.38)) > 1e-9) {
 }
 if (weaveBend(40, 0) !== 0) throw new Error("a straight road picked up a bend");
 const openKeys = extendWeave([{ s: 0, bend: 0.38 }], 10, 0.38);
+if (extendWeave(openKeys, 10, 0.38) !== openKeys) {
+  throw new Error("a covered weave copied the road keys");
+}
 const leftPose = integrateRoad(openKeys, 40);
 if (!(leftPose.x > 1 && leftPose.psi > 0.2)) {
   throw new Error(`opening weave did not turn screen-left ${leftPose.x.toFixed(3)} ${leftPose.psi.toFixed(3)}`);
@@ -125,6 +128,8 @@ const wrapped = poseOnRoad(origin, keys, 40);
 if (Math.hypot(plain.x - wrapped.x, plain.z - wrapped.z) > 1e-6 || Math.abs(plain.psi - wrapped.psi) > 1e-6) {
   throw new Error("poseOnRoad drifted from the road frame");
 }
+const again = poseOnRoad(origin, keys, 40);
+if (again === wrapped) throw new Error("a stored road pose was overwritten by the next sample");
 const held = poseOnRoad(origin, keys, 80);
 const rescued = rebaseAnchor(origin, keys, 80, 4, 0.38);
 const same = poseOnRoad(rescued.anchor, rescued.keys, 4);
@@ -182,6 +187,9 @@ if (!rewound.rebase || rewound.s !== 4) {
 if (drawsKeeper(null) !== true || drawsKeeper({ plan: "keeper" }) !== true || drawsKeeper({ plan: "kitten" }) !== false) {
   throw new Error("the runner look did not follow the hero plan");
 }
+const emptyA = gapSpans([], 0, 2, 0);
+const emptyB = gapSpans([[1, 0, 4, 0.4, 0]], 0, 2, 1);
+if (emptyA !== emptyB || emptyA.length !== 0) throw new Error("an empty gap list was allocated");
 const hole = gapSpans([[2, 10, 1, 1.2, -1.2]], 10, 12, 1);
 if (hole.length !== 1 || hole[0][0] !== 10 || hole[0][1] !== 11) {
   throw new Error(`a gap between tile centres disappeared ${JSON.stringify(hole)}`);

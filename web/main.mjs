@@ -2174,35 +2174,51 @@ function noteGrade(event, now) {
   gradeFlash = Math.max(gradeFlash, g.flash);
 }
 
+let flashShown = "";
 function paintHitFlash() {
   if (!flashEl) return;
   const low = pictureTier() === "low";
   const halo = feverEnabled && flow.on && (low || reduced) && !(flashAmt > 0.02);
-  flashEl.classList.toggle("halo", halo);
   if (flashAmt > 0.02) {
+    flashShown = "flash";
     flashEl.hidden = false;
     flashEl.classList.remove("on");
+    flashEl.classList.toggle("halo", halo);
     flashEl.style.background = "rgba(255, 236, 190, " + (0.4 * flashAmt).toFixed(3) + ")";
   } else if (halo) {
+    if (flashShown === "halo") return;
+    flashShown = "halo";
     flashEl.hidden = false;
+    flashEl.classList.remove("on");
+    flashEl.classList.add("halo");
     flashEl.style.background = "";
   } else {
+    if (flashShown === "off") return;
+    flashShown = "off";
     flashEl.hidden = true;
+    flashEl.classList.remove("on");
+    flashEl.classList.remove("halo");
     flashEl.style.background = "";
   }
 }
 
+let dangerShown = "";
 function paintDanger(now) {
   if (!dangerEl) return;
   const tier = pictureTier();
   const amt = tier === "low" && !reduced ? dangerVignette(hearts.hearts, now / 1000, { reduced }) : 0;
   if (!(amt > 0)) {
+    if (dangerShown === "0") return;
+    dangerShown = "0";
     dangerEl.hidden = true;
     dangerEl.style.opacity = "";
     return;
   }
+  const shown = amt.toFixed(3);
+  if (dangerShown === shown) return;
+  dangerShown = shown;
   dangerEl.hidden = false;
-  dangerEl.style.opacity = amt.toFixed(3);
+  dangerEl.style.opacity = shown;
 }
 
 function frame(now) {
@@ -2715,12 +2731,12 @@ function paintHearts() {
 function paintRace() {
   if (!raceEl) return;
   if (runOver) {
-    raceEl.hidden = true;
+    if (!raceEl.hidden) raceEl.hidden = true;
     return;
   }
   const q = nearestRival();
   if (!q) {
-    raceEl.hidden = true;
+    if (!raceEl.hidden) raceEl.hidden = true;
     lastPlace = 0;
     return;
   }

@@ -773,8 +773,15 @@ export function createPost(gl, compiler) {
     return { fb, tex: depth, rb: color, w: size, h: size, ok };
   }
 
-  function ensure(w, h, profile) {
+  // budget > 0 creates at most that many new targets. The speed trail
+  // turns on when the tier leaves low; building every buffer on that
+  // frame hitched the paint. A short budget returns false while more
+  // targets are still due, without marking the chain failed.
+  function ensure(w, h, profile, budget) {
     if (failed) return false;
+    const cap = budget > 0 ? budget | 0 : 0;
+    let made = 0;
+    const stop = () => cap > 0 && made >= cap;
     try {
       const wantHdr = !!(profile && profile.hdr);
       // High keeps RGBA16F so the road gloss still has an alpha. Medium
@@ -782,6 +789,7 @@ export function createPost(gl, compiler) {
       let hdr = wantHdr && (!profile || profile.tier !== "high") ? "packed" : wantHdr;
       const wantDepth = !!(profile && profile.ssao > 0) && !depthDenied;
       if (!scene || scene.w !== w || scene.h !== h || scene.hdr !== hdr || scene.depthTexOn !== wantDepth) {
+        if (stop()) return false;
         dropTarget(gl, scene);
         scene = null;
         try { scene = target(gl, w, h, hdr, true, wantDepth); } catch { scene = null; }
@@ -798,33 +806,40 @@ export function createPost(gl, compiler) {
         if (!scene || !scene.ok) return false;
         scene.hdr = hdr;
         scene.depthTexOn = !!(scene.depthTex && wantDepth);
+        made++;
       }
       const size = profile && profile.shadow ? (profile.shadowSize | 0) : 0;
       if (size >= 256 && (!shadow || shadow.w !== size)) {
+        if (stop()) return false;
         dropTarget(gl, shadow);
         shadow = makeShadow(size);
         if (!shadow.ok) return false;
+        made++;
       }
       const chain = profile && profile.chain;
       if (chain === "half") {
         const hw = Math.max(1, Math.min(640, w >> 1));
         const hh = Math.max(1, Math.min(360, h >> 1));
         if (!halfA || halfA.w !== hw || halfA.h !== hh) {
+          if (stop()) return false;
           dropTarget(gl, halfA);
           dropTarget(gl, halfB);
           halfA = target(gl, hw, hh, false, false);
           halfB = target(gl, hw, hh, false, false);
           if (!halfA.ok || !halfB.ok) return false;
+          made++;
         }
       }
       const qw = Math.max(1, Math.min(480, w >> 2));
       const qh = Math.max(1, Math.min(270, h >> 2));
       if (!quartA || quartA.w !== qw || quartA.h !== qh) {
+        if (stop()) return false;
         dropTarget(gl, quartA);
         dropTarget(gl, quartB);
         quartA = target(gl, qw, qh, false, false);
         quartB = target(gl, qw, qh, false, false);
         if (!quartA.ok || !quartB.ok) return false;
+        made++;
       }
       const wantAo = !!(profile && profile.ssao > 0 && scene.depthTex);
       aoLive = false;
@@ -833,8 +848,10 @@ export function createPost(gl, compiler) {
           const aw = Math.max(1, Math.min(480, w >> 2));
           const ah = Math.max(1, Math.min(270, h >> 2));
           if (!aoBuf || aoBuf.w !== aw || aoBuf.h !== ah) {
+            if (stop()) return false;
             dropTarget(gl, aoBuf);
             aoBuf = target(gl, aw, ah, false, false);
+            made++;
           }
           aoLive = !!(aoBuf && aoBuf.ok);
         } catch {
@@ -845,8 +862,10 @@ export function createPost(gl, compiler) {
       if (wantFlat) {
         try {
           if (!flat || flat.w !== w || flat.h !== h) {
+            if (stop()) return false;
             dropTarget(gl, flat);
             flat = target(gl, w, h, false, false);
+            made++;
           }
           if (!flat || !flat.ok) flat = null;
         } catch {
@@ -857,9 +876,11 @@ export function createPost(gl, compiler) {
         const ew = Math.max(1, w >> 3);
         const eh = Math.max(1, h >> 3);
         if (!eighth || eighth.w !== ew || eighth.h !== eh) {
+          if (stop()) return false;
           dropTarget(gl, eighth);
           try { eighth = target(gl, ew, eh, false, false); } catch { eighth = null; }
           if (!eighth || !eighth.ok) eighth = null;
+          else made++;
         }
       }
       const wantReflect = !!(profile && profile.tier === "high" && profile.reflect > 0 && scene && scene.depthTex);
@@ -867,9 +888,11 @@ export function createPost(gl, compiler) {
         const rw = Math.max(1, w >> 2);
         const rh = Math.max(1, h >> 2);
         if (!reflBuf || reflBuf.w !== rw || reflBuf.h !== rh) {
+          if (stop()) return false;
           dropTarget(gl, reflBuf);
           try { reflBuf = target(gl, rw, rh, false, false); } catch { reflBuf = null; }
           if (!reflBuf || !reflBuf.ok) reflBuf = null;
+          else made++;
         }
       }
       return !!(scene && scene.ok && quartA && quartA.ok);

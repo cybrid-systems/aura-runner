@@ -821,9 +821,11 @@ export const FLY_HALF = 0.22;
 // Kind-2 holes overlapping [s0, s1] on one lane. A piece lane below 0
 // covers every lane. The tile centre used to paint the whole slab, so a
 // hole that missed that centre stayed grass while the body still fell in.
+const EMPTY_SPANS = Object.freeze([]);
+
 export function gapSpans(pieces, s0, s1, lane) {
-  if (!pieces || !(s1 > s0)) return [];
-  const raw = [];
+  if (!pieces || !(s1 > s0)) return EMPTY_SPANS;
+  let raw = null;
   for (let i = 0; i < pieces.length; i++) {
     const q = pieces[i];
     if (!q || q[0] !== 2) continue;
@@ -831,8 +833,12 @@ export function gapSpans(pieces, s0, s1, lane) {
     if (pl >= 0 && pl !== lane) continue;
     const a = Math.max(s0, q[1]);
     const b = Math.min(s1, q[1] + q[2]);
-    if (b > a) raw.push([a, b]);
+    if (b > a) {
+      if (!raw) raw = [];
+      raw.push([a, b]);
+    }
   }
+  if (!raw) return EMPTY_SPANS;
   raw.sort((u, v) => u[0] - v[0]);
   const out = [];
   for (let i = 0; i < raw.length; i++) {
@@ -902,12 +908,35 @@ export function weaveBend(s, bend) {
   return (span % 2 === 0 ? 1 : -1) * amp;
 }
 
+// True when extendWeave would return this list unchanged. The paint calls
+// it every frame; a covered road keeps the same array instead of copying.
+function weaveCovered(keys, at, amp, cover) {
+  if (!keys || !keys.length) return false;
+  if (keys.length === 1 && at < 8 && keys[0].s < 8) {
+    if (Math.abs(keys[0].bend - weaveBend(keys[0].s, amp)) >= 0.002) return false;
+  } else {
+    let active = keys[0];
+    for (let i = 0; i < keys.length; i++) {
+      if (keys[i].s <= at + 1e-9) active = keys[i];
+    }
+    if (Math.abs(Math.abs(active.bend) - amp) >= 0.002 && at > active.s + 0.5) return false;
+  }
+  for (let i = 0; i < keys.length; i++) {
+    if (keys[i].s + 0.5 < at) continue;
+    if (Math.abs(keys[i].bend - weaveBend(keys[i].s, amp)) >= 0.002) return false;
+  }
+  const last = keys[keys.length - 1];
+  const nextS = (Math.floor(last.s / WEAVE_SPAN) + 1) * WEAVE_SPAN;
+  return nextS > cover + 1e-6 || nextS <= last.s + 0.5;
+}
+
 // Keys already run stay. From here on, the amplitude is signed by the
 // span, and the next span boundaries are laid out to the draw horizon.
 export function extendWeave(keys, s, bend) {
   const amp = Math.abs(clampBend(bend));
   const at = Number.isFinite(Number(s)) ? Math.max(0, Number(s)) : 0;
   const cover = at + WEAVE_AHEAD;
+  if (weaveCovered(keys, at, amp, cover)) return keys;
   const list = keys && keys.length
     ? keys.map((k) => ({ s: k.s, bend: k.bend }))
     : [{ s: 0, bend: weaveBend(0, amp) }];
@@ -961,20 +990,61 @@ export function burstDir(psi, a) {
   };
 }
 
-function advance(x, z, psi, kappa, ds) {
+// Segment steps land here. The returned pose is always a new object, so a
+// stored sample stays put when the next one walks.
+const roadAdv = { x: 0, z: 0, psi: 0 };
+const roadStep = { x: 0, z: 0, psi: 0 };
+
+function advanceInto(out, x, z, psi, kappa, ds) {
   if (Math.abs(kappa) < 1e-8) {
-    return { x: x + Math.sin(psi) * ds, z: z + Math.cos(psi) * ds, psi };
+    out.x = x + Math.sin(psi) * ds;
+    out.z = z + Math.cos(psi) * ds;
+    out.psi = psi;
+    return;
   }
   const psi1 = psi + kappa * ds;
-  return {
-    x: x + (Math.cos(psi) - Math.cos(psi1)) / kappa,
-    z: z + (Math.sin(psi1) - Math.sin(psi)) / kappa,
-    psi: psi1,
-  };
+  out.x = x + (Math.cos(psi) - Math.cos(psi1)) / kappa;
+  out.z = z + (Math.sin(psi1) - Math.sin(psi)) / kappa;
+  out.psi = psi1;
 }
 
-function withTangent(pose) {
-  return { x: pose.x, z: pose.z, psi: pose.psi, tx: Math.sin(pose.psi), tz: Math.cos(pose.psi) };
+function tangentOf(x, z, psi) {
+  return { x, z, psi, tx: Math.sin(psi), tz: Math.cos(psi) };
+}
+
+// `at` is already in the shifted frame (key.s - originS). Empty keys are
+// one straight key at the origin, matching the old placeholder list.
+function walkRoad(keys, at, originS) {
+  const list = keys && keys.length ? keys : null;
+  const n = list ? list.length : 1;
+  const bendOf = (i) => clampBend(list ? list[i].bend : 0) / ROAD_RADIUS;
+  const sOf = (i) => (list ? list[i].s : originS) - originS;
+  if (at <= 0) {
+    advanceInto(roadAdv, 0, 0, 0, bendOf(0), at);
+    roadStep.x = roadAdv.x;
+    roadStep.z = roadAdv.z;
+    roadStep.psi = roadAdv.psi;
+    return;
+  }
+  let x = 0;
+  let z = 0;
+  let psi = 0;
+  let cursor = 0;
+  for (let i = 0; i < n; i++) {
+    const end = i + 1 < n ? sOf(i + 1) : at;
+    const s1 = end < at ? end : at;
+    if (s1 > cursor) {
+      advanceInto(roadAdv, x, z, psi, bendOf(i), s1 - cursor);
+      x = roadAdv.x;
+      z = roadAdv.z;
+      psi = roadAdv.psi;
+      cursor = s1;
+    }
+    if (cursor >= at - 1e-9) break;
+  }
+  roadStep.x = x;
+  roadStep.z = z;
+  roadStep.psi = psi;
 }
 
 // keys are { s, bend }, ascending. Bend on a key holds until the next.
@@ -982,45 +1052,25 @@ function withTangent(pose) {
 // a rebased runner still lie on the same curve.
 export function integrateRoad(keys, s) {
   const at = Number.isFinite(Number(s)) ? Number(s) : 0;
-  const list = keys && keys.length ? keys : [{ s: 0, bend: 0 }];
-  if (at <= 0) return withTangent(advance(0, 0, 0, clampBend(list[0].bend) / ROAD_RADIUS, at));
-  let x = 0;
-  let z = 0;
-  let psi = 0;
-  let cursor = 0;
-  for (let i = 0; i < list.length; i++) {
-    const end = i + 1 < list.length ? list[i + 1].s : at;
-    const s1 = Math.min(at, end);
-    if (s1 > cursor) {
-      const step = advance(x, z, psi, clampBend(list[i].bend) / ROAD_RADIUS, s1 - cursor);
-      x = step.x;
-      z = step.z;
-      psi = step.psi;
-      cursor = s1;
-    }
-    if (cursor >= at - 1e-9) break;
-  }
-  return withTangent({ x, z, psi });
+  walkRoad(keys, at, 0);
+  return tangentOf(roadStep.x, roadStep.z, roadStep.psi);
 }
 
 // Place the arc-length curve into the world. The anchor is the pose at anchor.s.
 export function poseOnRoad(anchor, keys, s) {
   const origin = anchor && Number.isFinite(anchor.psi) ? anchor : { s: 0, x: 0, z: 0, psi: 0 };
   const originS = Number.isFinite(origin.s) ? origin.s : 0;
-  const shifted = (keys && keys.length ? keys : [{ s: originS, bend: 0 }]).map((k) => ({
-    s: k.s - originS,
-    bend: k.bend,
-  }));
-  const rel = integrateRoad(shifted, (Number(s) || 0) - originS);
+  // Shift by origin inside the walk. Mapping a new key list per sample
+  // allocated hundreds of objects a frame, and the collector hitched the paint.
+  walkRoad(keys, (Number(s) || 0) - originS, originS);
   const ap = origin.psi || 0;
   const c = Math.cos(ap);
   const sn = Math.sin(ap);
-  const psi = ap + rel.psi;
-  return withTangent({
-    x: (origin.x || 0) + c * rel.x + sn * rel.z,
-    z: (origin.z || 0) - sn * rel.x + c * rel.z,
-    psi,
-  });
+  return tangentOf(
+    (origin.x || 0) + c * roadStep.x + sn * roadStep.z,
+    (origin.z || 0) - sn * roadStep.x + c * roadStep.z,
+    ap + roadStep.psi,
+  );
 }
 
 // Keep the world pose at fromS, and call that pose toS. Later distance turns
@@ -1829,6 +1879,7 @@ export function createRenderer(canvas, hooks) {
   const data = new Float32Array(MAX * STRIDE);
   const proj = new Float32Array(16);
   const view = new Float32Array(16);
+  const invProj = new Float32Array(16);
   const CAST_MAX = 480;
   const castData = new Float32Array(CAST_MAX * STRIDE);
   function meshLocs(prog) {
@@ -1931,6 +1982,7 @@ export function createRenderer(canvas, hooks) {
   let usePost = false;
   let wasPost = false;
   let post = null;
+  let trailReady = "";
   let litSkyProg = null;
   let litMesh = null;
   let litBox = null;
@@ -2081,6 +2133,7 @@ export function createRenderer(canvas, hooks) {
       try { post.release(); } catch { /* context already gone */ }
       post = null;
     }
+    trailReady = "";
   }
 
   let linkBudget = 1;
@@ -2118,6 +2171,29 @@ export function createRenderer(canvas, hooks) {
       postWarm.patient = !!(postWarm.ext && warmFrames < 24);
       postWarm.poll();
     }
+  }
+
+  // The ribbon trail appears when Auto leaves Low. That used to allocate
+  // the full-screen targets on the same paint, which is the hitch. Build
+  // one medium target a frame while the picture is still low.
+  function tag(name, value) {
+    if (canvas.dataset[name] !== value) canvas.dataset[name] = value;
+  }
+
+  function warmTrailTargets() {
+    if (quality.mode === "low" || quality.tier !== "low") return;
+    if (!(w > 2 && h > 2) || !postWarm) return;
+    const key = w + "x" + h;
+    if (trailReady === key) return;
+    if (!post) {
+      try { post = createPost(gl, postWarm); }
+      catch { return; }
+    }
+    if (!post || post.failed()) return;
+    try {
+      const medium = tierProfile("medium", quality.policy, quality.caps);
+      if (post.ensure(w, h, medium, 1)) trailReady = key;
+    } catch { /* the promotion frame finishes whatever is left */ }
   }
 
   function takeMesh(name, vs, fs) {
@@ -3079,7 +3155,6 @@ export function createRenderer(canvas, hooks) {
     }
     perspective(proj, drawFov, w / h, 0.08, 96);
     lookAt(view, eye, gaze, gazeUp);
-    const invProj = new Float32Array(16);
     if (!invertMat(invProj, proj)) invProj.set(proj);
     const heroClip = mulMatPoint(proj, mulMatPoint(view, [rx, py + 0.7, rz, 1]));
     const heroUv = heroClip[3] ? [heroClip[0] / heroClip[3] * 0.5 + 0.5, heroClip[1] / heroClip[3] * 0.5 + 0.5] : [0.5, 0.42];
@@ -4948,26 +5023,27 @@ export function createRenderer(canvas, hooks) {
       if (st.gapMs) noteRefresh(quality, st.gapMs);
       observe(quality, { workMs: work, gapMs: st.gapMs || 0, now: stamp });
     }
-    canvas.dataset.instances = String(n);
-    canvas.dataset.dust = String(dustN);
-    canvas.dataset.rush = rush ? "1" : "0";
-    canvas.dataset.biome = pal.biome || "garden";
-    canvas.dataset.mood = pal.mood || "day";
-    canvas.dataset.tier = quality.tier;
-    canvas.dataset.quality = quality.mode;
-    canvas.dataset.shadow = usePost && wantShadow ? "1" : "0";
-    canvas.dataset.bloom = usePost ? "1" : "0";
-    canvas.dataset.hdr = usePost && activeProfile.hdr ? "1" : "0";
-    canvas.dataset.fxaa = usePost && activeProfile.fxaa ? "1" : "0";
-    canvas.dataset.ao = usePost && post && post.aoOn && post.aoOn() ? "1" : "0";
-    canvas.dataset.grade = usePost && activeProfile.grade > 0 ? "1" : "0";
-    canvas.dataset.blur = usePost && activeProfile.blur > 0 ? "1" : "0";
-    canvas.dataset.shade = useHigh ? "high" : usePost ? "lit" : "low";
-    canvas.dataset.reflect = useHigh && post && post.reflectOn && post.reflectOn() ? "1" : "0";
-    canvas.dataset.work = lastWork.toFixed(2);
-    canvas.dataset.gpu = gpuMs >= 0 ? gpuMs.toFixed(2) : "";
-    canvas.dataset.gpuExt = timerExt ? "1" : "0";
-    canvas.dataset.renderer = "webgl2";
+    tag("instances", String(n));
+    tag("dust", String(dustN));
+    tag("rush", rush ? "1" : "0");
+    tag("biome", pal.biome || "garden");
+    tag("mood", pal.mood || "day");
+    tag("tier", quality.tier);
+    tag("quality", quality.mode);
+    tag("shadow", usePost && wantShadow ? "1" : "0");
+    tag("bloom", usePost ? "1" : "0");
+    tag("hdr", usePost && activeProfile.hdr ? "1" : "0");
+    tag("fxaa", usePost && activeProfile.fxaa ? "1" : "0");
+    tag("ao", usePost && post && post.aoOn && post.aoOn() ? "1" : "0");
+    tag("grade", usePost && activeProfile.grade > 0 ? "1" : "0");
+    tag("blur", usePost && activeProfile.blur > 0 ? "1" : "0");
+    tag("shade", useHigh ? "high" : usePost ? "lit" : "low");
+    tag("reflect", useHigh && post && post.reflectOn && post.reflectOn() ? "1" : "0");
+    tag("work", lastWork.toFixed(2));
+    tag("gpu", gpuMs >= 0 ? gpuMs.toFixed(2) : "");
+    tag("gpuExt", timerExt ? "1" : "0");
+    tag("renderer", "webgl2");
+    warmTrailTargets();
     return n;
     } catch (err) {
       try { endSpan(); endGpu(); } catch { /* query already closed */ }
