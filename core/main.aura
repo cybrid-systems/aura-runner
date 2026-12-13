@@ -8175,14 +8175,9 @@
       (if send-err
         (begin (send c (hash "op" "err" "why" "drop")) #f)
         #f)
-      ; A scene reply queued during this tick is committed after the
-      ; state is on the wire. The page has the frame; the next state
-      ; waits, the current one does not.
-      (if (pair? scene-queue) (scene-step!) #f)
-      (if (pair? motif-queue) (motif-step!) #f)
-      (if (or pals-job (pair? pals-queue)) (pals-step!) #f)
-      (if (pair? edsl-queue) (edsl-step!) #f)
-      (archive-flush!))
+      ; A scene, motif, pals, or biome reply queued during this tick is
+      ; committed in the next idle window, not on this tick's wire.
+      #t)
     (idle-trace!)
     #t))
 
@@ -8893,6 +8888,7 @@
   ; Tick effects ride the gap after the state send. They used to sit in
   ; one-step and shared the pump's frame with the physics.
   (flush-tick-effects!)
+  (archive-flush!)
   ; One unit per idle window at the page's 50 ms cadence. A gate
   ; follow-up and an evolution step used to be able to stack in the
   ; same gap; alternating keeps one window to one slice. A slice that
