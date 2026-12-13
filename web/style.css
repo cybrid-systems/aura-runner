@@ -1157,29 +1157,8 @@ html[data-ready="wait"] #again, html[data-ready="wait"] #race { visibility: hidd
   font-size: 12px; border: 1px solid rgba(248, 250, 252, 0.35);
 }
 .law-chip svg { width: 16px; height: 16px; stroke: currentColor; fill: none; stroke-width: 1.8; }
-.law-cards {
-  display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px;
-  pointer-events: auto;
-}
-.law-card {
-  min-height: 74px; padding: 8px 9px; border-radius: 12px;
-  border: 2px solid rgba(248, 250, 252, 0.5);
-  background: rgba(15, 23, 42, 0.62); color: #f8fafc;
-  display: flex; flex-direction: column; align-items: center; justify-content: center;
-  gap: 2px; cursor: pointer; touch-action: manipulation;
-  font: inherit; line-height: 1.1;
-}
-.law-card svg { width: 28px; height: 28px; stroke: currentColor; fill: none; stroke-width: 1.7; }
-.law-card .law-label { font-size: 15px; font-weight: 700; }
-.law-card .law-say { font-size: 12px; opacity: 0.85; text-align: center; }
-.law-card .law-tier { font-size: 10px; letter-spacing: 2px; opacity: 0.75; }
-.law-card[data-picked="1"] { border-color: #fbbf24; background: rgba(120, 53, 15, 0.72); }
-html[data-motion="reduce"] .law-card { transition: none; }
-html[data-kids="1"] .law-card { min-height: 88px; }
 @media (max-width: 520px) {
   #laws { bottom: 20%; width: 94vw; }
-  .law-card { min-height: 64px; padding: 6px; }
-  .law-card .law-say { font-size: 11px; }
 }
 
 #laws-trail {

@@ -26,7 +26,7 @@ import { bannerLine, challengeText, cueText, feverLabel, gradeName, saidLine, zh
 import { mountTune } from "./tune.mjs";
 import { MOTION_KEYS, feelDefaults, feelNum, feelValues, gradeEvent } from "./feel-table.mjs";
 import { dailyFlag, evolverFlag } from "./evolver.mjs";
-import { activeChips, keyPick, lanePick, offerCards, trailRows } from "./lawsui.mjs";
+import { activeChips, lanePick, offerCards, trailRows } from "./lawsui.mjs";
 import { lawFace, lawIds } from "./law.mjs";
 import { betterDaily, noteStreak, pageSeed, readDaily, readStreak, shareDaily, utcDay, writeDaily, writeStreak } from "./daily.mjs";
 import { jobLabel, jobProgress, missionsFor, tierWord } from "./missions.mjs";
@@ -818,6 +818,8 @@ let styleBucket = "";
 let lawOffer = [];
 let lawActive = [];
 let lawChoice = -1;
+// Offers are advisory now: pick one for the player instead of stopping the run.
+let autoLawTurn = 0;
 // Far end of the road the server has actually sent. The picture must not
 // run past it: a stalled tick used to leave the runner in empty air.
 let roadEnd = 0;
@@ -1433,6 +1435,17 @@ function lawIcon(name) {
   svg.appendChild(path);
   return svg;
 }
+function autoLawLane(cards) {
+  const active = new Set(lawActive.map((c) => c.id));
+  let pool = cards.filter((c) => !active.has(c.id));
+  if (!pool.length) pool = cards.slice();
+  const tier = (c) => (Number.isInteger(c.tier) ? c.tier : 1);
+  const best = Math.max(...pool.map(tier));
+  const ties = pool.filter((c) => tier(c) === best);
+  const card = ties[autoLawTurn % ties.length];
+  autoLawTurn += 1;
+  return card ? card.lane : -1;
+}
 function chooseLaw(lane) {
   if (!lawOffer.length) return;
   if (!lanePick(lawOffer, lane)) return;
@@ -1455,37 +1468,7 @@ function paintLaws() {
     chips.appendChild(one);
   }
   if (chips.childNodes.length) lawsEl.appendChild(chips);
-  if (!lawOffer.length) {
-    lawsEl.hidden = chips.childNodes.length === 0;
-    return;
-  }
-  const row = document.createElement("div");
-  row.className = "law-cards";
-  for (const card of lawOffer) {
-    const btn = document.createElement("button");
-    btn.type = "button";
-    btn.className = "law-card";
-    btn.dataset.lane = String(card.lane);
-    btn.dataset.picked = lawChoice === card.lane ? "1" : "0";
-    btn.setAttribute("aria-label", `${card.lane + 1} ${card.label} ${card.say}`);
-    btn.appendChild(lawIcon(card.icon));
-    const label = document.createElement("span");
-    label.className = "law-label";
-    label.textContent = card.label;
-    btn.appendChild(label);
-    const say = document.createElement("span");
-    say.className = "law-say";
-    say.textContent = card.say;
-    btn.appendChild(say);
-    const tier = document.createElement("span");
-    tier.className = "law-tier";
-    tier.textContent = "•".repeat(Math.max(1, Math.min(3, card.tier || 1)));
-    btn.appendChild(tier);
-    btn.addEventListener("click", () => chooseLaw(card.lane));
-    row.appendChild(btn);
-  }
-  lawsEl.appendChild(row);
-  lawsEl.hidden = false;
+  lawsEl.hidden = chips.childNodes.length === 0;
 }
 
 function applyCardDecision(msg) {
@@ -1680,7 +1663,9 @@ function connect() {
     if (msg.op === "offer") {
       lawOffer = offerCards(msg);
       lawChoice = -1;
-      paintLaws();
+      const lane = lawOffer.length ? autoLawLane(lawOffer) : -1;
+      if (lane >= 0) chooseLaw(lane);
+      else paintLaws();
     } else if (msg.op === "laws") {
       lawActive = activeChips(msg.active, LANG);
       noteLawsFound(lawActive.map((c) => c.id), msg.titles);
@@ -3465,15 +3450,6 @@ if (cardsShare && cardShareEl) {
     }
   });
 }
-window.addEventListener("keydown", (e) => {
-  if (e.repeat || !lawOffer.length) return;
-  const tag = e.target && e.target.tagName;
-  if (tag === "INPUT" || tag === "TEXTAREA") return;
-  const idx = keyPick(lawOffer, e.key);
-  if (idx < 0) return;
-  e.preventDefault();
-  chooseLaw(idx);
-});
 window.addEventListener("keydown", (e) => {
   if (e.key === "F3") {
     showStats = !showStats;
