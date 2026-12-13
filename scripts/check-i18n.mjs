@@ -15,6 +15,7 @@ assert.equal(pickLang(q("lang=zh"), "en-US"), "zh");
 // English is unchanged.
 assert.equal(cueText("en", "Run over"), "Run over");
 assert.equal(zh("en", "pace", "Level 2", 2), "Level 2");
+assert.equal(zh("en", "speed", "8 m/s", 8), "8 m/s");
 assert.equal(gradeName("en", "Sprout", 1), "Sprout");
 assert.equal(challengeText("en", { id: "clean", text: "Zero bumps" }), "Zero bumps");
 const best = { points: 120, meters: 40, level: 2 };
@@ -27,6 +28,7 @@ assert.equal(cueText("zh", "The runner became a little car"), "变成小车了")
 assert.equal(cueText("zh", "Something new from the core"), "Something new from the core");
 assert.equal(cueText("zh", "来到火山峡谷了"), "来到火山峡谷了");
 assert.equal(zh("zh", "pace", "x", 2), "第 2 关");
+assert.equal(zh("zh", "speed", "8 m/s", 8), "8 米/秒");
 assert.equal(zh("zh", "overRace", "x", 1, 2), "你 1 · 对手 2");
 assert.equal(zh("zh", "missing-key", "fallback"), "fallback");
 assert.equal(gradeName("zh", "Sprout", 1), "嫩芽");

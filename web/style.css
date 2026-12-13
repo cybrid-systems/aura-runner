@@ -107,7 +107,7 @@ html, body {
   pointer-events: none;
   line-height: 0.9;
 }
-#grade, #pace {
+#grade, #pace, #speed {
   position: fixed;
   left: max(18px, env(safe-area-inset-left));
   margin: 0;
@@ -994,6 +994,7 @@ html[data-motion="reduce"] .plus-one { animation: none; opacity: 1; transform: t
 #hud #mult,
 #hud #grade,
 #hud #pace,
+#hud #speed,
 #hud #ward,
 #hud #record,
 #hud #challenge,
@@ -1021,9 +1022,11 @@ html[data-motion="reduce"] .plus-one { animation: none; opacity: 1; transform: t
 }
 #hud #grade { font-size: 16px; }
 #hud #pace,
+#hud #speed,
 #hud #record,
 #hud #challenge,
 #hud #ward { font-size: 12px; }
+#hud #speed { white-space: nowrap; }
 #hud #mult { align-self: flex-start; margin-top: 4px; font-size: 14px; padding: 1px 8px; }
 #track-row {
   display: flex;
@@ -1040,6 +1043,7 @@ html[data-motion="reduce"] .plus-one { animation: none; opacity: 1; transform: t
   flex: 0 0 auto;
 }
 #hud #pace,
+#hud #speed,
 #hud #record,
 #hud #challenge,
 #hud #grade,
@@ -1056,6 +1060,7 @@ html[data-motion="reduce"] .plus-one { animation: none; opacity: 1; transform: t
   #hud #score { font-size: 30px; }
   #hud #grade { font-size: 14px; }
   #hud #pace,
+  #hud #speed,
   #hud #record,
   #hud #challenge,
   #hud #ward { font-size: 12px; }

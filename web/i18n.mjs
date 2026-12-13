@@ -3,13 +3,14 @@
 // pickLang (ready.mjs) picks zh for ?lang=zh or a Chinese browser, en
 // otherwise. English stays the text the page always had, so every
 // English check reads the same words. Chinese covers what a child reads
-// while running: the level, the challenge, the toasts, and the end-of-run
-// card. The run itself does not say "evo trial", a speed number, or how
-// many fibers are thinking. The model button and the quality menu stay
-// as they are.
+// while running: the level, the current speed, the challenge, the toasts,
+// and the end-of-run card. The run does not say "evo trial" or how many
+// fibers are thinking. The model button and the quality menu stay as
+// they are.
 
 const ZH = {
   pace: (n) => `第 ${n} 关`,
+  speed: (n) => `${n} 米/秒`,
   challengeDone: "做到了",
   challengeMiss: "没做到",
   challengeTry: "",

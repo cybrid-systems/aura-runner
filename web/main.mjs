@@ -1,4 +1,5 @@
 import { DT, bodyLane, clearVarJump, makePlayer, praiseClear, pressJump, pressLane, pressSlide, rulesOf, step } from "./sim.mjs";
+import { gradeForPace, paceOnGrade } from "./road.mjs";
 import { awardPickup, challengeFor, challengeMet, daring, dropGrade, feverMagnet, feverPickupMult, flowBlank, flowFill, flowHit, flowTick, gradeLabel, lineCleared, lootWorth, nearMiss, overtake, praise, skimmed, stampCoinLines, trackOvertake } from "./score.mjs";
 import { clampMult } from "./runstate.mjs";
 import { COMBO_HEART, HEART_IFRAME, HEARTS_MAX, heartsBlank, heartsHit, heartsRecover, heartsTick } from "./hearts.mjs";
@@ -14,7 +15,7 @@ import { clampAlpha, createPresent, poseFrom } from "./present.mjs";
 import { CATCH_CAP, JUICE_ON, armFreeze, dangerVignette, noteFlash, planCatchup, takeDue, tickFreeze } from "./feel.mjs";
 import { createAudio } from "./audio.mjs";
 import { volumeFromStore } from "./music.mjs";
-import { installWish, mentionsSong } from "./wish.mjs";
+import { installWish, mentionsSong, nextCityWish } from "./wish.mjs";
 import { validThing } from "./thing.mjs";
 import { installThingHud } from "./thinghud.mjs";
 import { adoptDecision, loadWorld, paintWorld, saveWorld } from "./world.mjs";
@@ -35,6 +36,7 @@ const canvas = document.getElementById("view");
 const scoreEl = document.getElementById("score");
 const gradeEl = document.getElementById("grade");
 const paceEl = document.getElementById("pace");
+const speedEl = document.getElementById("speed");
 const goalEl = document.getElementById("goal");
 const goalFill = document.getElementById("goal-fill");
 const replayEl = document.getElementById("replay");
@@ -118,6 +120,7 @@ if (LANG === "zh") {
   put(".badge-kicker", "world");
   put("#again", "restart");
 }
+if (speedEl) speedEl.textContent = speedText(8);
 const dayKey = utcDay(new Date());
 const todayJobs = missionsFor(dayKey);
 const dailyOn = params.get("daily") === "1";
@@ -138,6 +141,19 @@ function paceLevel(n) {
 }
 function paceText(n) {
   return zh(LANG, "pace", "Level " + n, n);
+}
+function speedText(n) {
+  const mps = Math.max(0, Math.round(Number(n) || 0));
+  return zh(LANG, "speed", mps + " m/s", mps);
+}
+function liveMps() {
+  const base = Number(rules.speed) || 0;
+  const dragged = player[12] > 0 ? base * feelNum("drag-scale") : base;
+  return paceOnGrade(dragged, gradeForPace(player[0], pieces));
+}
+function askNextCity() {
+  if (!ws || ws.readyState !== 1) return;
+  ws.send(JSON.stringify(nextCityWish(LANG)));
 }
 const reducedPref = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 let reduced = localStorage.getItem("lumen-motion") === "reduce" || (localStorage.getItem("lumen-motion") !== "full" && reducedPref);
@@ -2388,6 +2404,7 @@ function frame(now) {
           stumble = 1500;
           player[5] = 1;
           showCue(ev === "oops" ? "Back on the path" : "Oops! Keep going");
+          if (ev === "oops") askNextCity();
           audio.near();
           musicHit = true;
           if (ev === "bump") {
@@ -2632,6 +2649,10 @@ function frame(now) {
     }
     feltSpeed = rules.speed;
     if (paceEl.textContent !== paceLabel) paceEl.textContent = paceLabel;
+  }
+  if (speedEl) {
+    const speedLabel = speedText(liveMps());
+    if (speedEl.textContent !== speedLabel) speedEl.textContent = speedLabel;
   }
   paintWard();
   syncRecord();

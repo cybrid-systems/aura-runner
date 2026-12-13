@@ -10,7 +10,7 @@ import {
   onLevelGate,
   seeCoin,
 } from "../web/runstate.mjs";
-import { missLine, preferHeard, utteranceReady } from "../web/wish.mjs";
+import { missLine, nextCityWish, preferHeard, utteranceReady } from "../web/wish.mjs";
 
 let failed = 0;
 function check(name, ok) {
@@ -89,6 +89,10 @@ check("heard-named-over-song", preferHeard(["下一首", "去北京"]) === "去�
 check("heard-mishear-over-song", preferHeard(["下一首", "去背景"]) === "去背景");
 check("heard-harm-song", preferHeard(["下一首", "不要伤害"]) === "下一首");
 check("heard-change-city", preferHeard(["嗯", "换城市"]) === "换城市");
+const pitZh = nextCityWish("zh");
+const pitEn = nextCityWish("en");
+check("pit-city", pitZh.op === "wish" && pitZh.text === "下一个城市" && pitZh.lang === "zh-CN" && pitZh.source === "voice");
+check("pit-city-en", pitEn.text === "next city" && pitEn.lang === "en" && pitEn.source === "voice");
 check("heard-seat", preferHeard(["下一座城市", "下一首"]) === "下一座城市");
 check("miss-network", missLine("network") === "语音服务连不上");
 check("miss-mic", missLine("not-allowed") === "请允许这个页面使用麦克风");

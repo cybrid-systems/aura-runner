@@ -77,6 +77,18 @@ function canonTour(line) {
 
 export const CITY_PHRASES = NAMED_CITY_PHRASES.concat(TOUR_PHRASES);
 
+// A pit fall asks for the next city the same way a spoken request does.
+// The core already steers that sentence onto the world tour.
+export function nextCityWish(lang) {
+  const zh = lang === "zh";
+  return {
+    op: "wish",
+    text: zh ? "下一个城市" : "next city",
+    lang: zh ? "zh-CN" : "en",
+    source: "voice",
+  };
+}
+
 const TRAVEL_MISHEARS = [
   "背景", "北景", "背影", "伤害", "商海", "航州", "程度", "成度", "先安",
   "重亲", "从庆", "巴里", "八里", "伦顿", "论敦", "罗玛", "维尼斯", "威尼司",
