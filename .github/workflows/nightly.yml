@@ -112,3 +112,34 @@ jobs:
           # A push made with GITHUB_TOKEN does not start push workflows.
           gh workflow run ci.yml --ref main
           gh workflow run image.yml --ref main
+
+  perf-gate:
+    # Frame distribution and state gaps. A busy runner is reported as
+    # invalid, not failed; the numbers carry load, CPU, pin and commit.
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Install the pinned Aura nightly
+        run: |
+          set -euo pipefail
+          bin="$(bash scripts/install-aura.sh)"
+          echo "AURA_BIN=$bin/aura" >> "$GITHUB_ENV"
+          "$bin/aura" --version
+      - name: Frame-time gate (report first)
+        env:
+          AURA_SANDBOX: "off"
+        run: node scripts/check-frame-gate.mjs --seconds 90 --max-load 2 --out out/frame-gate.json
+      - name: Upload the report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: frame-gate
+          path: out/frame-gate.json
+          if-no-files-found: ignore
+
