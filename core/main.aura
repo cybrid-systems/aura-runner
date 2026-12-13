@@ -2092,6 +2092,14 @@
   ; A kept thing stays with the world. The new road carries it from 0.
   (if (hash? thing-live) (set! thing-live (hash-set thing-live "from" 0)) #f)
   (set! thing-bumps 0)
+  (set! thing-close-on #f)
+  (set! thing-close-all (list))
+  (set! thing-close-rows2 (list))
+  (set! thing-close-judged (list))
+  (set! thing-close-best #f)
+  (set! thing-close-passed 0)
+  (set! thing-close-ms 0)
+  (set! thing-close-picked #f)
   ; A death used to leave llm-busy set, so the next run never asked again.
   (set! llm-busy #f)
   (set! motif-busy #f)
@@ -4754,13 +4762,13 @@
                 (begin
                   (edsl-remember! form (hash-ref gate "id" ""))
                   (edsl-enter-look form)
-                  (note! "KEEP" "fair" "biome" say "world")
+                  (note-soon! "KEEP" "fair" "biome" say "world" "")
                   (release-slot!)
                   #t)
                 (begin
-                  (note! "ROLLBACK"
-                         (if (hash? gate) (hash-ref gate "why" "trial") "trial")
-                         "biome" (world-stay) "world")
+                  (note-soon! "ROLLBACK"
+                              (if (hash? gate) (hash-ref gate "why" "trial") "trial")
+                              "biome" (world-stay) "world" "")
                   (release-slot!)
                   #f)))))))))
 
@@ -4963,20 +4971,21 @@
     (let ((form (car model-land)))
       (set! model-land #f)
       (model-install! "world" form (model-line "world" "")))
-    (if model-slice
-      (let ((r (model-world-step model-slice)))
-        (if (car r)
-          (begin
-            (set! model-slice #f)
-            (set! model-land (list (car (cdr r))))
-            #t)
-          (begin (set! model-slice (car (cdr r))) #t)))
-      (let ((r (model-world-start (+ seed (floor level-n)) edsl-pool)))
-        (if (car r)
-          (begin
-            (set! model-land (list (car (cdr r))))
-            #t)
-          (begin (set! model-slice (car (cdr r))) #t))))))
+    (begin
+      (if model-slice
+        (let ((r (model-world-step model-slice)))
+          (if (car r)
+            (begin
+              (set! model-slice #f)
+              (set! model-land (list (car (cdr r))))
+              #t)
+            (begin (set! model-slice (car (cdr r))) #t)))
+        (let ((r (model-world-start (+ seed (floor level-n)) edsl-pool)))
+          (if (car r)
+            (begin
+              (set! model-land (list (car (cdr r))))
+              #t)
+            (begin (set! model-slice (car (cdr r))) #t)))))))
 
 (define (maybe-model!)
   (if (or model-slice (pair? model-land))
@@ -4996,7 +5005,8 @@
           thing-open
           cast-open
           (and (> model-at 0.0) (< (- run-ms model-at) (model-gap-ms))))
-    (cast-finish!)
+    (begin
+      (cast-finish!))
     (begin
       (load-slow!)
       ; One install or one new search. A finished cast and the next
@@ -5864,6 +5874,17 @@
 (define thing-late 0)
 ; Fibers spawned and not yet heard from in the current round.
 (define thing-out 0)
+; A close judges one candidate per idle window; the pick and the trial
+; each get their own window. This keeps a four-row round from paying
+; check-thing and the trial in the same gap.
+(define thing-close-on #f)
+(define thing-close-all (list))
+(define thing-close-rows2 (list))
+(define thing-close-judged (list))
+(define thing-close-best #f)
+(define thing-close-passed 0)
+(define thing-close-ms 0)
+(define thing-close-picked #f)
 ; The bridge can proxy the chat POST off this process. A direct core
 ; (tests, no page) leaves it off and uses http-post.
 (define llm-proxy-on #f)
@@ -6296,7 +6317,9 @@
 (define (thing-poll! c)
   (if (not thing-res)
     #f
-    (begin
+    (if thing-close-on
+      (thing-close-step!)
+      (begin
       ; http-post in a worker only moves while this fiber yields, the same
       ; as the phrase workers. One yield a tick while any worker is out.
       (if (or (> thing-out 0) (> cast-out 0)) (thing-share!) #f)
@@ -6318,7 +6341,7 @@
           (if (or (chat-open?) trial-open)
             #f
             (cast-close!)))
-        #f))))
+        #f)))))
 
 (define (thing-judged-info j)
   (let ((r (list-ref j 2))
@@ -6368,28 +6391,57 @@
             (if (hash-ref (list-ref (car js) 4) "fair" #f) (+ n 1) n)))))
 
 (define (thing-close!)
-  (require "lib/evolve")
-  ; The pick ends in evo:trial. Defer the whole close while a rebind
-  ; holds the workspace, so the two never overlap.
-  (if (not (publish-claim!))
+  (if (or (not thing-open) thing-close-on)
     #f
-    (let ((r (try (thing-close-body!) (catch (e) #f))))
-      (publish-release!)
-      r)))
+    (begin
+      (set! thing-open #f)
+      ; The close is the trial. The next automatic domain waits a full
+      ; gap so this tick does not open a second one.
+      (set! model-at run-ms)
+      (set! thing-close-on #t)
+      (set! thing-close-picked #f)
+      (set! thing-close-best #f)
+      (set! thing-close-passed 0)
+      (set! thing-close-ms 0)
+      (set! thing-close-judged (list))
+      (set! thing-close-all
+            (let* ((rows (thing-in-time thing-rows thing-t0 (+ thing-t0 (thing-deadline-ms))))
+                   (rows2 (if (null? rows) thing-rows rows)))
+              rows2))
+      (set! thing-close-rows2 thing-close-all)
+      #t)))
 
-(define (thing-close-body!)
-  (set! thing-open #f)
-  ; The close is the trial. The next automatic domain waits a full gap
-  ; so this tick does not open a second one.
-  (set! model-at run-ms)
-  (let* ((rows (thing-in-time thing-rows thing-t0 (+ thing-t0 (thing-deadline-ms))))
-         (rows2 (if (null? rows) thing-rows rows))
-         (judged (map thing-rejudge rows2))
-         (passed (thing-count-judged judged))
-         (best (thing-pick (evolve-thing-rows
-                             (map (lambda (j) (list (car j) (car (cdr j)) j)) judged)
-                             (evolve-thing-memory))))
-         (ms (floor (- (now-ms) thing-t0))))
+(define (thing-close-step!)
+  (cond
+    ((not thing-close-on) #f)
+    ((pair? thing-close-rows2)
+     (let ((r (car thing-close-rows2)))
+       (set! thing-close-rows2 (cdr thing-close-rows2))
+       (set! thing-close-judged (append thing-close-judged (list (thing-rejudge r))))
+       #t))
+    ((not thing-close-picked)
+     (require "lib/evolve")
+     (set! thing-close-passed (thing-count-judged thing-close-judged))
+     (set! thing-close-best
+           (thing-pick (evolve-thing-rows
+                         (map (lambda (j) (list (car j) (car (cdr j)) j)) thing-close-judged)
+                         (evolve-thing-memory))))
+     (set! thing-close-ms (floor (- (now-ms) thing-t0)))
+     (set! thing-close-picked #t)
+     #t)
+    ((not (publish-claim!)) #f)
+    (else
+     (let ((r (try (thing-close-finish!) (catch (e) #f))))
+       (publish-release!)
+       (set! thing-close-on #f)
+       r))))
+
+(define (thing-close-finish!)
+  (let ((judged thing-close-judged)
+        (rows2 thing-close-all)
+        (best thing-close-best)
+        (passed thing-close-passed)
+        (ms thing-close-ms))
     (let loop ((js judged))
       (if (null? js)
         #f
@@ -6405,8 +6457,8 @@
         (if thing-quiet
           (thing-kept!)
           (begin
-            (note! "ROLLBACK" (if (null? rows2) "timeout" "unfair") "thing"
-                   (wish-line wish-locale (if (null? rows2) "timeout" "shape")) "thing")
+            (note-soon! "ROLLBACK" (if (null? rows2) "timeout" "unfair") "thing"
+                        (wish-line wish-locale (if (null? rows2) "timeout" "shape")) "thing" "")
             (thing-hud! "none" (hash "got" (length rows2) "passed" 0 "ms" ms
                                      "rows" (map thing-judged-info judged))))))
       (let* ((j (car (cdr (cdr best))))
@@ -6461,7 +6513,7 @@
             (if thing-quiet
               (thing-kept!)
               (begin
-                (note! "ROLLBACK" "trial" "thing" (wish-line wish-locale "shape") "thing")
+                (note-soon! "ROLLBACK" "trial" "thing" (wish-line wish-locale "shape") "thing" "")
                 (thing-hud! "none" (hash "got" (length rows2) "passed" passed "ms" ms
                                          "why" "trial"))))))))))
 
@@ -8262,7 +8314,7 @@
              (if (roster-evolve! (car job))
                (set! sparked (car (cdr job)))
                #f)))
-          ((or (> thing-out 0) (> cast-out 0))
+          ((or (> thing-out 0) (> cast-out 0) thing-close-on)
            (set! idle-phase "thing")
            (thing-poll! conn))
           (dream-open (set! idle-phase "dream") (dream-open-step!))
