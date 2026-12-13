@@ -74,6 +74,7 @@ jobs:
           node --check scripts/check-kernel-batch.mjs
           node --check scripts/check-physics-kernel.mjs
           node --check scripts/check-frame-gate.mjs
+          node --check scripts/check-hotswap-soak.mjs
           node --check web/kernel.mjs
           node --check web/prototypes.mjs
           node --check web/paramtable.mjs
