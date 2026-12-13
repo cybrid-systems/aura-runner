@@ -153,6 +153,13 @@ source "$ROOT/scripts/probe-llm.sh"
 configure_llm
 : > "$AURA_EVO_LOG" || true
 rm -f out/aura.port out/boot.txt
+# The deterministic kernel is optional. With a compiler it is built
+# into out/kernel; without one the game keeps the Aura/JS path.
+bash "$ROOT/scripts/build-kernel.sh" || true
+KERNEL_GRANT="network"
+if [[ -f "$ROOT/out/kernel/liblumen_kernel.so" ]]; then
+  KERNEL_GRANT="network,ffi"
+fi
 
 # The prebuilt binary loads the game in-process. That needs no compiler.
 # The page is served as soon as it binds; it retries until the core listens.
@@ -166,7 +173,7 @@ if ! [[ "$core_wait" =~ ^[1-9][0-9]*$ ]]; then
   exit 1
 fi
 
-"$AURA_BIN" --quiet --preset dev --grant network core/main.aura > out/aura.log 2>&1 &
+"$AURA_BIN" --quiet --preset dev --grant "$KERNEL_GRANT" core/main.aura > out/aura.log 2>&1 &
 AURA_PID=$!
 AURA_BIN="$AURA_BIN" node bridge/server.mjs > out/web.log 2>&1 &
 WEB_PID=$!
