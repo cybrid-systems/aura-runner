@@ -31,6 +31,7 @@ import { lawFace, lawIds } from "./law.mjs";
 import { betterDaily, noteStreak, pageSeed, readDaily, readStreak, shareDaily, utcDay, writeDaily, writeStreak } from "./daily.mjs";
 import { jobLabel, jobProgress, missionsFor, tierWord } from "./missions.mjs";
 import { addDust, buyTrail, grantDust, readMeta, saveMeta, trailLook, TRAILS } from "./meta.mjs";
+import { formatPerf, heapNow, summarize, watchLongTasks } from "./perf.mjs";
 
 const canvas = document.getElementById("view");
 const scoreEl = document.getElementById("score");
@@ -160,6 +161,12 @@ let reduced = localStorage.getItem("lumen-motion") === "reduce" || (localStorage
 document.documentElement.dataset.motion = reduced ? "reduce" : "full";
 let showStats = params.has("stats");
 const benchMode = params.has("bench");
+const perfMode = params.has("perf");
+const perfEl = perfMode ? document.createElement("pre") : null;
+if (perfEl) {
+  perfEl.id = "perf";
+  document.body.appendChild(perfEl);
+}
 
 const gpuNote = document.getElementById("nogpu");
 const bootEl = document.getElementById("boot");
@@ -269,6 +276,76 @@ let alive = true;
 let seed = 1;
 let seenChunks = new Set();
 const frames = new Float32Array(240);
+// ?perf=1 keeps every frame of the session, not the 240-frame stats
+// ring, so a 90 s baseline can report p99 and max over the whole run.
+const PERF_CAP = 30000;
+const perfSamples = new Float32Array(PERF_CAP);
+let perfSampleN = 0;
+const perfSim = new Float32Array(1200);
+const perfRender = new Float32Array(1200);
+const perfMsg = new Float32Array(1200);
+const perfWork = new Float32Array(1200);
+let perfSimN = 0;
+let perfRenderN = 0;
+let perfMsgN = 0;
+let perfWorkN = 0;
+let perfStates = 0;
+const perfStateTimes = new Float32Array(4096);
+let perfStateN = 0;
+let perfStateBytes = 0;
+let perfChunkBytes = 0;
+let perfOtherBytes = 0;
+let perfDownBytes = 0;
+let perfUpBytes = 0;
+const perfEncoder = typeof TextEncoder === "function" ? new TextEncoder() : null;
+function perfBytes(text) {
+  if (!perfEncoder || typeof text !== "string") return 0;
+  return perfEncoder.encode(text).length;
+}
+let perfStartedAt = performance.now();
+let perfHeapStart = perfMode ? heapNow(window) : null;
+const perfLate = { supported: false, kind: "", count: 0, total: 0, max: 0 };
+function perfPush(buf, n, v) {
+  buf[n % buf.length] = v;
+  return n + 1;
+}
+function perfNote(kind, ms) {
+  if (!perfMode) return;
+  const v = Number.isFinite(ms) ? ms : 0;
+  if (kind === "sim") perfSimN = perfPush(perfSim, perfSimN, v);
+  else if (kind === "render") perfRenderN = perfPush(perfRender, perfRenderN, v);
+  else if (kind === "msg") perfMsgN = perfPush(perfMsg, perfMsgN, v);
+  else if (kind === "work") perfWorkN = perfPush(perfWork, perfWorkN, v);
+}
+function perfReset() {
+  perfSampleN = 0;
+  perfSimN = 0;
+  perfRenderN = 0;
+  perfMsgN = 0;
+  perfWorkN = 0;
+  perfStates = 0;
+  perfStateN = 0;
+  perfStateBytes = 0;
+  perfChunkBytes = 0;
+  perfOtherBytes = 0;
+  perfDownBytes = 0;
+  perfUpBytes = 0;
+  perfStartedAt = performance.now();
+  perfHeapStart = perfMode ? heapNow(window) : null;
+  perfLate.count = 0;
+  perfLate.total = 0;
+  perfLate.max = 0;
+}
+const perfLateWatch = perfMode ? watchLongTasks(window, (entry) => {
+  const d = Number(entry && entry.duration) || 0;
+  perfLate.count += 1;
+  perfLate.total += d;
+  if (d > perfLate.max) perfLate.max = d;
+}) : null;
+if (perfLateWatch) {
+  perfLate.supported = perfLateWatch.supported;
+  perfLate.kind = perfLateWatch.kind;
+}
 let frameN = 0;
 let lastNow = performance.now();
 let lastPump = performance.now();
@@ -1648,7 +1725,7 @@ function connect() {
       ws.send(JSON.stringify(hello));
     }
   };
-  ws.onmessage = (ev) => {
+  const onMessage = (ev) => {
     bootSaw = true;
     heardAt = performance.now();
     let msg;
@@ -1776,6 +1853,30 @@ function connect() {
       if (tunePort) tunePort.hear(msg);
     }
   };
+  ws.onmessage = (ev) => {
+    const perfT0 = perfMode ? performance.now() : 0;
+    const text = ev && typeof ev.data === "string" ? ev.data : "";
+    const stateAt = perfMode && text.includes('"op":"state"') ? performance.now() : 0;
+    try {
+      onMessage(ev);
+    } finally {
+      if (perfMode) {
+        perfNote("msg", performance.now() - perfT0);
+        const bytes = perfBytes(text);
+        perfDownBytes += bytes;
+        if (stateAt > 0) {
+          perfStates += 1;
+          perfStateBytes += bytes;
+          perfStateTimes[perfStateN % perfStateTimes.length] = stateAt;
+          perfStateN += 1;
+        } else if (text.includes('"op":"chunk"')) {
+          perfChunkBytes += bytes;
+        } else {
+          perfOtherBytes += bytes;
+        }
+      }
+    }
+  };
   ws.onclose = () => {
     connected = false;
     clearBootWatch();
@@ -1793,7 +1894,7 @@ function connect() {
 function sendTick(dtMs) {
   if (!connected || ws.readyState !== 1) return;
   const dt = Math.max(0, Math.min(200, Math.round(Number(dtMs) || 0)));
-  ws.send(JSON.stringify({
+  const tickText = JSON.stringify({
     op: "tick",
     jump: jumpQ,
     slide: slideQ,
@@ -1811,7 +1912,9 @@ function sendTick(dtMs) {
     varjump: params.get("varjump") === "1" ? 1 : 0,
     wave: waveFlag(),
     wait: waitStart ? 1 : 0,
-  }));
+  });
+  if (perfMode) perfUpBytes += perfBytes(tickText);
+  ws.send(tickText);
   jumpQ = 0;
   slideQ = 0;
   laneQ = 0;
@@ -1829,6 +1932,60 @@ function pumpNet(now) {
   publishProbe(now, true);
 }
 
+function stateGapSummary() {
+  const span = Math.min(perfStateN, perfStateTimes.length);
+  if (span < 2) return summarize(new Float32Array(0), 0);
+  const start = perfStateN - span;
+  const gaps = new Float32Array(span - 1);
+  let prev = 0;
+  for (let i = 0; i < span; i++) {
+    const t = perfStateTimes[(start + i) % perfStateTimes.length];
+    if (i > 0) gaps[i - 1] = Math.max(0, t - prev);
+    prev = t;
+  }
+  return summarize(gaps, gaps.length);
+}
+function perfSnapshot() {
+  const spanMs = Math.max(0, performance.now() - perfStartedAt);
+  const heap = perfMode ? heapNow(window) : null;
+  const snapshot = {
+    spanMs,
+    frames: summarize(perfSamples, Math.min(perfSampleN, perfSamples.length)),
+    stages: {
+      sim: summarize(perfSim, Math.min(perfSimN, perfSim.length)),
+      render: summarize(perfRender, Math.min(perfRenderN, perfRender.length)),
+      msg: summarize(perfMsg, Math.min(perfMsgN, perfMsg.length)),
+      work: summarize(perfWork, Math.min(perfWorkN, perfWork.length)),
+    },
+    longtasks: { ...perfLate },
+    heap: {
+      available: perfHeapStart !== null && heap !== null,
+      start: perfHeapStart || 0,
+      end: heap || 0,
+      growth: heap !== null && perfHeapStart !== null ? heap - perfHeapStart : 0,
+    },
+    states: perfStates,
+    stateGaps: stateGapSummary(),
+    bytes: {
+      down: perfDownBytes,
+      up: perfUpBytes,
+      state: perfStateBytes,
+      chunk: perfChunkBytes,
+      other: perfOtherBytes,
+      perState: perfStates ? perfStateBytes / perfStates : 0,
+      perTick: perfStates ? (perfStateBytes + perfChunkBytes) / perfStates : 0,
+    },
+    frameWorkMs: window.__lumenFrameWork || 0,
+    road: window.__lumenRoad || null,
+  };
+  return snapshot;
+}
+function paintPerf() {
+  if (!perfEl) return;
+  perfEl.hidden = false;
+  perfEl.textContent = formatPerf(perfSnapshot());
+}
+window.__lumenPerf = () => perfSnapshot();
 window.__lumenPump = () => pumpNet(performance.now());
 window.__lumenPublish = () => publishProbe(performance.now(), true);
 window.__lumenQuality = () => (renderer && renderer.qualitySnapshot ? renderer.qualitySnapshot() : null);
@@ -1857,6 +2014,43 @@ window.__lumenForceNear = (opts) => {
 
 // Headless Chrome pauses animation frames. A few calls of the live frame
 // keep the picture moving while a test is the only thing reading the page.
+// scripts/perf-baseline.mjs drives a virtual 60 Hz clock. Headless
+// Chrome throttles requestAnimationFrame to 20 Hz, so the intervals it
+// reports are the browser's timer, not the work the game does. This
+// hook runs one 16.67 ms frame at a time and lets the socket breathe
+// between them.
+window.__lumenPerfReset = () => {
+  perfReset();
+  return true;
+};
+window.__lumenDriveRun = (seconds, wishes) => new Promise((resolve) => {
+  const span = Math.max(0.1, Number(seconds) || 1) * 1000;
+  const list = Array.isArray(wishes) ? wishes.slice() : [];
+  const t0 = performance.now();
+  stepping = true;
+  const tick = () => {
+    const elapsed = performance.now() - t0;
+    while (list.length && elapsed >= Number(list[0][0]) * 1000) {
+      const say = list.shift();
+      if (typeof say[1] === "string") window.__lumenSay(say[1], say[2] || "zh");
+    }
+    if (elapsed >= span) {
+      stepping = false;
+      publishProbe(performance.now(), true);
+      requestAnimationFrame(frame);
+      resolve({ elapsed, states: perfStates });
+      return;
+    }
+    const frameT0 = performance.now();
+    frame((lastNow || performance.now()) + 1000 / 60);
+    if (renderer && renderer.gl) {
+      try { renderer.gl.finish(); } catch { /* context lost */ }
+    }
+    perfNote("work", performance.now() - frameT0);
+    setTimeout(tick, 16);
+  };
+  tick();
+});
 window.__lumenFrames = (n) => {
   const count = Math.max(0, Math.min(8, n | 0));
   let t = lastNow || performance.now();
@@ -2218,6 +2412,7 @@ function paintDanger(now) {
 
 function frame(now) {
   if (!stepping) requestAnimationFrame(frame);
+  const perfFrameT0 = perfMode ? performance.now() : 0;
   // Checked before this frame's work. Messages queued during a long
   // frame are applied first, so a slow paint does not look like silence.
   if (connected && bootSaw && heardAt && document.visibilityState !== "hidden"
@@ -2231,6 +2426,7 @@ function frame(now) {
   lastNow = now;
   frames[frameN % frames.length] = dt * 1000;
   frameN++;
+  if (perfMode) perfSampleN = perfPush(perfSamples, perfSampleN, dt * 1000);
   if (renderer && frameN > 48 && frameN % 20 === 0) {
     renderer.noteFrameTime(frames, Math.min(frameN, frames.length));
   }
@@ -2258,6 +2454,7 @@ function frame(now) {
   if (inp.slide) latency.arm("slide", inp.slideAt, now);
   if (laneEvents.length) latency.arm("lane", inp.laneAt, now);
   if (inp.restart) requestRestart(inp.restartAt || now);
+  const perfSimStart = perfMode ? performance.now() : 0;
   if (restartAt) {
     const at = restartAt;
     restartAt = 0;
@@ -2490,6 +2687,7 @@ function frame(now) {
     }
     prune();
   }
+  if (perfMode) perfNote("sim", performance.now() - perfSimStart);
   sendAcc += dt;
   if (sendAcc >= 0.05) {
     const sent = sendAcc;
@@ -2534,6 +2732,7 @@ function frame(now) {
   window.__lumenFreeze = { left: freezeLeft, x: player[0] };
   paintAgainReady(now);
   if (renderer) {
+    const perfRenderStart = perfMode ? performance.now() : 0;
     try {
       renderer.resize();
       const shown = present.frame(clampAlpha(acc, DT));
@@ -2577,6 +2776,7 @@ function frame(now) {
         fever: feverEnabled && !!flow.on,
         cape: trailLook(meta),
       });
+      if (perfMode) perfNote("render", performance.now() - perfRenderStart);
     } catch (err) {
       window.__lumenErr = String(err && err.stack || err);
       console.error(err);
@@ -2668,9 +2868,17 @@ function frame(now) {
   syncRecord();
   paintMeter();
   if (showStats && frameN % 20 === 0) paintStats();
+  if (perfMode && frameN % 15 === 0) paintPerf();
   if (frameN % 30 === 0) paintQuality();
   if (benchMode && frameN === 180) finishBench();
   takeoffFrame = false;
+  if (perfMode) {
+    // Whole-frame CPU work. A real 60 Hz tab shows max(work, vsync);
+    // a headless tab uses this as the frame-time baseline.
+    const work = performance.now() - perfFrameT0;
+    window.__lumenFrameWork = work;
+    perfNote("work", work);
+  }
 }
 
 function snapshotBest() {
@@ -3199,7 +3407,7 @@ function paintStats() {
   statsEl.hidden = false;
   statsEl.classList.toggle("late", !!lag.late);
   statsEl.textContent = [
-    `${(1000 / (p(0.5) || 16)).toFixed(0)} fps  frame p50 ${p(0.5).toFixed(2)} ms  p95 ${p(0.95).toFixed(2)} ms  lane ${bodyLane(player)}`,
+    `${(1000 / (p(0.5) || 16)).toFixed(0)} fps  frame p50 ${p(0.5).toFixed(2)} ms  p95 ${p(0.95).toFixed(2)} ms  p99 ${p(0.99).toFixed(2)} ms  max ${p(1).toFixed(2)} ms  lane ${bodyLane(player)}`,
     line("jump"),
     line("slide"),
     line("lane"),
@@ -3215,7 +3423,7 @@ function finishBench() {
   const p = (q) => copy[Math.min(n - 1, Math.floor(q * (n - 1)))] || 0;
   benchEl.hidden = false;
   benchEl.textContent = JSON.stringify({
-    frames: n, p50: p(0.5), p95: p(0.95), hz: 1000 / (p(0.5) || 16),
+    frames: n, p50: p(0.5), p95: p(0.95), p99: p(0.99), max: p(1), hz: 1000 / (p(0.5) || 16),
     instances: Number(canvas.dataset.instances || 0),
     biome: canvas.dataset.biome || biomeName,
   });

@@ -1,0 +1,72 @@
+# Performance baseline
+
+`scripts/perf-baseline.mjs` is the reproducible profile for HP-M1 and
+later. It starts the Aura core and the Node bridge on temporary ports
+(never 8080 or 8765), opens the page in headless Chrome with a fixed
+seed, runs the normal 90 s game, says a world change at 30 s and 60 s,
+leaves the evolver on, and writes one JSON report.
+
+```sh
+node scripts/perf-baseline.mjs
+node scripts/perf-baseline.mjs --runs 3 --seconds 90 --out out/base.json
+```
+
+The report carries frame work p50/p95/p99/max, the sim/render/message
+slices, Long Animation Frame entries, JS heap start/end/growth, state
+arrival intervals, down/up bytes, the slowest core IDLE phases, RSS of
+the core, bridge, and work process, the CPU model, and the load average
+at the start and end. A start or end load1 above `--max-load` (default
+2) marks the run `contaminated`, which is not a conclusion.
+
+## How to read the frame numbers
+
+Headless Chrome throttles `requestAnimationFrame` to 20 Hz, so its
+intervals are the browser timer, not the game. The page hook
+`window.__lumenDriveRun()` advances a virtual 60 Hz clock, one frame at
+a time, and calls `gl.finish()` before recording the work. `work` is
+therefore the CPU+GPU work of one frame, not a display interval. A real
+60 Hz tab shows `max(work, 16.7 ms)`.
+
+The core side is independent of the display: `LUMEN_IDLE_TRACE=all`
+writes one structured line per slice:
+
+```
+IDLE phase=<name> ms=<n> kind=<tick|idle> tick=<n> state=<ms since last state>
+```
+
+`?perf=1` shows the same profile in the page; `?stats` keeps the
+input-latency HUD and now also prints p99 and max.
+
+## Baseline before HP-M1 (2026-12-13, main `2286887`)
+
+One 90 s run with the verified nightly (`aura nightly 18645dcd`), seed
+42, evolver on, quality auto (SwiftShader), 1280×720. The machine was
+shared and busy: load1 16.29 → 21.06, so the run is **contaminated** and
+is a reference point, not a pass claim. The earlier same-day 90 s run at
+load 8.91 → 16.41 measured work p50 0.7 / p95 3.3 / p99 7.2 ms and
+17.2 state Hz; the gap to this run is the machine, not a code change.
+
+| metric | value |
+| --- | --- |
+| frame work p50 / p95 / p99 / max | 1.1 / 30.7 / 74.6 / 2058.5 ms |
+| frames > 33 ms / > 50 ms | 4.2% / 2.0% |
+| state packets | 966 / 90 s = **10.73 Hz** |
+| state gap p50 / p95 / p99 / max | 67.8 / 159.9 / 890.1 / 2142.3 ms |
+| down bytes per state | **719 B** |
+| idle slice max (all idle phases) | 24 ms; 6 slices > 16 ms |
+| slowest idle phases (max) | dream-arm 24, dream-consider 22, dream 17, dream-layout 10, roster 6, pals 3 ms |
+| slowest tick phases (max) | pump 54, send 26, input 9, road 9 ms |
+| core / bridge / work RSS | 360 MB / 66 MB / 183 MB |
+| JS heap | 4.75 MB → 11.28 MB (+6.53 MB) |
+
+Raw JSON: `out/perf-baseline-m1.json` (git-ignored). The quiet-machine
+condition in issue #111 (three runs, p95 relative deviation ≤ 10%) could
+not be met on this shared host; every run is marked contaminated.
+
+## Core IDLE naming
+
+`kind=tick` lines are the game tick's own phases (`pump`, `send`, ...).
+`kind=idle` lines are the between-tick evolution slices; only those are
+compared against the 8 ms slice budget. `state` is the age of the last
+state packet at the end of the slice, so a slice that delays the next
+tick is visible without joining two logs.

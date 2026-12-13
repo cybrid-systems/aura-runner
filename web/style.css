@@ -907,7 +907,8 @@ html[data-motion="reduce"] #danger { display: none; }
   54% { background: rgba(255, 244, 214, 0.0); }
   100% { background: rgba(255, 244, 214, 0.0); }
 }
-#stats {
+#stats,
+#perf {
   position: fixed;
   right: 12px;
   bottom: 12px;

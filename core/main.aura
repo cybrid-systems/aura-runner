@@ -8182,18 +8182,44 @@
         (set! idle-tick-mod (- idle-tick-mod 1))))))
 (define idle-t0 0.0)
 (define idle-phase "tick")
+(define idle-kind "tick")
+(define idle-tick-n 0)
+(define idle-state-at 0.0)
+(define idle-trace-ready #f)
+(define idle-trace-all #f)
+; LUMEN_IDLE_TRACE=1 prints the slices over 12 ms. "all" prints every
+; slice, so a baseline can prove a max bound. The line is structured:
+; phase, ms, kind (tick/idle), tick number, and how long ago the last
+; state packet was sent.
+(define (idle-trace-mode)
+  (if idle-trace-ready
+    idle-trace-all
+    (begin
+      (set! idle-trace-all
+            (let ((v (try (getenv "LUMEN_IDLE_TRACE") (catch (e) ""))))
+              (and (string? v) (string=? v "all"))))
+      (set! idle-trace-ready #t)
+      idle-trace-all)))
 (define (idle-mark!)
   (set! idle-t0 (monotonic-ms)))
 (define (idle-trace!)
   (if (not (env-on? "LUMEN_IDLE_TRACE"))
     #f
     (let ((ms (- (monotonic-ms) idle-t0)))
-      (if (> ms 12.0)
+      (if (or (> ms 12.0) (idle-trace-mode))
         (begin
-          (display "IDLE ")
+          (display "IDLE phase=")
           (display idle-phase)
-          (display " ")
+          (display " ms=")
           (display (floor ms))
+          (display " kind=")
+          (display idle-kind)
+          (display " tick=")
+          (display idle-tick-n)
+          (display " state=")
+          (display (if (> idle-state-at 0.0)
+                     (floor (- (monotonic-ms) idle-state-at))
+                     -1))
           (newline))
         #f))))
 (define (idle-span! name)
@@ -8202,6 +8228,8 @@
   (idle-mark!))
 (define (on-tick c msg)
   (note-tick-time!)
+  (set! idle-kind "tick")
+  (set! idle-tick-n (+ idle-tick-n 1))
   (idle-mark!)
   (set! idle-phase "publish")
   (proxy-expire!)
@@ -8299,6 +8327,7 @@
                 (send-style! c)
                 (law-send-offer! c)
                 (send c (state-msg ev))
+                (set! idle-state-at (monotonic-ms))
                 #f)
               (catch (e) e))))
       (send-flush! c)
@@ -9110,6 +9139,7 @@
 (define (idle-step!)
   ; Tick effects ride the gap after the state send. They used to sit in
   ; one-step and shared the pump's frame with the physics.
+  (set! idle-kind "idle")
   (gate-expire! (monotonic-ms))
   (flush-tick-effects!)
   (archive-flush!)
