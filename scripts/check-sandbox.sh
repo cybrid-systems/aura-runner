@@ -11,8 +11,11 @@ if grep -q 'AURA_SANDBOX:-off' run.sh docker/entrypoint.sh; then
   exit 1
 fi
 if ! grep -q -- '--preset dev --grant network' run.sh docker/entrypoint.sh; then
-  echo "play lost the dev network grant" >&2
-  exit 1
+  if ! { grep -q 'KERNEL_GRANT="network"' run.sh && grep -q -- '--grant "$KERNEL_GRANT"' run.sh; } &&
+     ! { grep -q 'grant="network"' docker/entrypoint.sh && grep -q -- '--grant "$grant"' docker/entrypoint.sh; }; then
+    echo "play lost the dev network grant" >&2
+    exit 1
+  fi
 fi
 if grep -q 'AURA_SANDBOX=off' scripts/check-fallback.sh; then
   echo "the fallback play path still forces the sandbox off" >&2

@@ -279,7 +279,10 @@ try {
   for (const file of ["run.sh", "docker/entrypoint.sh"]) {
     const play = fs.readFileSync(path.join(root, file), "utf8");
     if (play.includes("AURA_SANDBOX:-off")) throw new Error(file + " still defaults the sandbox off");
-    if (!play.includes("--preset dev --grant network")) throw new Error(file + " lost the dev grant");
+    const literal = play.includes("--preset dev --grant network");
+    const runVar = play.includes('KERNEL_GRANT="network"') && play.includes('--grant "$KERNEL_GRANT"');
+    const entryVar = play.includes('grant="network"') && play.includes('--grant "$grant"');
+    if (!literal && !runVar && !entryVar) throw new Error(file + " lost the dev grant");
   }
 
   console.log("config ok");
