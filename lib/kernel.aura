@@ -29,6 +29,10 @@
 (define kernel-tablecheck #f)
 (define kernel-table-view #f)
 (define kernel-changedf #f)
+(define kernel-batchf #f)
+(define kernel-policy #f)
+(define kernel-batch-rules #f)
+(define kernel-batch-out #f)
 (define kernel-table-seq 0)
 (define kernel-table-check -99)
 (define kernel-pv #f)
@@ -92,6 +96,12 @@
                   (set! kernel-table-view (c-view (c-alloc (* 4096 8)) 0 4096 "f64"))
                   (set! kernel-changedf
                         (c-func lib "lumen_pieces_changed" "(Opaque) -> Int"))
+                  (set! kernel-batchf
+                        (c-func lib "lumen_batch"
+                                "(Opaque Opaque Int Opaque Opaque Opaque Int Int Int Float Opaque) -> Int"))
+                  (set! kernel-policy (c-view (c-alloc (* 8 8)) 0 8 "f64"))
+                  (set! kernel-batch-rules (c-view (c-alloc (* 32 30 8)) 0 (* 32 30) "f64"))
+                  (set! kernel-batch-out (c-view (c-alloc (* 32 5 8)) 0 (* 32 5) "f64"))
                   (set! kernel-pv (c-view (c-alloc (* 16 8)) 0 16 "f64"))
                   (set! kernel-qv (c-view (c-alloc (* KERNEL-CAP KERNEL-STRIDE 8)) 0
                                           (* KERNEL-CAP KERNEL-STRIDE) "f64"))
@@ -150,6 +160,54 @@
                 (begin (set! kernel-table-seq seq) seq)
                 0))))))))
 
+; One road, N candidate rule hashes. Returns a list of
+; (pass x score event steps) rows or #f.
+(define (kernel-batch p pieces rules-list policy count steps dt)
+  (if (or (not (kernel-boot!)) (not (list? pieces)) (not (list? rules-list))
+          (> (length pieces) KERNEL-CAP) (> count 32) (> (length rules-list) 32))
+    #f
+    (let ((n (length pieces)))
+      (if (not (kern-pack-player! p))
+        #f
+        (if (not (kern-pack-pieces! pieces n))
+          #f
+          (begin
+            (let loop ((rs rules-list) (c 0))
+              (if (or (null? rs) (>= c count))
+                #t
+                (let ((vals (kern-rules-list (car rs))))
+                  (let fill ((xs vals) (i 0))
+                    (if (null? xs)
+                      #t
+                      (begin
+                        (c-view-set! kernel-batch-rules (+ (* c KERNEL-RULES) i) (car xs))
+                        (fill (cdr xs) (+ i 1)))))
+                  (loop (cdr rs) (+ c 1)))))
+            (let fill ((xs (if (list? policy) policy (list))) (i 0))
+              (if (null? xs)
+                #t
+                (begin
+                  (c-view-set! kernel-policy i
+                               (let ((v (car xs))) (if (number? v) (exact->inexact v) 0.0)))
+                  (fill (cdr xs) (+ i 1)))))
+            (let ((rc (try (kernel-batchf kernel-pv kernel-qv n kernel-lv
+                                          kernel-policy kernel-batch-rules
+                                          KERNEL-RULES count steps
+                                          (exact->inexact dt) kernel-batch-out)
+                           (catch (e) -1))))
+              (if (< rc 0)
+                #f
+                (let loop ((c 0) (out '()))
+                  (if (>= c count)
+                    (reverse out)
+                    (loop (+ c 1)
+                          (cons (list (c-view-ref kernel-batch-out (* c 5))
+                                      (c-view-ref kernel-batch-out (+ (* c 5) 1))
+                                      (c-view-ref kernel-batch-out (+ (* c 5) 2))
+                                      (c-view-ref kernel-batch-out (+ (* c 5) 3))
+                                      (c-view-ref kernel-batch-out (+ (* c 5) 4)))
+                                out))))))))))))
+
 (define (kernel-status)
   (hash "ready" kernel-ready "why" kernel-why "abi" KERNEL-ABI
           "steps" kernel-steps "fallbacks" kernel-fallbacks
@@ -206,44 +264,43 @@
           ((equal? v #t) 1.0)
           (else fallback))))
 
+(define (kern-rules-list rules)
+  (list
+   (kern-rule rules "g" 32.0)
+   (kern-rule rules "jump" 11.2)
+   (kern-rule rules "speed" 5.0)
+   (kern-rule rules "slide" 0.48)
+   (kern-rule rules "coyote" 0.12)
+   (kern-rule rules "forgive" 0.12)
+   (kern-rule rules "ph" (feel-num "ph"))
+   (kern-rule rules "pw" (feel-num "pw"))
+   (kern-rule rules "sh" (feel-num "sh"))
+   (kern-rule rules "worth" 25.0)
+   (kern-rule rules "air" 0.0)
+   (kern-rule rules "magnet" 0.0)
+   (kern-rule rules "pickup-pad" (feel-num "pickup-pad"))
+   (kern-rule rules "jump-buffer" (feel-num "jump-buffer"))
+   (kern-rule rules "slide-buffer" (feel-num "slide-buffer"))
+   (kern-rule rules "strict" 0.0)
+   (kern-rule rules "var-jump" 0.0)
+   (kern-rule rules "var-min" 0.06)
+   (kern-rule rules "var-fall" 1.45)
+   (kern-rule rules "var-cut" 3.0)
+   (kern-rule rules "var-half" 1.0)
+   (kern-rule rules "var-snap" 0.0)
+   (feel-num "grace")
+   (feel-num "drag")
+   (feel-num "drag-scale")
+   (feel-num "takeoff")
+   1.8 160.0 16.0 15.0))
+
 (define (kern-pack-rules! rules)
-  (let ((vals (list
-          (kern-rule rules "g" 32.0)
-          (kern-rule rules "jump" 11.2)
-          (kern-rule rules "speed" 5.0)
-          (kern-rule rules "slide" 0.48)
-          (kern-rule rules "coyote" 0.12)
-          (kern-rule rules "forgive" 0.12)
-          (kern-rule rules "ph" (feel-num "ph"))
-          (kern-rule rules "pw" (feel-num "pw"))
-          (kern-rule rules "sh" (feel-num "sh"))
-          (kern-rule rules "worth" 25.0)
-          (kern-rule rules "air" 0.0)
-          (kern-rule rules "magnet" 0.0)
-          (kern-rule rules "pickup-pad" (feel-num "pickup-pad"))
-          (kern-rule rules "jump-buffer" (feel-num "jump-buffer"))
-          (kern-rule rules "slide-buffer" (feel-num "slide-buffer"))
-          (kern-rule rules "strict" 0.0)
-          (kern-rule rules "var-jump" 0.0)
-          (kern-rule rules "var-min" 0.06)
-          (kern-rule rules "var-fall" 1.45)
-          (kern-rule rules "var-cut" 3.0)
-          (kern-rule rules "var-half" 1.0)
-          (kern-rule rules "var-snap" 0.0)
-          (feel-num "grace")
-          (feel-num "drag")
-          (feel-num "drag-scale")
-          (feel-num "takeoff")
-          1.8
-          160.0
-          16.0
-          15.0)))
-    (let loop ((xs vals) (i 0))
-      (if (null? xs)
-        #t
-        (begin
-          (c-view-set! kernel-rv i (car xs))
-          (loop (cdr xs) (+ i 1)))))))
+  (let loop ((xs (kern-rules-list rules)) (i 0))
+    (if (null? xs)
+      #t
+      (begin
+        (c-view-set! kernel-rv i (car xs))
+        (loop (cdr xs) (+ i 1))))))
 
 (define (kern-unpack-piece i len)
   (let ((base (* i KERNEL-STRIDE)))

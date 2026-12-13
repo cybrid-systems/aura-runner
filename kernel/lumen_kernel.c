@@ -1049,30 +1049,71 @@ int64_t lumen_state_hash_hi(const double *player, const double *pieces,
 }
 
 /* --- batch autopilot ------------------------------------------------ */
-static int action_from_policy(const double *p, const double *pieces, uint32_t n,
-                              const uint32_t *lens, const double *policy) {
+/* Generic greedy policy, data-driven by the policy words. It is the
+ * same mechanism the Aura walk uses (nearest hazard on the body lane,
+ * commit inside a window, leave a blocked lane), reduced to the parts
+ * that need no theme. Aura still decides whether a candidate is kept. */
+static int lane_clear(const double *pieces, uint32_t n, const uint32_t *lens,
+                      double x, double lane, double look) {
   uint32_t i;
-  double lane = body_lane(p);
   for (i = 0; i < n; i++) {
     const double *q = pieces + (size_t)i * LUMEN_PIECE_STRIDE;
     uint32_t len = lens ? lens[i] : LUMEN_PIECE_STRIDE;
-    double dx = q[1] - p[0];
-    if (q[0] == 2.0 && hits_lane(q, len, lane) && dx >= policy[0] &&
-        dx <= policy[1])
-      return 1;
-    if (q[0] == 4.0 && hits_lane(q, len, lane) && dx >= policy[2] &&
-        dx <= policy[3])
-      return 2;
+    double kind = q[0], dx = q[1] - x;
+    if (!(kind == 7.0 || kind == 10.0 || kind == 8.0)) continue;
+    if (dx < -0.05 || dx > look) continue;
+    if (!hits_lane(q, len, lane)) continue;
+    return 0;
+  }
+  return 1;
+}
+
+static int batch_action(const double *p, const double *pieces, uint32_t n,
+                        const uint32_t *lens, const double *policy,
+                        double *look) {
+  double lane = body_lane(p), x = p[0];
+  double jump_lo = policy[0], jump_hi = policy[1];
+  double slide_lo = policy[2], slide_hi = policy[3];
+  double lane_look = policy[4];
+  uint32_t i;
+  double best = 1e300;
+  int best_kind = 0;
+  *look = lane_look;
+  /* Leave a blocked lane first, exactly one step at a time. */
+  if (!lane_clear(pieces, n, lens, x, lane, lane_look)) {
+    if (lane < 1.5 && lane_clear(pieces, n, lens, x, lane + 1.0, lane_look)) return 3;
+    if (lane > 0.5 && lane_clear(pieces, n, lens, x, lane - 1.0, lane_look)) return 4;
+  }
+  for (i = 0; i < n; i++) {
+    const double *q = pieces + (size_t)i * LUMEN_PIECE_STRIDE;
+    uint32_t len = lens ? lens[i] : LUMEN_PIECE_STRIDE;
+    double kind = q[0], dx = q[1] - x;
+    if (!(kind == 2.0 || kind == 3.0 || kind == 4.0 || kind == 8.0 ||
+          kind == 10.0))
+      continue;
+    if (dx < -0.05 || dx >= best) continue;
+    if (!hits_lane(q, len, lane)) continue;
+    best = dx;
+    best_kind = (int)kind;
+  }
+  if (best_kind == 0) return 0;
+  if (best_kind == 4) {
+    if (best >= slide_lo && best <= slide_hi) return 2;
+    if (best >= jump_lo && best <= jump_hi) return 3;
+  } else if (best_kind == 8 || best_kind == 10) {
+    if (best >= slide_lo && best <= slide_hi) return 2;
+  } else if (best_kind == 2 || best_kind == 3) {
+    if (best >= jump_lo && best <= jump_hi) return 1;
   }
   return 0;
 }
 
 int lumen_batch(const double *player, const double *pieces, uint32_t n,
-                uint32_t *lens, const double *policy, const double *rules,
-                uint32_t n_rules, uint32_t count, uint32_t steps, double dt,
-                double *out) {
+                uint32_t *lens, const double *policy,
+                const double *rules, uint32_t n_rules, uint32_t count,
+                uint32_t steps, double dt, double *out) {
   uint32_t c;
-  if (!player || !pieces || !rules || !out) return -1;
+  if (!player || !pieces || !rules || !out || !policy) return -1;
   for (c = 0; c < count; c++) {
     double p[LUMEN_PLAYER_SLOTS];
     double *work = LM_MALLOC(sizeof(double) * LUMEN_PIECE_STRIDE * n);
@@ -1080,6 +1121,8 @@ int lumen_batch(const double *player, const double *pieces, uint32_t n,
     LumenKernel *k = lumen_create(4096);
     uint32_t i, s;
     int ev = LUMEN_EV_OK;
+    double look = 0.0;
+    const double *crules = rules + (size_t)c * n_rules;
     if (!work || !wl || !k) {
       LM_FREE(work);
       LM_FREE(wl);
@@ -1089,19 +1132,20 @@ int lumen_batch(const double *player, const double *pieces, uint32_t n,
     lm_copy(p, player, LUMEN_PLAYER_SLOTS);
     lm_copy(work, pieces, n * LUMEN_PIECE_STRIDE);
     for (i = 0; i < n; i++) wl[i] = lens ? lens[i] : LUMEN_PIECE_STRIDE;
-    if (c < n_rules) lm_copy(p, player, LUMEN_PLAYER_SLOTS);
     for (s = 0; s < steps; s++) {
-      int action = action_from_policy(p, work, n, wl, policy);
-      if (action == 1) p[7] = rget(rules, n_rules, LUMEN_R_JBUF, 0.14);
-      else if (action == 2) p[8] = rget(rules, n_rules, LUMEN_R_SBUF, 0.14);
-      ev = lumen_step(k, p, work, n, wl, rules, n_rules, dt, 0, LM_INF, 1.0);
+      int action = batch_action(p, work, n, wl, policy, &look);
+      if (action == 1) p[7] = rget(crules, n_rules, LUMEN_R_JBUF, 0.14);
+      else if (action == 2) p[8] = rget(crules, n_rules, LUMEN_R_SBUF, 0.14);
+      else if (action == 3) p[9] = lm_min(2.0, p[9] + 1.0);
+      else if (action == 4) p[9] = lm_max(0.0, p[9] - 1.0);
+      ev = lumen_step_inner(k, p, work, n, wl, crules, n_rules, dt, 0, LM_INF, 1.0);
       if (ev == LUMEN_EV_DEAD) break;
     }
-    out[c * 5 + 0] = ev == LUMEN_EV_DEAD ? 0.0 : 1.0;
-    out[c * 5 + 1] = (double)s;
-    out[c * 5 + 2] = p[0];
-    out[c * 5 + 3] = p[6];
-    out[c * 5 + 4] = (double)ev;
+    out[c * 5 + 0] = (ev == LUMEN_EV_DEAD) ? 0.0 : 1.0;
+    out[c * 5 + 1] = p[0];
+    out[c * 5 + 2] = p[6];
+    out[c * 5 + 3] = (double)ev;
+    out[c * 5 + 4] = (double)s;
     LM_FREE(work);
     LM_FREE(wl);
     lumen_destroy(k);

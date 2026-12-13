@@ -352,7 +352,9 @@
              (clear (if gate-ok
                       (if (or (string=? role "jump") (string=? role "slide"))
                         (if (> limit 0)
-                          (autopilot-clear-sliced? (hash-ref laid "pieces") rules limit)
+                          (if (and (trial-kernel-on?) (kernel-available?))
+                            (autopilot-clear-batch? (hash-ref laid "pieces") rules limit)
+                            (autopilot-clear-sliced? (hash-ref laid "pieces") rules limit))
                           #t)
                         #t)
                       #f)))

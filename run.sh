@@ -160,6 +160,7 @@ KERNEL_GRANT="network"
 if [[ -f "$ROOT/out/kernel/liblumen_kernel.so" ]]; then
   KERNEL_GRANT="network,ffi"
   export LUMEN_KERNEL="${LUMEN_KERNEL:-1}"
+  export LUMEN_TRIAL_KERNEL="${LUMEN_TRIAL_KERNEL:-1}"
 fi
 
 # The prebuilt binary loads the game in-process. That needs no compiler.
