@@ -12,6 +12,7 @@ import { readQualityMode, writeQualityMode } from "./quality.mjs";
 import { createInput } from "./input.mjs";
 import { createLatency, LATENCY_BUDGET_MS } from "./latency.mjs";
 import { clampAlpha, createPresent, poseFrom } from "./present.mjs";
+import { createSupply } from "./supply.mjs";
 import { CATCH_CAP, JUICE_ON, armFreeze, dangerVignette, noteFlash, planCatchup, takeDue, tickFreeze } from "./feel.mjs";
 import { createAudio } from "./audio.mjs";
 import { volumeFromStore } from "./music.mjs";
@@ -215,6 +216,11 @@ if (paceParam >= 6 && paceParam <= 16) {
 let pieces = [];
 const present = createPresent();
 present.seed(poseFrom(player));
+// When the server is late with a chunk, the picture eases to a crawl
+// instead of hitting the end of the sent road. Set window.__lumenRoad
+// for ?perf=1 / the baseline script.
+const supply = createSupply();
+window.__lumenRoad = supply.stats;
 let hue = 0;
 const sceneTarget = {
   sky: [0.55, 0.72, 0.95],
@@ -902,6 +908,7 @@ let autoLawTurn = 0;
 let roadEnd = 0;
 
 function resetLocal() {
+  supply.reset();
   lawOffer = [];
   lawActive = [];
   lawChoice = -1;
@@ -2492,6 +2499,7 @@ function frame(now) {
     // Stay on the road that has been sent. Stepping past it draws an
     // empty track, and once past the end the picture would not come back.
     const roadStop = roadEnd > 24 ? roadEnd - 10 : Infinity;
+    const roadScaleNow = supply.step(roadStop, player[0], dt * 1000);
     // Stopping the whole step at the end of the sent road froze a jump
     // in the air until the next chunk arrived. Keep falling, and do not
     // run past the road that has actually been sent.
@@ -2518,7 +2526,7 @@ function frame(now) {
       const magnetWas = rules.magnet;
       const feverPull = feverEnabled && flow.on;
       if (feverPull) rules.magnet = feverMagnet(magnetWas, true);
-      const ev0 = step(player, pieces, rules, DT, roadStop, jumpHeld);
+      const ev0 = step(player, pieces, rules, DT, roadStop, jumpHeld, roadScaleNow);
       if (feverPull) rules.magnet = magnetWas;
       const jumped = before <= 0 && player[2] > 0;
       const landed = wasY > player[1] + 0.2 && player[2] === 0 && player[5] > 0;

@@ -26,6 +26,7 @@ function arg(name, fallback) {
 const seconds = Number(arg("seconds", 90));
 const runs = Math.max(1, Number(arg("runs", 1)));
 const maxLoad = Number(arg("max-load", 2));
+const delayMs = Math.max(0, Number(arg("delay-ms", 0)));
 const outFile = path.resolve(root, arg("out", "out/perf-baseline.json"));
 const keepLogs = args.includes("--keep-logs");
 const chromeBin = process.env.CHROME_BIN || findChrome();
@@ -292,6 +293,7 @@ async function oneRun(index, opts) {
     AURA_BIN: process.env.AURA_BIN || "aura",
     AURA_WORK: root,
     AURA_EVO_LOG: evoPath,
+    AURA_BENCH_SEND_DELAY_MS: String(delayMs),
     LUMEN_IDLE_TRACE: "all",
     LLM_API_KEY: "",
     LLM_BASE_URL: "",
@@ -369,6 +371,7 @@ async function oneRun(index, opts) {
     result.bytes = perf.bytes;
     result.frameWorkMs = perf.frameWorkMs;
     result.road = perf.road;
+    result.delayMs = delayMs;
     result.quality = quality;
     result.page = page;
     const idleRows = idle.filter((row) => row.kind !== "tick");
@@ -444,6 +447,7 @@ async function main() {
       `states ${run.states.count}/${run.seconds}s (${run.states.hz.toFixed(1)} Hz)  ` +
       `state gap p95 ${((run.states.gaps && run.states.gaps.p95) || 0).toFixed(1)} p99 ${((run.states.gaps && run.states.gaps.p99) || 0).toFixed(1)}  ` +
       `idle max ${run.idle.max} ms  down ${((run.bytes && run.bytes.perState) || 0).toFixed(0)} B/tick  ` +
+      `road ${((run.road && run.road.limitedFrames) || 0)} limited/${((run.road && run.road.stoppedFrames) || 0)} stopped  ` +
       `load ${run.loadStart[0].toFixed(2)}→${run.loadEnd[0].toFixed(2)}${run.contaminated ? "  CONTAMINATED" : ""}\n`,
     );
   }

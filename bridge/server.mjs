@@ -117,6 +117,10 @@ function sendFile(res, file) {
   });
 }
 
+// Baseline only: delay core -> page frames to simulate a late server.
+// AURA_BENCH_SEND_DELAY_MS is unset in normal play.
+const sendDelayMs = Math.max(0, Number(process.env.AURA_BENCH_SEND_DELAY_MS) || 0);
+
 function encodeFrame(text) {
   const payload = Buffer.from(text);
   const len = payload.length;
@@ -330,7 +334,14 @@ function attachSocket(ws) {
         llmAsk(msg, writeLine);
         continue;
       }
-      try { ws.write(encodeFrame(line)); } catch { /* closed */ }
+      if (sendDelayMs > 0) {
+        const frame = encodeFrame(line);
+        setTimeout(() => {
+          try { ws.write(frame); } catch { /* closed */ }
+        }, sendDelayMs);
+      } else {
+        try { ws.write(encodeFrame(line)); } catch { /* closed */ }
+      }
       const op = msg ? (msg.op || "") : "";
       if (op === "state" || op === "err") releaseTick();
     }

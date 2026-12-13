@@ -391,7 +391,10 @@ function varJumpG(p, rules, g, dt, held) {
 // held is the jump key still down. It arms one ground hop on the step
 // that starts grounded after a landing. It does not refresh the buffer
 // in the air. A missing or false held leaves the old step unchanged.
-export function step(p, pieces, rules, dt, maxX = Infinity, held = false) {
+// roadScale < 1 is the supply fallback: it scales forward distance only
+// when the sent road is about to end. The default 1 keeps every test and
+// replay bit-identical.
+export function step(p, pieces, rules, dt, maxX = Infinity, held = false, roadScale = 1) {
   if (p[5] <= 0) return "dead";
   nudgeFlyers(pieces, dt);
   stepRivals(pieces, p, dt);
@@ -459,7 +462,9 @@ export function step(p, pieces, rules, dt, maxX = Infinity, held = false) {
   // A stop past the sent road used to rewind x after the landing, so the
   // body kept the floor of a hill it was not allowed to enter and hung there.
   const x0 = p[0];
-  let x = x0 + speed * dt;
+  const scale = Number.isFinite(roadScale) && roadScale >= 0 ? Math.min(1, roadScale) : 1;
+  const advance = speed * dt * scale;
+  let x = x0 + advance;
   const cap = Number.isFinite(maxX) ? maxX : Infinity;
   if (x0 >= cap) x = x0;
   else if (x > cap) x = cap;
@@ -473,7 +478,7 @@ export function step(p, pieces, rules, dt, maxX = Infinity, held = false) {
   // Unclamped motion uses speed * grade, the same product as lib/phys.aura.
   // A clamped step uses only the distance that was actually travelled.
   const climb = p[0] <= x0 || dt <= 0 ? 0
-    : (x0 + speed * dt <= cap ? speed * grade1 : grade1 * ((p[0] - x0) / dt));
+    : (x0 + advance <= cap ? speed * scale * grade1 : grade1 * ((p[0] - x0) / dt));
   if (grounded && p[2] <= climb + 1e-4 && p[14] <= 0 && !overGap(p[0], bodyLane(p), pieces)) {
     p[1] = floor1;
     p[2] = climb;

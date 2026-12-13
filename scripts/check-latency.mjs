@@ -231,7 +231,7 @@ const main = readFileSync(new URL("../web/main.mjs", import.meta.url), "utf8");
 const inputSrc = readFileSync(new URL("../web/input.mjs", import.meta.url), "utf8");
 assert(main.includes('latency.arm("jump", inp.jumpAt, now)'), "jump lag starts at the event stamp");
 assert(main.includes("held: jumpHeld ? 1 : 0"), "the tick sends the jump key level");
-assert(main.includes("step(player, pieces, rules, DT, roadStop, jumpHeld)"), "the local step reads held");
+assert(main.includes("step(player, pieces, rules, DT, roadStop, jumpHeld, roadScaleNow)"), "the local step reads held");
 assert(main.includes('pressJump(player, rules["jump-buffer"])'), "the press uses the jump buffer rule");
 assert(main.includes('pressSlide(player, rules["slide-buffer"])'), "the press uses the slide buffer rule");
 assert(main.includes('num(msg["jump-buffer"], rules["jump-buffer"])'), "a rebound jump buffer stays");

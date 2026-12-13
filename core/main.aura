@@ -2061,10 +2061,13 @@
 
 ; Seconds of road in front of the runner. A fixed 42 m is only a few
 ; seconds once the pace is up, and a slow tick used to let the picture
-; run off the end of it.
+; run off the end of it. Ten seconds (120-240 m) gives the client a
+; larger pad than the old six, so a late tick or a cosmetic trial does
+; not walk the picture into the sent tail. One chunk a tick still fills
+; this pad in a fraction of a second of play.
 (define (road-horizon)
   (let ((v (if (and (number? speed-now) (> speed-now 0.1)) speed-now 8.0)))
-    (min 160.0 (max 72.0 (* v 6.0)))))
+    (min 240.0 (max 120.0 (* v 10.0)))))
 
 ; hint is where the picture already is. Fill past that, not only past
 ; the server body, or the picture reaches the last ground and waits
