@@ -9,6 +9,7 @@
 (require "lib/gen")
 (require "lib/phys")
 (require "lib/thing")
+(require "lib/edsl")
 
 (define (read-line)
   (let loop ((acc (list)))
@@ -106,6 +107,13 @@
                      "form" form
                      "archive" m))))))
 
+(define (gate-do msg)
+  (let* ((t0 (monotonic-ms))
+         (form (hash-ref msg "form" ""))
+         (gate (try (edsl-gate-direct form) (catch (e) #f))))
+    (reply (hash "op" "work-reply" "kind" "gate" "id" (hash-ref msg "id" "")
+                 "gate" gate "ms" (- (monotonic-ms) t0)))))
+
 (define (world-do msg)
   (require "lib/world")
   (let* ((tree0 (hash-ref msg "tree" #f))
@@ -137,6 +145,7 @@
           ((string=? kind "thing") (thing-do msg))
           ((string=? kind "archive") (archive-do msg))
           ((string=? kind "world") (world-do msg))
+          ((string=? kind "gate") (gate-do msg))
           (else (reply (hash "op" "work-reply" "id" (hash-ref msg "id" "")
                              "kind" "" "error" "op")))))
       #f)))

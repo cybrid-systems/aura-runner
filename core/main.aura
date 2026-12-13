@@ -230,6 +230,14 @@
 ; on a clock. Each entry is a thunk; maybe-gate-followup! runs at most
 ; one per window, and a slow slice rests before the next one.
 (define gate-followups (list))
+; One edsl gate may be on the worker at a time. gate-hold keeps the
+; core's publish claim across the ask, so a publish side does not run
+; while the verdict is being decided. gate-job is the continuation.
+(define gate-wait-id "")
+(define gate-job #f)
+(define gate-hold #f)
+(define gate-wait-at 0)
+(define (gate-busy?) (not (string=? gate-wait-id "")))
 ; Wall clock. After a slice that cost a frame, live play waits out this
 ; instant before the next trial, dream step, or model step. Zero means
 ; the gap is free. Fast-forward tests never arm it.
@@ -1286,34 +1294,44 @@
             (begin
               (set! slot-mine #t)
               (set! trial-open #t)
-              (let ((gate (try (edsl-gate child) (catch (e) #f))))
-                (set! trial-open #f)
-                (if (and (hash? gate) (string=? (hash-ref gate "verdict" "") "WAIT"))
-                  (begin
-                    (set! archive-offers (- archive-offers 1))
-                    (release-slot!)
-                    (set! gate-followups
-                      (cons (lambda () (archive-offer! speak?)) gate-followups))
-                    "later")
-                  (if (and (hash? gate) (string=? (hash-ref gate "verdict" "") "KEEP"))
-                    (if speak?
-                      (begin
-                        (edsl-remember! child (hash-ref gate "id" "grown"))
-                        (edsl-enter-look child)
-                        (set! archive-wait 2)
-                        (note-fork! (note! "KEEP" "fair" "biome" "这个世界长大了一点" "world") #t)
-                        (release-slot!)
-                        #t)
-                      (begin
-                        (set! land-job
-                          (lambda () (archive-land! child (hash-ref gate "id" "grown"))))
-                        #t))
-                    (begin
-                      (note! "ROLLBACK"
-                             (if (hash? gate) (hash-ref gate "why" "trial") "trial")
-                             "biome" (world-stay) "world")
-                      (release-slot!)
-                      #f)))))))))))
+              (if (gate-ask! child (lambda (gate) (archive-offer-apply! child speak? gate)))
+                #t
+                (begin
+                  (set! trial-open #f)
+                  (release-slot!)
+                  (set! archive-offers (- archive-offers 1))
+                  (set! gate-followups
+                    (cons (lambda () (archive-offer! speak?)) gate-followups))
+                  "later")))))))))
+
+(define (archive-offer-apply! child speak? gate)
+  (set! trial-open #f)
+  (if (and (hash? gate) (string=? (hash-ref gate "verdict" "") "WAIT"))
+    (begin
+      (set! archive-offers (- archive-offers 1))
+      (release-slot!)
+      (set! gate-followups
+        (cons (lambda () (archive-offer! speak?)) gate-followups))
+      "later")
+    (if (and (hash? gate) (string=? (hash-ref gate "verdict" "") "KEEP"))
+      (if speak?
+        (begin
+          (edsl-remember! child (hash-ref gate "id" "grown"))
+          (edsl-enter-look child)
+          (set! archive-wait 2)
+          (note-fork! (note! "KEEP" "fair" "biome" "这个世界长大了一点" "world") #t)
+          (release-slot!)
+          #t)
+        (begin
+          (set! land-job
+            (lambda () (archive-land! child (hash-ref gate "id" "grown"))))
+          #t))
+      (begin
+        (note! "ROLLBACK"
+               (if (hash? gate) (hash-ref gate "why" "trial") "trial")
+               "biome" (world-stay) "world")
+        (release-slot!)
+        #f))))
 
 (define mix-on #f)
 
@@ -1354,22 +1372,31 @@
           (begin
             (set! slot-mine #t)
             (set! trial-open #t)
-            (let ((gate (try (edsl-gate form) (catch (e) #f))))
-              (set! trial-open #f)
-              (if (and (hash? gate) (string=? (hash-ref gate "verdict" "") "WAIT"))
-                (begin
-                  (release-slot!)
-                  (set! gate-followups
-                    (cons (lambda () (mix-commit! step)) gate-followups))
-                  #f)
-                (if (and (hash? gate) (string=? (hash-ref gate "verdict" "") "KEEP"))
-                  (begin
-                    (set! land-job
-                      (lambda () (mix-land! step (hash-ref gate "id" ""))))
-                    #t)
-                  (begin
-                    (release-slot!)
-                    #f))))))))))
+            (if (gate-ask! form (lambda (gate) (mix-commit-apply! step gate)))
+              #t
+              (begin
+                (set! trial-open #f)
+                (release-slot!)
+                (set! gate-followups
+                  (cons (lambda () (mix-commit! step)) gate-followups))
+                #f))))))))
+
+(define (mix-commit-apply! step gate)
+  (set! trial-open #f)
+  (if (and (hash? gate) (string=? (hash-ref gate "verdict" "") "WAIT"))
+    (begin
+      (release-slot!)
+      (set! gate-followups
+        (cons (lambda () (mix-commit! step)) gate-followups))
+      #f)
+    (if (and (hash? gate) (string=? (hash-ref gate "verdict" "") "KEEP"))
+      (begin
+        (set! land-job
+          (lambda () (mix-land! step (hash-ref gate "id" ""))))
+        #t)
+      (begin
+        (release-slot!)
+        #f))))
 
 ; Quiet clear. A kept child is done. Anything else paints the mix on
 ; the following window, the same fallback archive-visit! used inline.
@@ -2086,6 +2113,7 @@
 
 (define (reset-run!)
   (set! tick-effects (list))
+  (gate-clear!)
   (set! late-notes (list))
   (set! late-world-busy #f)
   (set! late-current #f)
@@ -4750,27 +4778,35 @@
       (begin
         (set! slot-mine #t)
         (set! trial-open #t)
-        (let ((gate (try (edsl-gate form) (catch (e) #f))))
-          (set! trial-open #f)
-          (if (and (hash? gate) (string=? (hash-ref gate "verdict" "") "WAIT"))
-            (begin
-              (release-slot!)
-              (set! cast-pending (list "world" form say))
-              #f)
-            (begin
-              (if (and (hash? gate) (string=? (hash-ref gate "verdict" "") "KEEP"))
-                (begin
-                  (edsl-remember! form (hash-ref gate "id" ""))
-                  (edsl-enter-look form)
-                  (note-soon! "KEEP" "fair" "biome" say "world" "")
-                  (release-slot!)
-                  #t)
-                (begin
-                  (note-soon! "ROLLBACK"
-                              (if (hash? gate) (hash-ref gate "why" "trial") "trial")
-                              "biome" (world-stay) "world" "")
-                  (release-slot!)
-                  #f)))))))))
+        (if (gate-ask! form (lambda (gate) (model-install-world-apply! form say gate)))
+          #t
+          (begin
+            (set! trial-open #f)
+            (release-slot!)
+            (set! cast-pending (list "world" form say))
+            #f))))))
+
+(define (model-install-world-apply! form say gate)
+  (set! trial-open #f)
+  (if (and (hash? gate) (string=? (hash-ref gate "verdict" "") "WAIT"))
+    (begin
+      (release-slot!)
+      (set! cast-pending (list "world" form say))
+      #f)
+    (begin
+      (if (and (hash? gate) (string=? (hash-ref gate "verdict" "") "KEEP"))
+        (begin
+          (edsl-remember! form (hash-ref gate "id" ""))
+          (edsl-enter-look form)
+          (note-soon! "KEEP" "fair" "biome" say "world" "")
+          (release-slot!)
+          #t)
+        (begin
+          (note-soon! "ROLLBACK"
+                      (if (hash? gate) (hash-ref gate "why" "trial") "trial")
+                      "biome" (world-stay) "world" "")
+          (release-slot!)
+          #f)))))
 
 ; A local thing waits for the next stretch. The trial is the same door
 ; a chat round uses. Jump and slide are not in this catalog, so the
@@ -8817,10 +8853,66 @@
           ch)
         (loop (cdr xs) (cons (car xs) out))))))
 
+; Ask the worker for an edsl verdict. The caller already holds the llm
+; slot and has set trial-open; the core keeps its publish claim while
+; the worker runs, so no publish side can interleave with the verdict.
+; #f means the ask did not start (another gate is in flight or the
+; publish lock is busy); the caller retries on a later window.
+(define (gate-ask! form job)
+  (cond
+    ((gate-busy?) #f)
+    ((and pub-on (not (publish-claim!))) #f)
+    (else
+      (set! gate-hold pub-on)
+      (if work-on
+        (let ((id (work-ask "gate" (hash "form" form))))
+          (if (string? id)
+            (begin
+              (set! gate-wait-id id)
+              (set! gate-job job)
+              (set! gate-wait-at (monotonic-ms))
+              #t)
+            (begin
+              (if gate-hold (publish-release!))
+              (set! gate-hold #f)
+              (job (try (edsl-gate form) (catch (e) #f)))
+              #t)))
+        (begin
+          (if gate-hold (publish-release!))
+          (set! gate-hold #f)
+          (job (try (edsl-gate form) (catch (e) #f)))
+          #t)))))
+
+(define (gate-clear!)
+  (set! gate-wait-id "")
+  (set! gate-job #f)
+  (if gate-hold (publish-release!))
+  (set! gate-hold #f)
+  (set! gate-wait-at 0))
+
+(define (gate-adopt-reply msg)
+  (if (and (gate-busy?) (string=? (hash-ref msg "id" "") gate-wait-id))
+    (let ((g (hash-ref msg "gate" #f)) (job gate-job))
+      (gate-clear!)
+      (if job (try (job g) (catch (e) #f)) #f)
+      #t)
+    #f))
+
+; A worker that died leaves the claim and the slot behind. The verdict
+; is a ROLLBACK path for every caller, so a five second wait releases.
+(define (gate-expire! now)
+  (if (and (gate-busy?) (> (- now gate-wait-at) 5000.0))
+    (let ((job gate-job))
+      (gate-clear!)
+      (if job (try (job #f) (catch (e) #f)) #f)
+      #t)
+    #f))
+
 ; A reconnect can leave a thing fiber parked on a reply that will never
 ; arrive. Wake every waiter with a failure so the pool worker returns.
 (define (work-flush!)
   (set! archive-pending #f)
+  (gate-clear!)
   (let loop ((xs work-waiters))
     (if (or (not (pair? xs)) (null? xs))
       (set! work-waiters (list))
@@ -8835,6 +8927,7 @@
   (let ((kind (hash-ref msg "kind" "")) (id (hash-ref msg "id" "")))
     (cond
       ((string=? kind "law") (law-adopt-reply msg))
+      ((string=? kind "gate") (gate-adopt-reply msg))
       ((string=? kind "thing")
        (let ((ch (work-wait-take! id)))
          (if ch
@@ -8999,6 +9092,7 @@
 (define (idle-step!)
   ; Tick effects ride the gap after the state send. They used to sit in
   ; one-step and shared the pump's frame with the physics.
+  (gate-expire! (monotonic-ms))
   (flush-tick-effects!)
   (archive-flush!)
   (flush-late-notes!)

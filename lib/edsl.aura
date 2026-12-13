@@ -646,27 +646,25 @@
 
 (define edsl-live "")
 
-(define (edsl-gate text)
-  (let* ((found (edsl-check text))
-         (ok (and (hash? found) (hash-ref found "ok" #f)))
+(define (edsl-trial-spec text ok viol)
+  (hash "timeout-ms" 4000
+        "apply" (lambda (c)
+                  (set! edsl-live (if (string? text) text ""))
+                  (and (string? edsl-live) (> (string-length edsl-live) 0)))
+        "evaluate"
+        (lambda (c)
+          (let ((live (and ok (string=? edsl-live (if (string? text) text "")))))
+            (hash "status" "ok"
+                  "objectives" (hash "fair" (if live 1.0 0.0))
+                  "constraints" viol
+                  "behavior" (hash "band" 0.0))))))
+
+(define (edsl-verdict text found trial)
+  (let* ((ok (and (hash? found) (hash-ref found "ok" #f)))
          (viol (if ok
                  (hash-ref found "violations")
                  (hash-ref found "violations"
-                           (hash "budget" 0.0 "geometry" 0.0 "reachable" 1.0 "safe" 1.0))))
-         (cand (evo:candidate (if (string? text) text "")
-                              (hash "id" "biome" "target" "biome-form")))
-         (trial (world-trial cand
-                            (hash "timeout-ms" 4000
-                                  "apply" (lambda (c)
-                                            (set! edsl-live (if (string? text) text ""))
-                                            (and (string? edsl-live) (> (string-length edsl-live) 0)))
-                                  "evaluate"
-                                  (lambda (c)
-                                    (let ((live (and ok (string=? edsl-live (if (string? text) text "")))))
-                                      (hash "status" "ok"
-                                            "objectives" (hash "fair" (if live 1.0 0.0))
-                                            "constraints" viol
-                                            "behavior" (hash "band" 0.0))))))))
+                           (hash "budget" 0.0 "geometry" 0.0 "reachable" 1.0 "safe" 1.0)))))
     (if (publish-later? trial)
       (hash "verdict" "WAIT" "why" "later" "id" "" "label" "" "form" (if (string? text) text "")
             "spec" #f "trial" "later")
@@ -678,6 +676,34 @@
               "form" (if (string? text) text "")
               "spec" (if ok found #f)
               "trial" (if (and trial (evo:trial-ok? trial) (evo:feasible? trial)) "ok" "infeasible"))))))
+
+(define (edsl-gate text)
+  (let* ((found (edsl-check text))
+         (ok (and (hash? found) (hash-ref found "ok" #f)))
+         (viol (if ok
+                 (hash-ref found "violations")
+                 (hash-ref found "violations"
+                           (hash "budget" 0.0 "geometry" 0.0 "reachable" 1.0 "safe" 1.0))))
+         (cand (evo:candidate (if (string? text) text "")
+                              (hash "id" "biome" "target" "biome-form"))))
+    (edsl-verdict text found
+                  (world-trial cand (edsl-trial-spec text ok viol)))))
+
+; The worker cannot use world-trial: its publish lock is separate from
+; the game's, and the core holds the game's lock across the ask. The
+; trial itself is self-contained, so this skips only the claim.
+(define (edsl-gate-direct text)
+  (let* ((found (edsl-check text))
+         (ok (and (hash? found) (hash-ref found "ok" #f)))
+         (viol (if ok
+                 (hash-ref found "violations")
+                 (hash-ref found "violations"
+                           (hash "budget" 0.0 "geometry" 0.0 "reachable" 1.0 "safe" 1.0))))
+         (cand (evo:candidate (if (string? text) text "")
+                              (hash "id" "biome" "target" "biome-form")))
+         (trial (try (evo:trial cand (edsl-trial-spec text ok viol))
+                     (catch (e) #f))))
+    (edsl-verdict text found trial)))
 
 (define (edsl-pub found)
   (if (or (not (hash? found)) (not (hash-ref found "ok" #f)))
