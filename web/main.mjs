@@ -3,6 +3,7 @@ import { loadKernel } from "./kernel.mjs";
 import { gradeForPace, paceOnGrade } from "./road.mjs";
 import { applyParamTable } from "./paramtable.mjs";
 import { applyPrototypes } from "./prototypes.mjs";
+import { shaderStats } from "./post.mjs";
 import { awardPickup, challengeFor, challengeMet, daring, dropGrade, feverMagnet, feverPickupMult, flowBlank, flowFill, flowHit, flowTick, gradeLabel, lineCleared, lootWorth, nearMiss, overtake, praise, skimmed, stampCoinLines, trackOvertake } from "./score.mjs";
 import { clampMult } from "./runstate.mjs";
 import { COMBO_HEART, HEART_IFRAME, HEARTS_MAX, heartsBlank, heartsHit, heartsRecover, heartsTick } from "./hearts.mjs";
@@ -253,6 +254,42 @@ const sceneView = {
   light: 0.82,
   fog: 0.22,
 };
+// A scene change is a timed uniform tween, not an exponential chase.
+// 1.6 s by default, clamped to the issue's 1.0-2.0 s band. From-values
+// are reused arrays, so a transition allocates nothing per frame.
+const sceneFrom = {
+  sky: sceneView.sky.slice(),
+  ground: sceneView.ground.slice(),
+  density: sceneView.density,
+  light: sceneView.light,
+  fog: sceneView.fog,
+};
+let sceneT = 1;
+let sceneDur = 1.6;
+let sceneCurve = 0;
+const SCENE_MS_MIN = 1000;
+const SCENE_MS_MAX = 2000;
+
+function sceneEase(u) {
+  const x = u < 0 ? 0 : u > 1 ? 1 : u;
+  if (sceneCurve === 1) return x;
+  if (sceneCurve === 2) return 1 - (1 - x) * (1 - x);
+  return x * x * (3 - 2 * x);
+}
+
+function startSceneTween(msg) {
+  for (let i = 0; i < 3; i++) {
+    sceneFrom.sky[i] = sceneView.sky[i];
+    sceneFrom.ground[i] = sceneView.ground[i];
+  }
+  sceneFrom.density = sceneView.density;
+  sceneFrom.light = sceneView.light;
+  sceneFrom.fog = sceneView.fog;
+  const raw = msg && Number.isFinite(msg["scene-ms"]) ? msg["scene-ms"] : 1600;
+  sceneDur = Math.min(SCENE_MS_MAX, Math.max(SCENE_MS_MIN, raw)) / 1000;
+  sceneCurve = msg && Number.isFinite(msg["scene-curve"]) ? msg["scene-curve"] : 0;
+  sceneT = 0;
+}
 let pals = [
   { kind: "kitten", name: "mochi", r: 0.95, g: 0.62, b: 0.35, motion: "hop", plan: "kitten" },
   { kind: "car", name: "beep", r: 0.3, g: 0.55, b: 0.95, motion: "pace", plan: "car" },
@@ -544,12 +581,32 @@ function takeColor(v, fallback) {
 }
 
 function applyScene(msg) {
-  if (Array.isArray(msg.sky)) sceneTarget.sky = takeColor(msg.sky, sceneTarget.sky);
-  if (Array.isArray(msg.ground)) sceneTarget.ground = takeColor(msg.ground, sceneTarget.ground);
-  if (typeof msg.flower === "string" && msg.flower) sceneTarget.flower = msg.flower;
-  if (typeof msg.density === "number") sceneTarget.density = msg.density;
-  if (typeof msg.light === "number") sceneTarget.light = msg.light;
-  if (typeof msg.fog === "number") sceneTarget.fog = Math.min(0.38, Math.max(0, msg.fog));
+  let changed = false;
+  if (Array.isArray(msg.sky)) {
+    const c = takeColor(msg.sky, sceneTarget.sky);
+    for (let i = 0; i < 3; i++) if (c[i] !== sceneTarget.sky[i]) { sceneTarget.sky[i] = c[i]; changed = true; }
+  }
+  if (Array.isArray(msg.ground)) {
+    const c = takeColor(msg.ground, sceneTarget.ground);
+    for (let i = 0; i < 3; i++) if (c[i] !== sceneTarget.ground[i]) { sceneTarget.ground[i] = c[i]; changed = true; }
+  }
+  if (typeof msg.flower === "string" && msg.flower && msg.flower !== sceneTarget.flower) {
+    sceneTarget.flower = msg.flower;
+    changed = true;
+  }
+  if (typeof msg.density === "number" && msg.density !== sceneTarget.density) {
+    sceneTarget.density = msg.density;
+    changed = true;
+  }
+  if (typeof msg.light === "number" && msg.light !== sceneTarget.light) {
+    sceneTarget.light = msg.light;
+    changed = true;
+  }
+  if (typeof msg.fog === "number") {
+    const fog = Math.min(0.38, Math.max(0, msg.fog));
+    if (fog !== sceneTarget.fog) { sceneTarget.fog = fog; changed = true; }
+  }
+  if (changed) startSceneTween(msg);
 }
 
 function applyPals(msg) {
@@ -716,15 +773,17 @@ function applyRules(msg) {
 }
 
 function lerpScene(dt) {
-  const k = 1 - Math.exp(-Math.max(0, dt) * 3.2);
+  if (sceneT >= 1) return;
+  sceneT = Math.min(1, sceneT + Math.max(0, dt) / sceneDur);
+  const u = sceneEase(sceneT);
   for (let i = 0; i < 3; i++) {
-    sceneView.sky[i] += (sceneTarget.sky[i] - sceneView.sky[i]) * k;
-    sceneView.ground[i] += (sceneTarget.ground[i] - sceneView.ground[i]) * k;
+    sceneView.sky[i] = sceneFrom.sky[i] + (sceneTarget.sky[i] - sceneFrom.sky[i]) * u;
+    sceneView.ground[i] = sceneFrom.ground[i] + (sceneTarget.ground[i] - sceneFrom.ground[i]) * u;
   }
-  sceneView.density += (sceneTarget.density - sceneView.density) * k;
-  sceneView.light += (sceneTarget.light - sceneView.light) * k;
-  sceneView.fog += (sceneTarget.fog - sceneView.fog) * k;
-  if (Math.abs(sceneTarget.density - sceneView.density) < 0.04) sceneView.flower = sceneTarget.flower;
+  sceneView.density = sceneFrom.density + (sceneTarget.density - sceneFrom.density) * u;
+  sceneView.light = sceneFrom.light + (sceneTarget.light - sceneFrom.light) * u;
+  sceneView.fog = sceneFrom.fog + (sceneTarget.fog - sceneFrom.fog) * u;
+  if (sceneT >= 0.72) sceneView.flower = sceneTarget.flower;
 }
 
 function requestRewind(node) {
@@ -2036,6 +2095,8 @@ function paintPerf() {
   perfEl.textContent = formatPerf(perfSnapshot());
 }
 window.__lumenAlloc = presentStats;
+window.__lumenShader = shaderStats;
+window.__lumenSceneInfo = () => ({ t: sceneT, dur: sceneDur, curve: sceneCurve });
 window.__lumenPerf = () => perfSnapshot();
 window.__lumenPump = () => pumpNet(performance.now());
 window.__lumenPublish = () => publishProbe(performance.now(), true);
@@ -2072,6 +2133,8 @@ window.__lumenForceNear = (opts) => {
 // between them.
 window.__lumenPerfReset = () => {
   perfReset();
+  shaderStats.compiles = 0;
+  shaderStats.links = 0;
   return true;
 };
 window.__lumenDriveRun = (seconds, wishes) => new Promise((resolve) => {

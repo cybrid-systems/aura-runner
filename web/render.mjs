@@ -20,7 +20,7 @@ export function dressBlockInstances(tier, cubes) {
 import { roadGrade, roadHeight } from "./road.mjs";
 import { drawThing, growOf, animOf, showBox } from "./thing.mjs";
 import { DEPTH_FS, highFragment, highSky, litFragment, litSky } from "./lit.mjs";
-import { POST_SOURCES, createPost, probeFloat, shaderCompiler } from "./post.mjs";
+import { POST_SOURCES, createPost, probeFloat, shaderCompiler, shaderStats } from "./post.mjs";
 import { absorbTrauma, applyViewShake, approachExp, blurAmount, dangerVignette, decayLinear, decayTrauma, feedbackMask, fovKick, glossFor, gradeTrauma, groundId, heroShape, JUICE, JUICE_ON, laneEase, PRESENT, sceneGrade, SHAKE, shakeAngles, stackZoom, sunScreen, whooshNudge, zoomPunch } from "./feel.mjs";
 import { feelNum } from "./feel-table.mjs";
 import { feverBloom, feverTrailEmit, skimmed } from "./score.mjs";
@@ -556,6 +556,7 @@ function compile(gl, type, src) {
   const s = gl.createShader(type);
   gl.shaderSource(s, src);
   gl.compileShader(s);
+  shaderStats.compiles += 1;
   if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s) || "shader");
   return s;
 }
@@ -565,6 +566,7 @@ function link(gl, vs, fs) {
   gl.attachShader(p, compile(gl, gl.VERTEX_SHADER, vs));
   gl.attachShader(p, compile(gl, gl.FRAGMENT_SHADER, fs));
   gl.linkProgram(p);
+  shaderStats.links += 1;
   if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(p) || "link");
   return p;
 }
