@@ -93,7 +93,7 @@ RUN apt-get update \
 WORKDIR /src
 COPY kernel ./kernel
 COPY scripts/build-kernel.sh ./scripts/build-kernel.sh
-RUN sh scripts/build-kernel.sh
+RUN bash scripts/build-kernel.sh
 
 FROM debian:bookworm-slim
 RUN apt-get update \

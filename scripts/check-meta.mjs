@@ -99,7 +99,7 @@ const trail = render.slice(at, end);
 assert.ok(trail.includes("trailSolid"), "the puff asks the cosmetic");
 assert.ok(trail.includes("pal.cape"), "no colour keeps the cape");
 assert.equal(trail.includes("createFramebuffer"), false);
-assert.ok(page.includes("cape: trailLook(meta)"));
+assert.ok(page.includes("frameArgs.cape = trailLook(meta)"));
 assert.equal(metaSrc.includes("runMult"), false);
 assert.equal(metaSrc.includes("feverPickupMult"), false);
 assert.equal(page.includes("rules.worth"), true);

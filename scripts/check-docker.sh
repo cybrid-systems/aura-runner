@@ -10,7 +10,8 @@ if grep -q 'AURA_SANDBOX:-off' docker/entrypoint.sh run.sh; then
   echo "play still defaults the sandbox off" >&2
   exit 1
 fi
-if ! grep -q -- '--preset dev --grant network' docker/entrypoint.sh; then
+if ! grep -q -- '--preset dev --grant network' docker/entrypoint.sh &&
+   ! { grep -q 'grant="network"' docker/entrypoint.sh && grep -q -- '--grant "$grant"' docker/entrypoint.sh; }; then
   echo "entrypoint lost the dev grant" >&2
   exit 1
 fi
