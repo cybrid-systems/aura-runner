@@ -48,11 +48,16 @@ function copyPose(p) {
   return { x: p.x, y: p.y, lx: p.lx };
 }
 
+export const presentStats = { rows: 0, frames: 0 };
+
 export function createPresent() {
   let prev = { x: 0, y: 0, lx: 0 };
   let cur = { x: 0, y: 0, lx: 0 };
   let hold = true;
   const movers = new WeakMap();
+  // One interpolated row per moving piece, reused across frames. The
+  // renderer reads the rows inside frame(); it does not retain them.
+  const rows = new WeakMap();
   const frameOut = { pose: { x: 0, y: 0, lx: 0 }, alpha: 0 };
   let scratch = [];
 
@@ -89,6 +94,7 @@ export function createPresent() {
       mixPoseInto(prev, cur, a, frameOut.pose);
       frameOut.alpha = a;
       hold = false;
+      presentStats.frames += 1;
       return frameOut;
     },
     pieces(pieces, alpha) {
@@ -107,7 +113,15 @@ export function createPresent() {
           if (copy.length !== pieces.length) copy.length = pieces.length;
           for (let j = 0; j < pieces.length; j++) copy[j] = pieces[j];
         }
-        const row = q.slice();
+        let row = rows.get(q);
+        if (!row) {
+          row = q.slice();
+          rows.set(q, row);
+          presentStats.rows += 1;
+        } else {
+          if (row.length !== q.length) row.length = q.length;
+          for (let k = 0; k < q.length; k++) row[k] = q[k];
+        }
         row[1] = x;
         row[4] = y;
         copy[i] = row;
