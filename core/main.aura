@@ -721,6 +721,24 @@
     (record-note! arm kind why margin)
     row))))
 
+; A note's world-add is bookkeeping; a pals bind must not pay it in the
+; same idle window as its publish. Queue the KEEP/ROLLBACK note and apply
+; it after the next state.
+(define late-notes (list))
+(define (note-soon! kind why arm cue mark ask)
+  (set! late-notes (cons (list kind why arm cue mark ask) late-notes))
+  (if (> (length late-notes) 16)
+    (set! late-notes (take-n late-notes 16))
+    #f)
+  #t)
+(define (flush-late-notes!)
+  (if (pair? late-notes)
+    (let ((x (car late-notes)))
+      (set! late-notes (cdr late-notes))
+      (note! (lref x 0) (lref x 1) (lref x 2)
+             (lref x 3) (lref x 4) (lref x 5)))
+    #f))
+
 (define (flush-notes! c)
   (let loop ((xs (reverse pending)))
     (if (null? xs)
@@ -2047,6 +2065,7 @@
 
 (define (reset-run!)
   (set! tick-effects (list))
+  (set! late-notes (list))
   ; A kept thing stays with the world. The new road carries it from 0.
   (if (hash? thing-live) (set! thing-live (hash-set thing-live "from" 0)) #f)
   (set! thing-bumps 0)
@@ -5126,7 +5145,7 @@
         (set! rules-dirty #t)
         (set! rules-thin #f)
         (mark-pals! #t changed?)
-        (note! "KEEP" "fair" arm
+        (note-soon! "KEEP" "fair" arm
                (if (and (string? say) (> (string-length say) 0))
                  say
                  (hash-ref merged "cue" "A new friend came along"))
@@ -5139,7 +5158,7 @@
         (set! pals-rows prev-rows)
         (set! hero-now prev-hero)
         (mark-pals! #f #f)
-        (note! "ROLLBACK" "commit" arm "The friends stayed")))
+        (note-soon! "ROLLBACK" "commit" arm "The friends stayed" "" "")))
     (release-slot!)
     (set! trial-open #f)
     (set! pals-job #f)))
@@ -8889,6 +8908,7 @@
   ; one-step and shared the pump's frame with the physics.
   (flush-tick-effects!)
   (archive-flush!)
+  (flush-late-notes!)
   ; One unit per idle window at the page's 50 ms cadence. A gate
   ; follow-up and an evolution step used to be able to stack in the
   ; same gap; alternating keeps one window to one slice. A slice that
