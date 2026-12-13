@@ -168,7 +168,7 @@ fi
 
 "$AURA_BIN" --quiet --preset dev --grant network core/main.aura > out/aura.log 2>&1 &
 AURA_PID=$!
-node bridge/server.mjs > out/web.log 2>&1 &
+AURA_BIN="$AURA_BIN" node bridge/server.mjs > out/web.log 2>&1 &
 WEB_PID=$!
 
 cleanup() {

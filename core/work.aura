@@ -1,0 +1,126 @@
+; Off-process law and thing solver. The game core keeps its tick; it
+; writes one JSON request per line here and reads one JSON reply per line
+; from the bridge. A slow layout or fairness walk then costs this process
+; only, never the read loop.
+(require "std/string" all:)
+(require "std/io" all:)
+(require "std/json")
+(require "lib/law")
+(require "lib/gen")
+(require "lib/phys")
+(require "lib/thing")
+
+(define (read-line)
+  (let loop ((acc (list)))
+    (let ((c (read-char)))
+      (cond
+        ((eof-object? c) (if (null? acc) #f (list->string (reverse acc))))
+        ((char=? c #\newline) (list->string (reverse acc)))
+        (else (loop (cons c acc)))))))
+
+(define (reply h)
+  (display (json-encode h))
+  (newline))
+
+(define (active-ids active)
+  (let loop ((xs active) (out (list)))
+    (if (or (not (pair? xs)) (null? xs))
+      (reverse out)
+      (loop (cdr xs)
+            (cons (if (hash? (car xs)) (hash-ref (car xs) "id" "") (car xs)) out)))))
+
+(define (law-proof-one one active base form)
+  (let* ((rules (law-compose base (append (active-ids active) (list one))))
+         (laid (layout-form form rules))
+         (geom (if (hash? laid) (hash-ref laid "geometry" 1.0) 1.0))
+         (budget (if (hash? laid) (hash-ref laid "budget" 1.0) 1.0))
+         (margin (if (hash? laid) (hash-ref laid "margin" 0.0) 0.0))
+         (fair (and (hash? laid)
+                    (<= geom 0.0) (<= budget 0.0) (>= margin SPARE-S)
+                    (> (hash-ref laid "x1" 0.0) 0.0))))
+    (if (not fair)
+      (hash "id" one "ok" #f "geom" geom "budget" budget "margin" margin)
+      (let* ((pieces (hash-ref laid "pieces"))
+             (x-end (chunk-end pieces))
+             (done (let loop ((i 0) (p (make-player 0.4)) (sim pieces))
+                     (let ((r (autopilot-slice pieces rules p sim i 12)))
+                       (let ((k (car (cdr r)))
+                             (pp (car (cdr (cdr r))))
+                             (ss (car (cdr (cdr (cdr r)))))
+                             (complete (car (cdr (cdr (cdr (cdr r)))))))
+                         (cond
+                           ((or complete (>= k 48)) #t)
+                           ((not (player-alive? pp)) #f)
+                           (else (loop k pp ss))))))))
+        (hash "id" one "ok" (if done #t #f)
+              "geom" geom "budget" budget "margin" margin)))))
+
+(define (law-do msg)
+  (let* ((t0 (monotonic-ms))
+         (id (hash-ref msg "id" ""))
+         (seed (hash-ref msg "seed" 0))
+         (level (hash-ref msg "level" 1))
+         (band (hash-ref msg "band" 0))
+         (bucket (hash-ref msg "bucket" ""))
+         (active (active-ids (hash-ref msg "active" (list))))
+         (base (hash-ref msg "base" (hash)))
+         (motif (hash-ref msg "motif" ""))
+         (next-id (hash-ref msg "next-id" 0))
+         (ids (law-offer seed level bucket active band))
+         (form (if (and (string? motif) (> (string-length motif) 0)
+                        (<= (string-length motif) 400))
+                 motif
+                 (pattern-form seed next-id band)))
+         (proofs (let loop ((xs ids) (out (list)))
+                   (if (or (not (pair? xs)) (null? xs))
+                     (reverse out)
+                     (loop (cdr xs)
+                           (cons (law-proof-one (car xs) active base form) out))))))
+    (reply (hash "op" "work-reply" "id" id "kind" "law"
+                 "ids" ids "proofs" proofs
+                 "ms" (- (monotonic-ms) t0)))))
+
+(define (thing-do msg)
+  (let* ((t0 (monotonic-ms))
+         (id (hash-ref msg "id" ""))
+         (role (hash-ref msg "role" ""))
+         (size (hash-ref msg "size" 1.0))
+         (rules (hash-ref msg "rules" (hash)))
+         (fair (try (thing-fair role size rules 900)
+                    (catch (e) (hash "fair" #f "why" "error"
+                                     "margin" 0.0 "geometry" 1.0 "budget" 1.0)))))
+    (reply (hash "op" "work-reply" "id" id "kind" "thing" "fair" fair
+                 "ms" (- (monotonic-ms) t0)))))
+
+(define (handle line)
+  (let ((msg (try (json-parse line) (catch (e) #f))))
+    (if (hash? msg)
+      (let ((kind (let ((k (hash-ref msg "kind" "")))
+                    (if (string=? k "") (hash-ref msg "op" "") k))))
+        (cond
+          ((string=? kind "law") (law-do msg))
+          ((string=? kind "thing") (thing-do msg))
+          (else (reply (hash "op" "work-reply" "id" (hash-ref msg "id" "")
+                             "kind" "" "error" "op")))))
+      #f)))
+
+(define warm-rules
+  (hash "g" 32.0 "jump" 11.2 "speed" 8.0 "slide" 0.48 "coyote" 0.12
+        "forgive" 0.12 "ph" 1.0 "pw" 1.0 "sh" 1.0 "worth" 25.0
+        "air" 0.0 "magnet" 0.0 "pickup-pad" 0.10
+        "jump-buffer" 0.14 "slide-buffer" 0.14))
+; Compile the live paths before the first request. The game core warmed
+; its own copies; this process has separate JIT state.
+(try
+  (begin
+    (law-offer 1 1 "" (list) 0)
+    (layout-form "(seq (ground 4.0) (gap 1.0) (ground 4.0))" warm-rules)
+    (thing-fair "jump" 0.4 warm-rules 60)
+    #t)
+  (catch (e) #f))
+(reply (hash "op" "work-ready"))
+(let loop ()
+  (let ((line (read-line)))
+    (if line
+      (begin (handle line) (loop))
+      #t)))

@@ -517,6 +517,9 @@
 ; 4 waiting for a safe landing to publish. The offer and active lists
 ; are small; they never ride the tick state hash.
 (define law-phase 0)
+(define law-wait-id "")
+(define law-wait-level 0)
+(define law-wait-at 0.0)
 (define law-proof (list))
 (define law-cards (list))
 (define law-offer-level 0)
@@ -3371,6 +3374,8 @@
 
 (define (law-reset!)
   (set! law-phase 0)
+  (set! law-quiet 0)
+  (set! law-wait-id "")
   (set! law-proof (list))
   (set! law-cards (list))
   (set! law-offer-level 0)
@@ -3499,30 +3504,67 @@
 (define (law-proof-start!)
   (if (not evolver-on)
     #f
-    (let* ((active (law-active-tick law-active))
-           (ids (law-offer seed level-n (style-bucket style-st)
-                           (law-active-ids active) band))
-           (base (law-base-rules))
-           (proofs (let loop ((xs ids) (out (list)))
-                     (if (or (not (pair? xs)) (null? xs))
-                       (reverse out)
-                       (let* ((id (car xs))
-                              (rules (law-compose base (append (law-active-ids active) (list id)))))
-                         (loop (cdr xs)
-                               (cons (hash "id" id "rules" rules "phase" 0
-                                           "pieces" (list) "sim" (list) "body" #f
-                                           "i" 0 "geom" 1.0 "budget" 1.0
-                                           "margin" 0.0 "ok" #f)
-                                     out)))))))
+    (let ((active (law-active-tick law-active)))
       (set! law-active active)
-      (set! law-proof proofs)
-      (set! law-phase 1)
       (set! law-cards (list))
       (set! law-offer-level level-n)
       (set! law-offer-at level-x1)
       (set! law-offer-sent #f)
       (set! law-choice "")
-      #t)))
+      (let ((wid (if work-on
+                   (work-ask "law"
+                     (hash "seed" seed "level" level-n "band" band
+                           "bucket" (style-bucket style-st)
+                           "active" (law-active-ids active)
+                           "base" (law-base-rules)
+                           "motif" motif-now "next-id" next-id))
+                   #f)))
+        (if wid
+          (begin
+            (set! law-wait-id wid)
+            (set! law-wait-level level-n)
+            (set! law-wait-at level-x1)
+            (set! law-phase 5)
+            #t)
+          (law-proof-start-inline! active))))))
+
+(define (law-proof-start-inline! active)
+  (let* ((ids (law-offer seed level-n (style-bucket style-st)
+                         (law-active-ids active) band))
+         (base (law-base-rules))
+         (proofs (let loop ((xs ids) (out (list)))
+                   (if (or (not (pair? xs)) (null? xs))
+                     (reverse out)
+                     (let* ((id (car xs))
+                            (rules (law-compose base (append (law-active-ids active) (list id)))))
+                       (loop (cdr xs)
+                             (cons (hash "id" id "rules" rules "phase" 0
+                                         "pieces" (list) "sim" (list) "body" #f
+                                         "i" 0 "geom" 1.0 "budget" 1.0
+                                         "margin" 0.0 "ok" #f)
+                                   out)))))))
+    (set! law-proof proofs)
+    (set! law-phase 1)
+    #t))
+
+; The worker returns complete proofs. law-offer-build! then builds the
+; cards from the fair ids and fills the rest from the fallback list.
+(define (law-adopt-reply msg)
+  (if (and (= law-phase 5) (string=? (hash-ref msg "id" "") law-wait-id))
+    (let ((proofs (hash-ref msg "proofs" (list))))
+      (set! law-proof
+        (let loop ((xs proofs) (out (list)))
+          (if (or (not (pair? xs)) (null? xs))
+            (reverse out)
+            (loop (cdr xs) (cons (hash-set (car xs) "phase" 2) out)))))
+      (set! law-phase 2)
+      (set! law-offer-level law-wait-level)
+      (set! law-offer-at law-wait-at)
+      (set! law-offer-sent #f)
+      (law-offer-build!)
+      (law-send-offer! conn)
+      #t)
+    #f))
 
 (define (law-proof-window?)
   (let ((ok (and (> level-x1 level-x0)
@@ -5696,6 +5738,11 @@
 ; The bridge can proxy the chat POST off this process. A direct core
 ; (tests, no page) leaves it off and uses http-post.
 (define llm-proxy-on #f)
+; The bridge hosts a separate Aura process for law and thing work. The
+; core only sends requests and installs replies; no layout runs here.
+(define work-on #f)
+(define work-ask-id 0)
+(define work-waiters (list))
 (define llm-replies (hash))
 (define llm-ask-id 0)
 ; One reply channel per worker, created on the host before spawn.
@@ -5874,8 +5921,13 @@
   (let ((ch (wake-at slot)))
     (if ch
       (begin
-        (channel:recv ch)
-        (proxy-take id))
+        ; channel:recv is the kernel wait and blocks the whole runtime
+        ; until the LLM answers. Poll the wake channel instead and park
+        ; this fiber for a millisecond; the tick keeps running (#5414).
+        (let loop ()
+          (if (channel:try-recv ch)
+            (proxy-take id)
+            (begin (fiber:sleep 1) (loop)))))
       (hash "ok" #f "error" "llm" "content" ""))))
 
 (define (proxy-ask model max-tokens temp timeout-s sys user slot)
@@ -5909,7 +5961,7 @@
     ; fiber:spawn runs the new worker until its first yield; let the
     ; four prompts spread over later ticks instead of this one.
     (try (fiber:yield) (catch (e) #f))
-    (let ((sent (try (thing-work res gen i text role rules band t0 timeout-s ep (thing-slot i) "")
+    (let ((sent (try (thing-work res gen i text role rules band t0 timeout-s ep (thing-slot i) "" #f)
                      (catch (e) e))))
       (if (eq? sent #t)
         #t
@@ -5920,7 +5972,7 @@
             (list gen i (thing-elapsed t0) (thing-elapsed t0)
                   0 0 0.0 "" "error" "" 0.0 1.0 1.0)))))))
 
-(define (thing-work res gen i text role rules band t0 timeout-s ep slot posted)
+(define (thing-work res gen i text role rules band t0 timeout-s ep slot posted ch)
   (begin
     (let* ((ans (if (and (string? posted) (> (string-length posted) 0))
                   (proxy-wait! posted slot)
@@ -5931,13 +5983,16 @@
            (checked (if llm-ok (check-thing content) (thing-refuse "llm")))
            (ok (hash-ref checked "ok" #f))
            (fair (if ok
-                   (try (thing-fair (hash-ref checked "role" "")
-                                    (hash-ref checked "size" 0.0) rules)
-                        (catch (e)
-                          (thing-log "gen" gen "variant" i "gate-error"
-                                     (if (string? e) e "?"))
-                          (hash "fair" #f "why" "gate"
-                                "margin" 0.0 "geometry" 1.0 "budget" 1.0)))
+                   (if (and work-on ch)
+                     (thing-fair-remote ch (hash-ref checked "role" "")
+                                        (hash-ref checked "size" 0.0) rules)
+                     (try (thing-fair (hash-ref checked "role" "")
+                                      (hash-ref checked "size" 0.0) rules)
+                          (catch (e)
+                            (thing-log "gen" gen "variant" i "gate-error"
+                                       (if (string? e) e "?"))
+                            (hash "fair" #f "why" "gate"
+                                  "margin" 0.0 "geometry" 1.0 "budget" 1.0))))
                    (hash "fair" #f "why" (hash-ref checked "why" "shape")
                          "margin" 0.0 "geometry" 1.0 "budget" 1.0)))
            (score (thing-score checked fair text band)))
@@ -5967,9 +6022,12 @@
           (timeout-s (list-ref job 6))
           (posted (if (and (>= (length job) 8) (string? (list-ref job 7)))
                     (list-ref job 7)
-                    "")))
+                    ""))
+          (ch (if (and (>= (length job) 9) (list-ref job 8))
+                (list-ref job 8)
+                #f)))
       (let ((sent (try (thing-work thing-res gen i text role (rules-hash) b t0 timeout-s
-                                 (thing-endpoint) (thing-slot i) posted)
+                                 (thing-endpoint) (thing-slot i) posted ch)
                        (catch (e) e))))
         (if (eq? sent #t)
           #t
@@ -6059,7 +6117,8 @@
       (let ((gen thing-gen) (role thing-role))
         (let loop ((i 0))
           (if (< i n)
-            (let ((posted (if (and llm-proxy-on conn)
+            (let ((ch (channel:create 1))
+                  (posted (if (and llm-proxy-on conn)
                             (proxy-post! (list-ref (thing-endpoint) 2) 2400
                                          (thing-variant-temp i) timeout-s
                                          THING-SYS (thing-user text role i)
@@ -6067,7 +6126,7 @@
                             "")))
               (channel:send thing-jobs
                             (list gen i text role b t0 timeout-s
-                                  (if (string? posted) posted "")))
+                                  (if (string? posted) posted "") ch))
               (loop (+ i 1)))
             #f)))
       (thing-log "gen" thing-gen "start" "fibers" n "role" (if (string=? thing-role "") "any" thing-role))
@@ -7406,6 +7465,7 @@
 
 (define (on-hello c msg)
   (let ((parsed (parse-seed (hash-ref msg "seed" #f))))
+    (work-flush!)
     (world-trunk!)
     (set! seed (if parsed parsed (exact->inexact (fresh-seed))))
     (set! speed-lock #f)
@@ -7428,6 +7488,7 @@
 
 (define (on-restart c msg)
   (let ((parsed (parse-seed (hash-ref msg "seed" #f))))
+    (work-flush!)
     (world-trunk!)
     (if parsed (set! seed parsed) #f)
     ; A resume row starts that level. Without one this is still a fresh level 1.
@@ -8557,6 +8618,72 @@
           (feel-send! c result))
         (feel-send! c result)))))
 
+(define (work-ask kind payload)
+  (if (not (and work-on conn))
+    #f
+    (begin
+      (set! work-ask-id (+ work-ask-id 1))
+      (let ((id (number->string work-ask-id)))
+        (send conn (hash-set (hash-set (hash-set payload "op" "work-ask") "id" id) "kind" kind))
+        id))))
+
+(define (on-work-ready msg)
+  (set! work-on (eq? (hash-ref msg "ready" #f) #t)))
+
+(define (work-wait-take! id)
+  (let loop ((xs work-waiters) (out (list)))
+    (if (or (not (pair? xs)) (null? xs))
+      (begin (set! work-waiters (reverse out)) #f)
+      (if (string=? (car (car xs)) id)
+        (let ((ch (cdr (car xs))))
+          (set! work-waiters (append (reverse out) (cdr xs)))
+          ch)
+        (loop (cdr xs) (cons (car xs) out))))))
+
+; A reconnect can leave a thing fiber parked on a reply that will never
+; arrive. Wake every waiter with a failure so the pool worker returns.
+(define (work-flush!)
+  (let loop ((xs work-waiters))
+    (if (or (not (pair? xs)) (null? xs))
+      (set! work-waiters (list))
+      (begin
+        (try (channel:send (cdr (car xs))
+                           (hash "op" "work-reply" "kind" "thing"
+                                 "fair" #f "error" "reset"))
+             (catch (e) #f))
+        (loop (cdr xs))))))
+
+(define (on-work-reply c msg)
+  (let ((kind (hash-ref msg "kind" "")) (id (hash-ref msg "id" "")))
+    (cond
+      ((string=? kind "law") (law-adopt-reply msg))
+      ((string=? kind "thing")
+       (let ((ch (work-wait-take! id)))
+         (if ch
+           (begin (channel:send ch msg) #t)
+           #f)))
+      (else #f))))
+
+; A thing fairness check on the worker process. The calling fiber parks
+; on its job channel; the main fiber installs the reply. A worker error
+; falls back to the sliced in-process gate.
+(define (thing-fair-remote ch role size rules)
+  (if (not (and work-on conn ch))
+    (thing-fair role size rules)
+    (let ((id (begin (set! work-ask-id (+ work-ask-id 1)) (number->string work-ask-id))))
+      (set! work-waiters (cons (cons id ch) work-waiters))
+      (send conn (hash "op" "work-ask" "id" id "kind" "thing"
+                       "role" role "size" size "rules" rules))
+      (let loop ((deadline (+ (monotonic-ms) 15000.0)))
+        (let ((msg (channel:try-recv ch)))
+          (cond
+            ((and (hash? msg) (hash? (hash-ref msg "fair" #f)))
+             (hash-ref msg "fair"))
+            ((hash? msg) (thing-fair role size rules))
+            ((< (monotonic-ms) deadline)
+             (begin (fiber:sleep 1) (loop deadline)))
+            (else (thing-fair role size rules))))))))
+
 (define (dispatch c msg)
   (set! conn c)
   (let ((op (hash-ref msg "op" "")))
@@ -8569,7 +8696,9 @@
               (string=? op "tick")
               (string=? op "resync")
               (string=? op "llm-proxy")
-              (string=? op "llm-reply"))
+              (string=? op "llm-reply")
+              (string=? op "work-ready")
+              (string=? op "work-reply"))
         (if (and (string=? op "tick") (> (player-x player) 3.0))
           (load-slow-one!)
           #f)
@@ -8581,6 +8710,8 @@
        (let ((id (hash-ref msg "id" "")))
          (hash-set! llm-replies id msg)
          (proxy-wake! id)))
+      ((string=? op "work-ready") (on-work-ready msg))
+      ((string=? op "work-reply") (on-work-reply c msg))
       ((string=? op "hello") (on-hello c msg))
       ((string=? op "restart") (on-restart c msg))
       ((string=? op "resync") (on-resync c msg))

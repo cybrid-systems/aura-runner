@@ -4,6 +4,7 @@ import fs from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
 import net from "node:net";
+import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { discoverMusic, mimeFor, musicFromEnv, musicOrder, trackByName } from "./musiclib.mjs";
 import { readSendQueued, stallDue } from "./stall.mjs";
@@ -135,6 +136,82 @@ function encodeFrame(text) {
   return Buffer.concat([header, payload]);
 }
 
+// Off-process law/thing solver. The core writes work-ask lines here and
+// reads work-reply lines back; neither ever reaches the page. A slow
+// layout or fairness walk then costs this process only.
+let workerProc = null;
+let workerReady = false;
+let workerBuf = "";
+let coreSocket = null;
+const workLog = path.join(root, "out", "work.log");
+
+function workNote(text) {
+  try { fs.appendFileSync(workLog, text); } catch { /* out/ absent */ }
+}
+
+function notifyCore(msg) {
+  if (!coreSocket || coreSocket.destroyed) return;
+  try { coreSocket.write(JSON.stringify(msg) + "\n"); } catch { /* closed */ }
+}
+
+function startWorker() {
+  const bin = process.env.AURA_BIN || "aura";
+  try {
+    workerProc = spawn(bin, ["--quiet", "--preset", "dev", "--grant", "network", "core/work.aura"], {
+      cwd: root,
+      env: process.env,
+      stdio: ["pipe", "pipe", "pipe"],
+    });
+  } catch (err) {
+    workNote(`worker spawn failed: ${err}\n`);
+    return;
+  }
+  workerProc.stdout.on("data", (chunk) => {
+    workerBuf += chunk.toString("utf8");
+    let i;
+    while ((i = workerBuf.indexOf("\n")) >= 0) {
+      const line = workerBuf.slice(0, i);
+      workerBuf = workerBuf.slice(i + 1);
+      if (!line.trim()) continue;
+      let msg = null;
+      try { msg = JSON.parse(line); } catch { msg = null; }
+      if (!msg) { workNote(line + "\n"); continue; }
+      if (msg.op === "work-ready") {
+        workerReady = true;
+        workNote("ready true\n");
+        notifyCore({ op: "work-ready", ready: true });
+      } else if (msg.op === "work-reply") {
+        workNote(`reply kind=${msg.kind || "?"} id=${msg.id || "?"} ms=${msg.ms || "?"} err=${msg.error || ""}\n`);
+        notifyCore(msg);
+      } else {
+        workNote(line + "\n");
+      }
+    }
+  });
+  workerProc.stderr.on("data", (chunk) => workNote(chunk.toString("utf8")));
+  workerProc.on("error", (err) => {
+    workerReady = false;
+    workNote(`worker error: ${err}\n`);
+    notifyCore({ op: "work-ready", ready: false });
+  });
+  workerProc.on("exit", (code) => {
+    workerReady = false;
+    workNote(`worker exit ${code}\n`);
+    notifyCore({ op: "work-ready", ready: false });
+  });
+}
+
+function askWorker(line, msg) {
+  workNote(`ask kind=${(msg && msg.kind) || "?"} id=${(msg && msg.id) || "?"}\n`);
+  if (workerReady && workerProc && workerProc.stdin.writable) {
+    try {
+      workerProc.stdin.write(line + "\n");
+      return;
+    } catch { /* fall through */ }
+  }
+  notifyCore({ op: "work-reply", id: (msg && msg.id) || "", kind: (msg && msg.kind) || "", error: "worker" });
+}
+
 // A tick that arrives while the core is still chewing the previous one
 // joins that pending tick. dt is capped at 100 ms, the same cap the
 // core uses for a live step, so a slow core does not fast-forward.
@@ -195,6 +272,7 @@ async function llmAsk(msg, writeLine) {
 function attachSocket(ws) {
   const aura = net.connect({ host: "127.0.0.1", port: auraPort });
   aura.setNoDelay(true);
+  coreSocket = aura;
   let buf = Buffer.alloc(0);
   // One tick is in flight until the core answers with state or an error.
   // Anything that arrives meanwhile folds into a single follow-up, so the
@@ -209,7 +287,10 @@ function attachSocket(ws) {
   }
   const llmReady = !!(process.env.LLM_API_KEY
     && (process.env.LLM_BASE_URL || process.env.LUMEN_DEEPSEEK_URL));
-  aura.on("connect", () => writeLine(JSON.stringify({ op: "llm-proxy", ready: llmReady })));
+  aura.on("connect", () => {
+    writeLine(JSON.stringify({ op: "llm-proxy", ready: llmReady }));
+    writeLine(JSON.stringify({ op: "work-ready", ready: workerReady }));
+  });
   function releaseTick() {
     tickFlight = false;
     if (!pendingTick) return;
@@ -241,6 +322,10 @@ function attachSocket(ws) {
       if (!line.length) continue;
       let msg = null;
       try { msg = JSON.parse(line); } catch { msg = null; }
+      if (msg && msg.op === "work-ask") {
+        askWorker(line, msg);
+        continue;
+      }
       if (msg && msg.op === "llm-ask") {
         llmAsk(msg, writeLine);
         continue;
@@ -300,7 +385,10 @@ function attachSocket(ws) {
   }, 500);
   if (typeof stallWatch.unref === "function") stallWatch.unref();
   aura.on("error", dropBoth);
-  aura.on("close", dropBoth);
+  aura.on("close", () => {
+    if (coreSocket === aura) coreSocket = null;
+    dropBoth();
+  });
 
   let pending = Buffer.alloc(0);
   ws.on("data", (chunk) => {
@@ -438,6 +526,7 @@ server.on("upgrade", (req, socket) => {
 // 127.0.0.1 keeps ./run.sh on this machine. The container sets
 // AURA_RUNNER_BIND=0.0.0.0 so Docker's published port can reach the page.
 const bindHost = process.env.AURA_RUNNER_BIND || "127.0.0.1";
+startWorker();
 const musicAtBoot = currentMusic();
 if (musicAtBoot.message) console.log(musicAtBoot.message);
 else if (musicAtBoot.ok) console.log(`music: ${musicAtBoot.tracks.length} tracks from ${musicAtBoot.folder} (${trackOrder})`);
