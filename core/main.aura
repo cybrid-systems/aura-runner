@@ -284,6 +284,7 @@
 (define pals-accept -1)
 (define motif-working #f)
 (define scene-working #f)
+(define scene-queue (list))
 (define pals-working #f)
 (define motif-req #f)
 (define scene-req #f)
@@ -1982,6 +1983,7 @@
   (set! level-coins 0)
   (set! level-swaps 0)
   (set! style-st (if (and evolver-on daily-on) (style-neutral 1) (style-blank)))
+  (set! scene-queue (list))
   (law-reset!)
   (load-coins!)
   (coin-reset-course!)
@@ -5196,6 +5198,19 @@
   (and (number? tok) (number? accept) (>= accept 0)
        (or (= tok accept) (<= tok 0))))
 
+(define (scene-step!)
+  (if (null? scene-queue)
+    #f
+    (let ((job (car scene-queue)))
+      (set! scene-queue (cdr scene-queue))
+      (let* ((form (car job))
+             (say (car (cdr job)))
+             (pre (car (cdr (cdr job))))
+             (rev (car (cdr (cdr (cdr job))))))
+        (if (and (hash? pre) (= rev rule-rev) (hash? (hash-ref pre "found" #f)))
+          (consider-scene! form say (hash-ref pre "found"))
+          (consider-scene! form say))))))
+
 (define (take-scene! c msg)
   (let ((tok (hash-ref msg "token" -1)))
     (wish-begin! tok "scene")
@@ -5214,10 +5229,10 @@
                     (if form
                       (if (chat-open?)
                         (set! wait-scene (list form (say-line text)))
-                        (if (and (hash? pre) (= (hash-ref pre "rev" -1) rule-rev)
-                                 (hash? (hash-ref pre "found" #f)))
-                          (consider-scene! form (say-line text) (hash-ref pre "found"))
-                          (consider-scene! form (say-line text))))
+                        (begin
+                          (set! scene-queue
+                                (append scene-queue
+                                        (list (list form (say-line text) pre rule-rev))))))
                       (note! "ROLLBACK" "no-garden" "scene" (wish-cue-or "The garden stayed" "shape"))))))))
           (note! "ROLLBACK" (if (and (hash? ans) (not wish-mine)) (hash-ref ans "error" "llm") "llm")
                  "scene" (wish-cue-or "The garden stayed" "llm")))
@@ -7224,6 +7239,7 @@
     (set! run-ms 0.0)
     (set! level-bumps 0)
     (set! style-st (if (and evolver-on daily-on) (style-neutral 1) (style-blank)))
+    (set! scene-queue (list))
     (law-reset!)
     (set! run-mult 1)
     (set! chal-coins 0)
@@ -7961,7 +7977,11 @@
       (send-flush! c)
       (if send-err
         (begin (send c (hash "op" "err" "why" "drop")) #f)
-        #f))
+        #f)
+      ; A scene reply queued during this tick is committed after the
+      ; state is on the wire. The page has the frame; the next state
+      ; waits, the current one does not.
+      (if (pair? scene-queue) (scene-step!) #f))
     (idle-trace!)
     #t))
 
@@ -7978,7 +7998,9 @@
   ; build still win: the commit stays queued and retries the next quiet
   ; window.
   (idle-mark!)
-  (law-level-enter!)
+  (if (pair? scene-queue)
+    (begin (set! idle-phase "scene") (scene-step!))
+    (law-level-enter!))
   (if (and evolver-on (= law-phase 1) (law-proof-window?))
     (begin (set! idle-phase "law-proof") (law-proof-step!))
     (if (pair? tell-later)
@@ -8541,6 +8563,11 @@
     (begin
       (if (<= (tick-force-ms) 0.0)
         (set! idle-token (- idle-token 1))
+        #f)
+      ; A scene commit waiting for the reply is the next window, ahead
+      ; of a land or a gate. It is the same work the reply used to do.
+      (if (pair? scene-queue)
+        (begin (set! idle-phase "scene") (scene-step!))
         #f)
       ; A kept world's install is its own window, ahead of a friend, a
       ; tune, or another gate. The token stays held until that window.
