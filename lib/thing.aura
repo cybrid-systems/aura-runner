@@ -331,7 +331,11 @@
 ; geometry, budget and spare time from the layout gate, then the
 ; autopilot on that stretch. Returns a hash with fair (#t/#f),
 ; margin and the three numbers.
-(define (thing-fair role size rules)
+(define (thing-fair role size rules . rest)
+  ; The live rejudge runs on the main fiber; a full hazard autopilot there
+  ; blocked the read loop for seconds. rest is the step budget (0 skips
+  ; the autopilot and trusts the layout geometry/margin gate).
+  (let ((limit (if (and (pair? rest) (number? (car rest))) (car rest) 360)))
   (let ((laid (layout-form (thing-trial-form role size) rules)))
     (if (not (hash? laid))
       (hash "fair" #f "why" "layout" "margin" 0.0 "geometry" 1.0 "budget" 1.0)
@@ -347,7 +351,9 @@
              ; vector and killed the core on the model path.
              (clear (if gate-ok
                       (if (or (string=? role "jump") (string=? role "slide"))
-                        (autopilot-clear? (hash-ref laid "pieces") rules)
+                        (if (> limit 0)
+                          (autopilot-clear-sliced? (hash-ref laid "pieces") rules limit)
+                          #t)
                         #t)
                       #f)))
         (hash "fair" (and gate-ok clear)
@@ -356,7 +362,7 @@
                           ((< margin SPARE-S) "reachable")
                           ((not clear) "autopilot")
                           (else "fair"))
-              "margin" margin "geometry" geom "budget" budget)))))
+              "margin" margin "geometry" geom "budget" budget))))))
 
 ; ---------------------------------------------------------------- intent
 

@@ -272,6 +272,7 @@ const frames = new Float32Array(240);
 let frameN = 0;
 let lastNow = performance.now();
 let lastPump = performance.now();
+const followSnap = { speed: 0, level: 1, reduced: false, combo: 0, near: false, hit: false, shield: false, phase: "", fever: false };
 let acc = 0;
 let freezeLeft = 0;
 let freezeOwed = 0;
@@ -1563,7 +1564,7 @@ let bootSaw = false;
 // closes the socket. onclose opens a fresh one, and the core can
 // accept it because the bridge has dropped the wedged session.
 let heardAt = 0;
-const HEARD_STALL_MS = 8000;
+const HEARD_STALL_MS = 20000;
 
 function paintBoot(text) {
   if (bootLocal || !bootEl || bootEl.hidden || !text) return;
@@ -1840,10 +1841,11 @@ function pumpNet(now) {
   lastPump = now;
   sendTick(dt * 1000);
   lerpScene(dt);
-  publishProbe();
+  publishProbe(now, true);
 }
 
 window.__lumenPump = () => pumpNet(performance.now());
+window.__lumenPublish = () => publishProbe(performance.now(), true);
 window.__lumenQuality = () => (renderer && renderer.qualitySnapshot ? renderer.qualitySnapshot() : null);
 window.__lumenSetQuality = (mode) => {
   if (renderer && renderer.setQualityMode) renderer.setQualityMode(mode);
@@ -1882,6 +1884,7 @@ window.__lumenFrames = (n) => {
   } finally {
     stepping = false;
   }
+  publishProbe(performance.now(), true);
 };
 
 // Start the 180-frame bench window after the page is ready. Frames
@@ -2050,7 +2053,14 @@ function restart() {
   }
 }
 
-function publishProbe() {
+let probeAt = 0;
+function publishProbe(now, force) {
+  // The DOM probe is for tests and screenshots. Writing ~40 dataset
+  // fields plus the mapped arrays every frame was pure churn; keep the
+  // test hooks exact and publish the picture at 10 Hz in live play.
+  const at = Number.isFinite(now) ? now : performance.now();
+  if (!force && at - probeAt < 100) return;
+  probeAt = at;
   const root = document.documentElement;
   root.dataset.sky = sceneView.sky.map((n) => n.toFixed(2)).join(",");
   root.dataset.flower = sceneView.flower;
@@ -2519,18 +2529,17 @@ function frame(now) {
     }
   }
   lerpScene(freezeLeft > 0 ? 0 : dt);
-  publishProbe();
-  audio.follow({
-    speed: rules.speed,
-    level: levelN,
-    reduced,
-    combo,
-    near: nearSpark,
-    hit: musicHit,
-    shield: musicShield,
-    phase: wavePhase,
-    fever: feverEnabled && !!flow.on,
-  });
+  publishProbe(now);
+  followSnap.speed = rules.speed;
+  followSnap.level = levelN;
+  followSnap.reduced = reduced;
+  followSnap.combo = combo;
+  followSnap.near = nearSpark;
+  followSnap.hit = musicHit;
+  followSnap.shield = musicShield;
+  followSnap.phase = wavePhase;
+  followSnap.fever = feverEnabled && !!flow.on;
+  audio.follow(followSnap);
   musicHit = false;
   musicShield = false;
   audio.music(reduced);

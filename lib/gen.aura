@@ -665,6 +665,24 @@
                  (r (step p1 sim rules PHYS-DT)))
             (loop (+ i 1) (car r) (car (cdr r)))))))))
 
+; The live thing/cast gate runs between ticks. A full 900-step walk of
+; a long form blocked the loop for seconds and grew the arena; this walk
+; yields every few steps and stops at a bounded step budget. The caller
+; treats a short walk as a failed fairness check, so an oversize form
+; rolls back instead of freezing the run.
+(define (autopilot-clear-sliced? pieces rules . rest)
+  (if (null? pieces)
+    #f
+    (let ((limit (if (and (pair? rest) (number? (car rest))) (car rest) 180))
+          (rules (strict-rules rules))
+          (x-end (chunk-end pieces)))
+      (let loop ((i 0) (p (make-player 0.4)) (sim pieces))
+        (if (or (>= i limit) (not (player-alive? p)) (>= (player-x p) x-end))
+          (and (player-alive? p) (>= (player-x p) (- x-end 0.05)))
+          (let ((r (autopilot-slice pieces rules p sim i 6)))
+            (try (fiber:yield) (catch (e) #f))
+            (loop (car (cdr r)) (car (cdr (cdr r))) (car (cdr (cdr (cdr r)))))))))))
+
 (define (chunk-end pieces)
   (let loop ((ps pieces) (m 0.0))
     (if (null? ps)

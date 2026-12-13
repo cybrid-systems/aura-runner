@@ -127,16 +127,15 @@
 ; A motion other than the one the friend already has. The hit test
 ; never reads it. The same seed returns the same word.
 (define (evolve-motion seed current)
+  ; The ant step only had to rank eight fixed motions by "the seeded
+  ; preference, unless it is the current one". Rank that directly: the
+  ; live roster step runs between ticks, and the swarm call cost more
+  ; than every other idle slice in the profile.
   (let* ((cur (if (and (string? current) (evolve-known-motion? current)) current "pace"))
          (n (evolve-len evolve-motions))
-         (prefer (evolve-nth evolve-motions (modulo (evolve-seed seed) n)))
-         (best (evolve-ant seed evolve-motions
-                           (lambda (op)
-                             (if (or (not (string? op)) (string=? op cur))
-                               0.0
-                               (if (and (string? prefer) (string=? op prefer)) 1.4 1.0))))))
-    (if (and (string? best) (evolve-known-motion? best) (not (string=? best cur)))
-      best
+         (prefer (evolve-nth evolve-motions (modulo (evolve-seed seed) n))))
+    (if (and (string? prefer) (evolve-known-motion? prefer) (not (string=? prefer cur)))
+      prefer
       (let ((fallback (evolve-nth evolve-motions (modulo (+ (evolve-seed seed) 1) n))))
         (if (and (string? fallback) (not (string=? fallback cur)))
           fallback

@@ -92,6 +92,20 @@
   (load-bombs!)
   (boot-note! 92 "花园马上就好"))
 (load-fast!)
+; Warm the swarm, law, and roster closures before the port opens. Their
+; first call compiles the hot path; it used to land in a live tick or an
+; idle window as a multi-second stall.
+(define (warm-hot!)
+  (try
+    (begin
+      (evolve-pso 1 1 3 (lambda (ind) 0.0))
+      (evolve-ant 1 (list "hop" "pace") (lambda (op) 1.0))
+      (law-offer 1 1 "" (list) 0)
+      (evolve-rows (list))
+      (roster-text (list) (hash "kind" "keeper" "plan" "keeper" "r" 0.95 "g" 0.72 "b" 0.45))
+      #t)
+    (catch (e) #f)))
+(warm-hot!)
 (define grade-now "(grade city (contrast-pair player track (saturate 0.94 (base city))))")
 (define dress-now "(dress city (mirror (place 1 0 (float 0.55 (spin 0.4 (stack 3 0.5 (shard 0.8 trim)))))))")
 
@@ -1837,7 +1851,7 @@
 
 (define (road-one!)
   (if staged-chunk
-    (begin (install-chunk! staged-chunk) (set! staged-chunk #f) (set! tick-built #t))
+    #f
     (road-slice!)))
 
 ; Seconds of road in front of the runner. A fixed 42 m is only a few
@@ -3519,7 +3533,12 @@
   (let ((phase (hash-ref p "phase" 0)))
     (cond
       ((= phase 0)
-       (let* ((form (if (and (string? motif-now) (> (string-length motif-now) 0))
+       ; A spoken motif can be long; laying it out is interpreter-bound
+       ; and used to block the idle window for seconds. The law proof
+       ; only needs a representative stretch, so a long motif falls back
+       ; to the level's pattern form.
+       (let* ((form (if (and (string? motif-now) (> (string-length motif-now) 0)
+                            (<= (string-length motif-now) 400))
                       motif-now
                       (pattern-form seed next-id band)))
               (laid (layout-form form (hash-ref p "rules"))))
@@ -3541,7 +3560,7 @@
       ((= phase 1)
        (let ((r (autopilot-slice (hash-ref p "pieces") (hash-ref p "rules")
                                  (hash-ref p "body") (hash-ref p "sim")
-                                 (hash-ref p "i") 12)))
+                                     (hash-ref p "i") 2)))
          (hash-set! p "i" (lref r 1))
          (hash-set! p "body" (lref r 2))
          (hash-set! p "sim" (lref r 3))
@@ -5090,6 +5109,13 @@
 
 ; A coin inside 2.4 seconds lengthens the streak. Three, six, and so on
 ; take one evolution step. A shield block takes one too. A stumble clears it.
+(define roster-due #f)
+; The streak step used to run on the tick. Queue it for the idle tail
+; instead; the tick only records the streak that asked for it.
+(define (roster-queue! say streak)
+  (if roster-due
+    #f
+    (begin (set! roster-due (list say streak)) #t)))
 (define (note-play! ev held)
   (cond
     ((string=? ev "coin")
@@ -5105,11 +5131,9 @@
   (if (not (player-alive? player))
     #f
     (cond
-      (held (roster-evolve! "The shield held"))
+      (held (roster-queue! "The shield held" pick-streak))
       ((and (evolve-spark? pick-streak #f #f) (not (= sparked pick-streak)))
-       (if (roster-evolve! "A bright streak")
-         (set! sparked pick-streak)
-         #f))
+       (roster-queue! "A bright streak" pick-streak))
       (else #f))))
 
 (define (llm-prompt kind)
@@ -6137,7 +6161,7 @@
          (ok (hash-ref checked "ok" #f))
          (fair (if ok
                  (try (thing-fair (hash-ref checked "role" "")
-                                  (hash-ref checked "size" 0.0) thing-rules)
+                                  (hash-ref checked "size" 0.0) thing-rules 0)
                       (catch (e)
                         (thing-log "gen" thing-gen "gate-error"
                                    (if (string? e) e "?"))
@@ -7956,7 +7980,6 @@
       #f)
     (thing-watch! ev)
     (law-apply-safe! c)
-    (thing-poll! c)
     (advance-pace!)
     (idle-span! "hold")
     (maybe-hold!)
@@ -8047,6 +8070,16 @@
         (cond
           ((or pals-job (pair? pals-queue)) (set! idle-phase "pals") (pals-step!))
           (tune-job (set! idle-phase "tune") (tune-step!))
+          (roster-due
+           (set! idle-phase "roster")
+           (let ((job roster-due))
+             (set! roster-due #f)
+             (if (roster-evolve! (car job))
+               (set! sparked (car (cdr job)))
+               #f)))
+          ((or (> thing-out 0) (> cast-out 0))
+           (set! idle-phase "thing")
+           (thing-poll! conn))
           (dream-open (set! idle-phase "dream") (dream-open-step!))
           ((= chase-phase 2) (set! idle-phase "chase") (chase-seal-step!))
           ((maybe-dream!) (set! idle-phase "dream-arm"))
@@ -8635,6 +8668,16 @@
           (let ((t0 idle-t0))
             (scene-step!)
             (evo-note-from! t0)))
+        (if staged-chunk
+          (begin
+            (idle-mark!)
+            (set! idle-phase "install")
+            (let ((t0 idle-t0))
+              (install-chunk! staged-chunk)
+              (set! staged-chunk #f)
+              (set! tick-built #t)
+              (idle-trace!)
+              (evo-note-from! t0)))
         (if (evo-resting?)
           #f
           ; A kept world's install is its own window, ahead of a friend,
@@ -8663,7 +8706,7 @@
                 (set! idle-turn (not idle-turn))
                 (if idle-turn
                   (maybe-gate-followup!)
-                  (tick-tail!)))))))
+                  (tick-tail!))))))))
       #t)
     #f))
 

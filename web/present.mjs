@@ -22,6 +22,16 @@ export function mixPose(prev, cur, alpha) {
   };
 }
 
+export function mixPoseInto(prev, cur, alpha, out) {
+  const a = alpha > 0 ? (alpha < 1 ? alpha : 1) : 0;
+  const p = prev || cur || { x: 0, y: 0, lx: 0 };
+  const c = cur || p;
+  out.x = p.x + (c.x - p.x) * a;
+  out.y = p.y + (c.y - p.y) * a;
+  out.lx = p.lx + (c.lx - p.lx) * a;
+  return out;
+}
+
 export function poseFrom(player) {
   return {
     x: player[0] || 0,
@@ -43,6 +53,8 @@ export function createPresent() {
   let cur = { x: 0, y: 0, lx: 0 };
   let hold = true;
   const movers = new WeakMap();
+  const frameOut = { pose: { x: 0, y: 0, lx: 0 }, alpha: 0 };
+  let scratch = [];
 
   function remember(pieces) {
     if (!pieces) return;
@@ -74,9 +86,10 @@ export function createPresent() {
     },
     frame(alpha) {
       const a = hold ? 1 : (alpha > 0 ? (alpha < 1 ? alpha : 1) : 0);
-      const pose = mixPose(prev, cur, a);
+      mixPoseInto(prev, cur, a, frameOut.pose);
+      frameOut.alpha = a;
       hold = false;
-      return { pose, alpha: a };
+      return frameOut;
     },
     pieces(pieces, alpha) {
       const a = alpha > 0 ? (alpha < 1 ? alpha : 1) : 0;
@@ -89,7 +102,11 @@ export function createPresent() {
         const x = was.x + ((q[1] || 0) - was.x) * a;
         const y = was.y + ((q[4] || 0) - was.y) * a;
         if (x === q[1] && y === (q[4] || 0)) continue;
-        if (!copy) copy = pieces.slice();
+        if (!copy) {
+          copy = scratch;
+          if (copy.length !== pieces.length) copy.length = pieces.length;
+          for (let j = 0; j < pieces.length; j++) copy[j] = pieces[j];
+        }
         const row = q.slice();
         row[1] = x;
         row[4] = y;
