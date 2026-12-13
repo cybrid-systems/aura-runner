@@ -285,6 +285,7 @@
 (define motif-working #f)
 (define scene-working #f)
 (define scene-queue (list))
+(define motif-queue (list))
 (define pals-working #f)
 (define motif-req #f)
 (define scene-req #f)
@@ -1984,6 +1985,7 @@
   (set! level-swaps 0)
   (set! style-st (if (and evolver-on daily-on) (style-neutral 1) (style-blank)))
   (set! scene-queue (list))
+  (set! motif-queue (list))
   (law-reset!)
   (load-coins!)
   (coin-reset-course!)
@@ -5211,6 +5213,13 @@
           (consider-scene! form say (hash-ref pre "found"))
           (consider-scene! form say))))))
 
+(define (motif-step!)
+  (if (null? motif-queue)
+    #f
+    (let ((job (car motif-queue)))
+      (set! motif-queue (cdr motif-queue))
+      (consider-form! (car job) (car (cdr job))))))
+
 (define (take-scene! c msg)
   (let ((tok (hash-ref msg "token" -1)))
     (wish-begin! tok "scene")
@@ -5300,7 +5309,8 @@
                   (if form
                     (if (chat-open?)
                       (set! wait-motif (list form (say-line text)))
-                      (consider-form! form (say-line text)))
+                      (set! motif-queue
+                            (append motif-queue (list (list form (say-line text))))))
                     (note! "ROLLBACK" "no-seq" "llm" (wish-cue-or "That shape drifted away" "shape")))))))
           (note! "ROLLBACK" (if (and (hash? ans) (not wish-mine)) (hash-ref ans "error" "llm") "llm")
                  "llm" (wish-cue-or "That shape drifted away" "llm")))
@@ -7240,6 +7250,7 @@
     (set! level-bumps 0)
     (set! style-st (if (and evolver-on daily-on) (style-neutral 1) (style-blank)))
     (set! scene-queue (list))
+    (set! motif-queue (list))
     (law-reset!)
     (set! run-mult 1)
     (set! chal-coins 0)
@@ -7981,7 +7992,9 @@
       ; A scene reply queued during this tick is committed after the
       ; state is on the wire. The page has the frame; the next state
       ; waits, the current one does not.
-      (if (pair? scene-queue) (scene-step!) #f))
+      (if (pair? scene-queue) (scene-step!) #f)
+      (if (pair? motif-queue) (motif-step!) #f)
+      (if (or pals-job (pair? pals-queue)) (pals-step!) #f))
     (idle-trace!)
     #t))
 
@@ -8000,7 +8013,9 @@
   (idle-mark!)
   (if (pair? scene-queue)
     (begin (set! idle-phase "scene") (scene-step!))
-    (law-level-enter!))
+    (if (pair? motif-queue)
+      (begin (set! idle-phase "motif") (motif-step!))
+      (law-level-enter!)))
   (if (and evolver-on (= law-phase 1) (law-proof-window?))
     (begin (set! idle-phase "law-proof") (law-proof-step!))
     (if (pair? tell-later)
