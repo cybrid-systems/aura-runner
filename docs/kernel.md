@@ -114,3 +114,32 @@ Verification on 2026-12-13, arm64 shared host, load1 ~7:
 The committed coin golden came from the pin, so regenerating it here would
 record a binary difference, not a kernel difference. Kernel on/off both
 produce the same 18645dcd bytes; the diff against the file is the pin.
+
+## Batch trials (M2d)
+
+`lumen_batch` takes one road snapshot, N candidate rule tables and a
+six-word generic policy (jump window, slide window, lane look, lead).
+It runs the same `lumen_step_inner` without the per-step change hash and
+returns `[pass, x, score, event, steps]` per candidate. `lib/kernel.aura`
+exposes it as `kernel-batch`; `lib/gen.aura` has
+`autopilot-clear-batch?`, and `core/work.aura` / `lib/thing.aura` use it
+when `LUMEN_TRIAL_KERNEL=1`. Aura still builds candidates, lays the road
+and makes KEEP/ROLLBACK; only the fairness walk moves.
+
+`./run.sh` and the image set `LUMEN_TRIAL_KERNEL=1` when the kernel is
+built. Tests and golden runs without the env keep the exact Aura walk.
+
+Measured 2026-12-13, arm64 shared host (load1 11.75 at the batch gate):
+
+| check | result |
+| --- | --- |
+| `node scripts/check-kernel-batch.mjs` | 1 candidate **1 ms**, 32 candidates **10 ms**, 600 steps, 32 rows |
+| `tests/law_test.aura` kernel batch on/off | identical output |
+| `tests/thing_test.aura` kernel batch on/off | identical output |
+| `aura test` with `LUMEN_KERNEL=1 LUMEN_TRIAL_KERNEL=1` | 46 passed / 2 failed, same `advance_test`/`trial_test` pin failures |
+
+The batch policy is a generic greedy window, not a copy of every
+`autopilot-press` branch. The law and thing tests above are the
+acceptance evidence for the shapes they cover; a future phrase that
+needs a finer dodge still has the Aura walk and can be added as a
+policy word without naming a theme in C.

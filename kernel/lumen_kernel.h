@@ -181,6 +181,9 @@ int64_t lumen_state_hash_hi(const double *player, const double *pieces,
 /* Batch autopilot entry: run count candidate rule tables over one road
  * snapshot. policy is four doubles: jump-to-gap [near,far], slide-to-gate
  * [near,far]. out is count rows of [pass, margin, x, score, event]. */
+/* rules is count blocks of n_rules words (one candidate per block).
+ * policy: [jump-near, jump-far, slide-near, slide-far, lane-look, lead].
+ * out is count rows of [pass, x, score, event, steps]. */
 int lumen_batch(const double *player, const double *pieces, uint32_t n,
                 uint32_t *lens, const double *policy,
                 const double *rules, uint32_t n_rules, uint32_t count,

@@ -41,6 +41,7 @@ grant="network"
 if [ -f /opt/lumen-run/out/kernel/liblumen_kernel.so ]; then
   grant="network,ffi"
   export LUMEN_KERNEL="${LUMEN_KERNEL:-1}"
+  export LUMEN_TRIAL_KERNEL="${LUMEN_TRIAL_KERNEL:-1}"
 fi
 /opt/aura/bin/aura --quiet --preset dev --grant "$grant" core/main.aura \
   > /opt/lumen-run/out/aura.log 2>&1 &

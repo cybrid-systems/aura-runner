@@ -1,6 +1,7 @@
 ; Chunk grammar: offline patterns, motif layout, and the executable
 ; fairness gate a proposal has to pass before it can be rebound in.
 (require "lib/phys")
+(require "lib/kernel" all:)
 (require "lib/sexp")
 (require "std/string" all:)
 (require "std/random" all:)
@@ -652,36 +653,28 @@
        (<= (hash-ref h "reachable" 1.0) 0.0)
        (<= (hash-ref h "safe" 1.0) 0.0)))
 
-(define (autopilot-clear? pieces rules)
-  (if (null? pieces)
-    #f
-    (let ((rules (strict-rules rules))
-          (x-end (chunk-end pieces))
-          (limit 900))
-      (let loop ((i 0) (p (make-player 0.4)) (sim pieces))
-        (if (or (>= i limit) (not (player-alive? p)) (>= (player-x p) x-end))
-          (and (player-alive? p) (>= (player-x p) (- x-end 0.05)))
-          (let* ((p1 (autopilot-press p sim rules))
-                 (r (step p1 sim rules PHYS-DT)))
-            (loop (+ i 1) (car r) (car (cdr r)))))))))
 
-; The live thing/cast gate runs between ticks. A full 900-step walk of
-; a long form blocked the loop for seconds and grew the arena; this walk
-; yields every few steps and stops at a bounded step budget. The caller
-; treats a short walk as a failed fairness check, so an oversize form
-; rolls back instead of freezing the run.
-(define (autopilot-clear-sliced? pieces rules . rest)
-  (if (null? pieces)
+; The batch kernel runs the same generic fixed step over one road and a
+; list of candidate rule tables. It is opt-in: LUMEN_TRIAL_KERNEL=1.
+; Aura still decides the candidates and the verdict; the kernel only
+; returns numbers. The policy window is the autopilot's data, not a
+; theme.
+(define TRIAL-POLICY (list 0.20 0.80 0.30 1.20 4.0 0.10))
+
+(define (trial-kernel-on?)
+  (let ((v (try (getenv "LUMEN_TRIAL_KERNEL") (catch (e) ""))))
+    (and (string? v) (not (string=? v "0")) (not (string=? v "")))))
+
+(define (autopilot-clear-batch? pieces rules limit)
+  (if (not (pair? pieces))
     #f
-    (let ((limit (if (and (pair? rest) (number? (car rest))) (car rest) 180))
-          (rules (strict-rules rules))
-          (x-end (chunk-end pieces)))
-      (let loop ((i 0) (p (make-player 0.4)) (sim pieces))
-        (if (or (>= i limit) (not (player-alive? p)) (>= (player-x p) x-end))
-          (and (player-alive? p) (>= (player-x p) (- x-end 0.05)))
-          (let ((r (autopilot-slice pieces rules p sim i 6)))
-            (try (fiber:yield) (catch (e) #f))
-            (loop (car (cdr r)) (car (cdr (cdr r))) (car (cdr (cdr (cdr r)))))))))))
+    (let* ((x-end (chunk-end pieces))
+           (rows (try (kernel-batch (make-player 0.4) pieces (list rules)
+                                    TRIAL-POLICY 1 limit PHYS-DT)
+                      (catch (e) #f))))
+      (and (pair? rows)
+           (= (car (car rows)) 1.0)
+           (>= (car (cdr (car rows))) (- x-end 0.05))))))
 
 (define (chunk-end pieces)
   (let loop ((ps pieces) (m 0.0))
