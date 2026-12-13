@@ -205,3 +205,5 @@ CI pins an immutable nightly in `baseline/aura-baseline.json`. [`.github/workflo
 | `node scripts/check-edsl-e2e.mjs` | EDSL gate and voice switch |
 | `node scripts/check-setcode.mjs` | Rebind falls back to `set-code` |
 | `node scripts/check-play.mjs` | Long run with a hung model call |
+
+Performance and architecture: [docs/perf-architecture.md](docs/perf-architecture.md).
