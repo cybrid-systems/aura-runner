@@ -1424,6 +1424,17 @@
   (if (<= (pxs p 5) 0.0)
     (list p st "dead")
     (let ((st (live-ensure st)))
+    (if (and (kernel-available?)
+             (not (var-on? rules))
+             (<= (rules-magnet rules) 0.0))
+      ; The shared deterministic kernel. The all-pieces list is the same
+      ; one the magnet fallback already builds, so the shape and the
+      ; ordering stay the ones the golden trace uses. live-absorb packs
+      ; the result back into the live vector.
+      (let* ((all (append (vec-range (live-vec st) (live-head st) (live-n st))
+                         (live-movers st)))
+             (r (step p all rules dt (rest-held? rest))))
+        (list (car r) (live-absorb (live-blank) (car (cdr r))) (car (cdr (cdr r)))))
     (if (> (rules-magnet rules) 0.0)
       (let* ((all (append (vec-range (live-vec st) (live-head st) (live-n st))
                          (live-movers st)))
@@ -1515,7 +1526,7 @@
                           (live-gaps st) (live-gn st) (live-cap st)
                           (live-head st))
                 (player-x body))
-              ev)))))))
+              ev))))))))
 
 (define (finish-live p7 pieces rules climb gaps gn slabs sn)
   (let ((floor (slab-h (player-x p7) slabs sn))

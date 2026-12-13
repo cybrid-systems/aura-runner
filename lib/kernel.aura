@@ -28,6 +28,7 @@
 (define kernel-tablef #f)
 (define kernel-tablecheck #f)
 (define kernel-table-view #f)
+(define kernel-changedf #f)
 (define kernel-table-seq 0)
 (define kernel-table-check -99)
 (define kernel-pv #f)
@@ -39,6 +40,9 @@
 (define kernel-why "")
 (define kernel-steps 0)
 (define kernel-n 0)
+(define kernel-packed-pieces #f)
+(define kernel-packed-n -1)
+(define kernel-packed-rules #f)
 (define kernel-fallbacks 0)
 
 (define (kern-env name)
@@ -65,7 +69,7 @@
               (let* ((ver verf)
                      (got (try (ver) (catch (e) (begin (set! kernel-why (if (string? e) e "ver-error")) -1)))))
               (if (not (= got KERNEL-ABI))
-                (begin #f)
+                (begin (if (>= got 0) (set! kernel-why "abi-mismatch") #f) #f)
                 (begin
                   (set! kernel-inst ((c-func lib "lumen_create" "(Int) -> Opaque") KERNEL-CAP))
                   (set! kernel-stepf
@@ -86,6 +90,8 @@
                   (set! kernel-tablecheck
                         (c-func lib "lumen_table_check" "(Opaque Int) -> Int"))
                   (set! kernel-table-view (c-view (c-alloc (* 4096 8)) 0 4096 "f64"))
+                  (set! kernel-changedf
+                        (c-func lib "lumen_pieces_changed" "(Opaque) -> Int"))
                   (set! kernel-pv (c-view (c-alloc (* 16 8)) 0 16 "f64"))
                   (set! kernel-qv (c-view (c-alloc (* KERNEL-CAP KERNEL-STRIDE 8)) 0
                                           (* KERNEL-CAP KERNEL-STRIDE) "f64"))
@@ -168,23 +174,31 @@
         (loop (+ i 1))))))
 
 (define (kern-pack-pieces! pieces n)
-  (let loop ((ps pieces) (i 0))
-    (if (or (null? ps) (>= i n))
-      #t
-      (let* ((q (car ps))
-             (len (if (pair? q) (length q) 0)))
-        (if (or (not (pair? q)) (> len KERNEL-STRIDE))
-          #f
-          (begin
-            (let ((base (* i KERNEL-STRIDE)))
-              (let fill ((j 0))
-                (if (>= j KERNEL-STRIDE)
-                  #t
-                  (begin
-                    (c-view-set! kernel-qv (+ base j) (kern-nth q j 0.0))
-                    (fill (+ j 1))))))
-            (c-view-set! kernel-lv i len)
-            (loop (cdr ps) (+ i 1))))))))
+  (if (and (eq? pieces kernel-packed-pieces) (= n kernel-packed-n))
+    #t
+    (begin
+      (set! kernel-packed-pieces #f)
+      (set! kernel-packed-n -1)
+      (let loop ((ps pieces) (i 0))
+        (if (or (null? ps) (>= i n))
+          #t
+          (let* ((q (car ps))
+                 (len (if (pair? q) (length q) 0)))
+            (if (or (not (pair? q)) (> len KERNEL-STRIDE))
+              #f
+              (begin
+                (let ((base (* i KERNEL-STRIDE)))
+                  (let fill ((j 0))
+                    (if (>= j KERNEL-STRIDE)
+                      #t
+                      (begin
+                        (c-view-set! kernel-qv (+ base j) (kern-nth q j 0.0))
+                        (fill (+ j 1))))))
+                (c-view-set! kernel-lv i len)
+                (loop (cdr ps) (+ i 1)))))))
+      (set! kernel-packed-pieces pieces)
+      (set! kernel-packed-n n)
+      #t)))
 
 (define (kern-rule rules key fallback)
   (let ((v (hash-ref rules key #f)))
@@ -193,8 +207,7 @@
           (else fallback))))
 
 (define (kern-pack-rules! rules)
-  (let ((vals
-         (list
+  (let ((vals (list
           (kern-rule rules "g" 32.0)
           (kern-rule rules "jump" 11.2)
           (kern-rule rules "speed" 5.0)
@@ -225,30 +238,12 @@
           160.0
           16.0
           15.0)))
-  (let loop ((xs vals) (i 0))
-    (if (null? xs)
-      #t
-      (begin (c-view-set! kernel-rv i (car xs)) (loop (cdr xs) (+ i 1)))))))
-
-(define (kern-same-piece? q i len)
-  (let ((base (* i KERNEL-STRIDE)))
-    (let loop ((ys q) (j 0))
-      (if (>= j len)
+    (let loop ((xs vals) (i 0))
+      (if (null? xs)
         #t
-        (if (or (not (pair? ys)) (null? ys))
-          #f
-          (if (= (car ys) (c-view-ref kernel-qv (+ base j)))
-            (loop (cdr ys) (+ j 1))
-            #f))))))
-
-(define (kern-pieces-same? pieces n)
-  (let loop ((ps pieces) (i 0))
-    (if (or (null? ps) (>= i n))
-      #t
-      (let* ((q (car ps)) (len (length q)))
-        (if (and (kern-same-piece? q i len) (= (c-view-ref kernel-lv i) len))
-          (loop (cdr ps) (+ i 1))
-          #f)))))
+        (begin
+          (c-view-set! kernel-rv i (car xs))
+          (loop (cdr xs) (+ i 1)))))))
 
 (define (kern-unpack-piece i len)
   (let ((base (* i KERNEL-STRIDE)))
@@ -304,7 +299,7 @@
                         (loop (+ i 1)))))
                   (set! kernel-steps (+ kernel-steps 1))
                   (list body
-                        (if (kern-pieces-same? pieces n)
+                        (if (= (try (kernel-changedf kernel-inst) (catch (e) 1)) 0)
                           pieces
                           (kern-rebuild pieces n))
                         (kern-event ev)))))))))))

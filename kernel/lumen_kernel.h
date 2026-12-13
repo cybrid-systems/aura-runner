@@ -129,6 +129,9 @@ uint64_t lumen_table_seq(LumenKernel *k);
 int lumen_step(LumenKernel *k, double *player, double *pieces, uint32_t n,
                uint32_t *lens, const double *rules, uint32_t n_rules,
                double dt, int held, double max_x, double road_scale);
+/* 1 when the last step changed any piece word or authored length. The
+ * wrapper uses it to keep the caller's list identity when nothing moved. */
+int lumen_pieces_changed(const LumenKernel *k);
 
 /* Same integrator without the moving pieces. Used by the trajectory
  * checks and by the empty-step timing. */

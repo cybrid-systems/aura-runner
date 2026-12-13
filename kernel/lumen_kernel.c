@@ -37,6 +37,7 @@ struct LumenKernel {
   double var_t;
   double var_released;
   double var_snapped;
+  int changed;
 };
 
 #if defined(__wasm__) || defined(LUMEN_FREESTANDING)
@@ -728,7 +729,24 @@ static int collide(double *p, double *pieces, uint32_t n, uint32_t *lens,
 }
 
 /* --- step ----------------------------------------------------------- */
-int lumen_step(LumenKernel *k, double *p, double *pieces, uint32_t n,
+static uint64_t lm_mix(uint64_t h, uint64_t v);
+static uint64_t pieces_hash(const double *pieces, uint32_t n,
+                            const uint32_t *lens) {
+  union { double d; uint64_t u; } bits;
+  uint64_t h = 0x7069656365730001ull;
+  uint32_t i, j;
+  for (i = 0; i < n; i++) {
+    uint32_t len = lens ? lens[i] : LUMEN_PIECE_STRIDE;
+    h = lm_mix(h, len);
+    for (j = 0; j < len && j < LUMEN_PIECE_STRIDE; j++) {
+      bits.d = pieces[(size_t)i * LUMEN_PIECE_STRIDE + j];
+      h = lm_mix(h, bits.u);
+    }
+  }
+  return h;
+}
+
+static int lumen_step_inner(LumenKernel *k, double *p, double *pieces, uint32_t n,
                uint32_t *lens, const double *rules, uint32_t nr, double dt,
                int held, double max_x, double road_scale) {
   double g, jump, air, floor0, grade, speed, slide_dur, coyote_max;
@@ -864,6 +882,22 @@ int lumen_step(LumenKernel *k, double *p, double *pieces, uint32_t n,
   ease_lane(p, dt, rules, nr);
   return event;
 }
+
+int lumen_step(LumenKernel *k, double *p, double *pieces, uint32_t n,
+               uint32_t *lens, const double *rules, uint32_t nr, double dt,
+               int held, double max_x, double road_scale) {
+  uint64_t before;
+  int ev;
+  if (!k) return lumen_step_inner(k, p, pieces, n, lens, rules, nr, dt,
+                                  held, max_x, road_scale);
+  before = pieces_hash(pieces, n, lens);
+  ev = lumen_step_inner(k, p, pieces, n, lens, rules, nr, dt, held, max_x,
+                        road_scale);
+  k->changed = before != pieces_hash(pieces, n, lens);
+  return ev;
+}
+
+int lumen_pieces_changed(const LumenKernel *k) { return k ? k->changed : 0; }
 
 void lumen_integrate(double *p, const double *rules, double dt, int held) {
   /* Empty-step timing probe: the generic body integrator without pieces. */
