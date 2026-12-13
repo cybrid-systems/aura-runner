@@ -1,6 +1,7 @@
 import { contrastInk, paintGrade, toLinear, toSrgb } from "./grade.mjs";
 import { skyAt } from "./sky.mjs";
 import { dressView } from "./dress.mjs";
+import { protoFor } from "./prototypes.mjs";
 
 // The smallest city face is three cubes. Medium and High add one contact
 // shadow per face, and the two lamps are four cubes. A sculpture replaces
@@ -1877,6 +1878,12 @@ export function createRenderer(canvas, hooks) {
   let sky, mesh, meshBox, meshFast, meshShadow, meshNear, meshPat, meshBall, tri, cubeBuf, inst, vao, u, um, ub, uFast, uShadow, uNear, up, uBall, castBuf, rimBuf;
   const rimData = new Float32Array(3 * STRIDE);
   const data = new Float32Array(MAX * STRIDE);
+  // Static scenery is a function of the world chunk and the palette. The
+  // road and camera move, the rows do not; a cache hit copies them in one
+  // native set instead of re-running the kind branches.
+  const propCache = new Map();
+  const propStats = { hits: 0, misses: 0 };
+  try { window.__lumenPropCache = propStats; } catch { /* no window */ }
   const proj = new Float32Array(16);
   const view = new Float32Array(16);
   const invProj = new Float32Array(16);
@@ -3568,6 +3575,22 @@ export function createRenderer(canvas, hooks) {
         : activeProfile.tier === "low" ? 0.45
         : activeProfile.tier === "medium" ? 0.72 : 1;
       const sway = reduced ? 0 : Math.sin((st.time || 0) * 1.1 + cz * 0.13) * 0.05;
+      const cacheable = !blendFrom && !reduced && n < MAX - 220;
+      const cacheKey = cacheable
+        ? `${pal.biome}|${densityScale}|${usePlan ? plan.id : "pool"}|${usePost ? 1 : 0}|${casting ? 1 : 0}|${dist < 16 ? 1 : 0}|${Math.round(sway * 100)}|${cz}`
+        : "";
+      const cacheHit = cacheable ? propCache.get(cacheKey) : null;
+      const propStartN = n;
+      const propStartCast = castN;
+      if (cacheHit && n + cacheHit.n <= MAX - 8) {
+        data.set(cacheHit.rows, n * STRIDE);
+        n += cacheHit.n;
+        if (casting && cacheHit.castN > 0 && castN + cacheHit.castN <= CAST_MAX) {
+          castData.set(cacheHit.cast, castN * STRIDE);
+          castN += cacheHit.castN;
+        }
+        propStats.hits += 1;
+      } else {
       if (!CITY_STYLES[pal.biome] && props.length && ((cz - 1) % 18 === 0) && n < MAX - 90) {
         const slot = Math.abs(Math.floor(cz / 18)) % props.length;
         const mark = props[slot];
@@ -3579,8 +3602,10 @@ export function createRenderer(canvas, hooks) {
       for (let p = 0; p < props.length && n < MAX - 70; p++) {
         const prop = props[p];
         if (CITY_STYLES[pal.biome] && CITY_ARCH.has(prop.kind)) continue;
-        const density = Math.max(0.05, Math.min(0.55, (Number(prop.density) || 0.2) * densityScale));
-        const baseScale = Math.max(0.55, Math.min(1.45, Number(prop.scale) || 1));
+        const proto = protoFor(prop.kind);
+        const density = Math.max(0.05, Math.min(0.55,
+          (proto ? proto.density : (Number(prop.density) || 0.2)) * densityScale));
+        const baseScale = proto ? proto.scale : Math.max(0.55, Math.min(1.45, Number(prop.scale) || 1));
         for (const side of [-1, 1]) {
           if (n >= MAX - 70) return;
           if (laneHash(cz * 0.17 + side * (3 + p) + prop.kind.length) > density + 0.2) continue;
@@ -3668,6 +3693,18 @@ export function createRenderer(canvas, hooks) {
             drawCityMark(at, prop.kind, scale, pal);
           }
         }
+      }
+      const propN = n - propStartN;
+      if (!cacheHit && cacheable && propN > 0 && propN < 720) {
+        if (propCache.size > 512) propCache.clear();
+        propCache.set(cacheKey, {
+          rows: data.slice(propStartN * STRIDE, n * STRIDE),
+          cast: casting && castN > propStartCast ? castData.slice(propStartCast * STRIDE, castN * STRIDE) : new Float32Array(0),
+          n: propN,
+          castN: Math.max(0, castN - propStartCast),
+        });
+        propStats.misses += 1;
+      }
       }
       if (blendFrom && blendT < 1) return;
       const kind = pal.particles;

@@ -1,0 +1,59 @@
+; Geometry prototype table. The prop rows are the Aura EDSL's own data;
+; this module only normalises them into (kind density scale shape
+; material). No theme branch lives in the renderer: it reads this table.
+;
+; The table is small (the prop pool is at most four rows) and is sent
+; with welcome/rules. A world switch replaces it; it never rebuilds a
+; shader or a program.
+(require "std/string" all:)
+
+(define (proto-number x lo hi fallback)
+  (let ((n (if (number? x) (exact->inexact x) fallback)))
+    (max lo (min hi n))))
+
+; Generic shape ids: 0 box, 1 sphere, 2 cylinder, 3 cone, 4 torus.
+; Aura names its own props; the C/JS side only sees the id.
+(define (proto-shape kind)
+  (cond
+    ((string=? kind "pine") 3)
+    ((string=? kind "bush") 1)
+    ((string=? kind "fern") 3)
+    ((string=? kind "mushroom") 1)
+    ((string=? kind "cactus") 2)
+    ((string=? kind "reed") 2)
+    ((string=? kind "crystal") 3)
+    ((string=? kind "rock") 1)
+    ((string=? kind "coral") 1)
+    ((string=? kind "ring") 4)
+    ((string=? kind "tree") 2)
+    (else 0)))
+
+; Material slot: 0 matte, 1 rough, 2 glow, 3 glass. The renderer keeps
+; the same shader; this is a data slot.
+(define (proto-material kind)
+  (cond
+    ((string=? kind "crystal") 3)
+    ((string=? kind "ring") 2)
+    ((string=? kind "tower") 1)
+    (else 0)))
+
+(define (proto-row p)
+  (if (not (hash? p))
+    #f
+    (let ((kind (hash-ref p "kind" "")))
+      (if (not (and (string? kind) (> (string-length kind) 0)))
+        #f
+        (list kind
+              (proto-number (hash-ref p "density" 0.2) 0.05 0.55 0.2)
+              (proto-number (hash-ref p "scale" 1.0) 0.55 1.45 1.0)
+              (exact->inexact (proto-shape kind))
+              (exact->inexact (proto-material kind)))))))
+
+(define (proto-table props)
+  (if (not (list? props))
+    (list)
+    (let loop ((ps props) (out '()))
+      (if (null? ps)
+        (reverse out)
+        (let ((r (proto-row (car ps))))
+          (if r (loop (cdr ps) (cons r out)) (loop (cdr ps) out)))))))
