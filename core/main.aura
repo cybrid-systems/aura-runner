@@ -8305,9 +8305,22 @@
       (if send-err
         (begin (send c (hash "op" "err" "why" "drop")) #f)
         #f)
-      ; A scene, motif, pals, or biome reply queued during this tick is
-      ; committed in the next idle window, not on this tick's wire.
-      #t)
+      ; The idle window is not guaranteed: a client that writes the next
+      ; tick as soon as it has the state never lets the 1 ms read time
+      ; out. The clear effects and one queued commit still ride this
+      ; tick; the rest wait for idle. The state is already on the wire,
+      ; so this tail cannot delay the frame, and it is one bounded slice
+      ; rather than the old all-five tail (the 253 ms send).
+      (begin
+        (flush-tick-effects!)
+        (if (pair? scene-queue)
+          (scene-step!)
+          (if (pair? motif-queue)
+            (motif-step!)
+            (if (pair? edsl-queue)
+              (edsl-step!)
+              (if (or pals-job (pair? pals-queue)) (pals-step!) #f))))
+        (archive-flush!)))
     (idle-trace!)
     #t))
 
@@ -8350,7 +8363,12 @@
              (if (roster-evolve! (car job))
                (set! sparked (car (cdr job)))
                #f)))
-          ((or (> thing-out 0) (> cast-out 0) thing-close-on)
+          ; thing-out falls to zero when every reply is in; the round
+          ; still needs the deadline check, and a close that is already
+          ; draining must keep stepping. Before this lived in on-tick and
+          ; always ran; the tail gate must include open as well.
+          ((or (> thing-out 0) (> cast-out 0) thing-close-on
+               thing-open cast-open)
            (set! idle-phase "thing")
            (thing-poll! conn))
           (dream-open (set! idle-phase "dream") (dream-open-step!))
