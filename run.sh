@@ -155,7 +155,10 @@ configure_llm
 rm -f out/aura.port out/boot.txt
 # The deterministic kernel is optional. With a compiler it is built
 # into out/kernel; without one the game keeps the Aura/JS path.
-bash "$ROOT/scripts/build-kernel.sh" || true
+# LUMEN_BUILD_KERNEL=0 keeps a clean-cache run compiler-free.
+if [[ "${LUMEN_BUILD_KERNEL:-1}" != 0 ]]; then
+  bash "$ROOT/scripts/build-kernel.sh" || true
+fi
 KERNEL_GRANT="network"
 if [[ -f "$ROOT/out/kernel/liblumen_kernel.so" ]]; then
   KERNEL_GRANT="network,ffi"
