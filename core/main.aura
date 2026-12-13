@@ -4825,13 +4825,15 @@
   (set! light-now (hash-ref found "light"))
   (set! fog-now (hash-ref found "fog" 0.22)))
 
-(define (consider-scene! text say)
+(define (consider-scene! text say . rest)
   (let ((form (one-line (if (string? text) text ""))))
     ; check-scene inside the trial's child workspace re-walks the garden
     ; on that fresh copy, and that walk was most of the propose. The
     ; check is pure. Run it here and hand the same hash to the evidence,
     ; so KEEP / ROLLBACK stay the ones this call would have recorded.
-    (let ((found (check-scene form)))
+    (let ((found (if (and (pair? rest) (hash? (car rest)))
+                   (car rest)
+                   (check-scene form))))
       (let* ((cand (evo:candidate form (hash "id" (string-append "s" (int-str next-id))
                                             "target" "scene-form")))
              (trial (open-trial cand
@@ -5010,9 +5012,11 @@
     ((string=? (hash-ref pals-job "phase" "") "bind") (pals-bind!))
     (else (pals-check!))))
 
-(define (consider-pals! text say)
+(define (consider-pals! text say . rest)
   (let ((incoming (one-line (if (string? text) text ""))))
-    (let ((found (check-roster incoming)))
+    (let ((found (if (and (pair? rest) (hash? (car rest)))
+                   (car rest)
+                   (check-roster incoming))))
       (if (not (and (hash? found) (hash-ref found "ok")))
         (begin
           (mark-pals! #f #f)
@@ -5206,11 +5210,15 @@
               (if (banned? text)
                 (note! "ROLLBACK" "banned" "scene" (wish-cue-or "The garden stayed" "banned"))
                 (let ((form (extract-garden text)))
-                  (if form
-                    (if (chat-open?)
-                      (set! wait-scene (list form (say-line text)))
-                      (consider-scene! form (say-line text)))
-                    (note! "ROLLBACK" "no-garden" "scene" (wish-cue-or "The garden stayed" "shape")))))))
+                  (let ((pre (hash-ref ans "pre" #f)))
+                    (if form
+                      (if (chat-open?)
+                        (set! wait-scene (list form (say-line text)))
+                        (if (and (hash? pre) (= (hash-ref pre "rev" -1) rule-rev)
+                                 (hash? (hash-ref pre "found" #f)))
+                          (consider-scene! form (say-line text) (hash-ref pre "found"))
+                          (consider-scene! form (say-line text))))
+                      (note! "ROLLBACK" "no-garden" "scene" (wish-cue-or "The garden stayed" "shape"))))))))
           (note! "ROLLBACK" (if (and (hash? ans) (not wish-mine)) (hash-ref ans "error" "llm") "llm")
                  "scene" (wish-cue-or "The garden stayed" "llm")))
         (set! wish-mine #f)
@@ -5244,11 +5252,15 @@
               (if (banned? text)
                 (note! "ROLLBACK" "banned" "pals" (wish-cue-or "The friends stayed" "banned"))
                 (let ((form (dress-form (extract-pals text) (runner-kind))))
-                  (if form
-                    (if (chat-open?)
-                      (set! wait-pals (list form (say-line text)))
-                      (consider-pals! form (say-line text)))
-                    (note! "ROLLBACK" "no-pal" "pals" (wish-cue-or "The friends stayed" "shape")))))))
+                  (let ((pre (hash-ref ans "pre" #f)))
+                    (if form
+                      (if (chat-open?)
+                        (set! wait-pals (list form (say-line text)))
+                        (if (and (hash? pre) (= (hash-ref pre "rev" -1) rule-rev)
+                                 (hash? (hash-ref pre "found" #f)))
+                          (consider-pals! form (say-line text) (hash-ref pre "found"))
+                          (consider-pals! form (say-line text))))
+                      (note! "ROLLBACK" "no-pal" "pals" (wish-cue-or "The friends stayed" "shape"))))))))
           (note! "ROLLBACK" (if (and (hash? ans) (not wish-mine)) (hash-ref ans "error" "llm") "llm")
                  "pals" (wish-cue-or "The friends stayed" "llm")))
         (set! wish-mine #f)
@@ -5302,7 +5314,9 @@
                         (proxy-post! (list-ref (thing-endpoint) 2) 2048 #f llm-timeout-s
                                      SCENE-SYS user (phrase-slot "scene"))
                         "")))
-          (channel:send scene-req (list tok user (if (string? posted) posted "")))))
+          (channel:send scene-req (hash "token" tok "user" user
+                                        "posted" (if (string? posted) posted "")
+                                        "rules" (rules-hash) "rev" rule-rev))))
       (sync-llm-busy!))))
 
 (define (pals-gap-ms)
@@ -5431,7 +5445,8 @@
       (set! pals-next (+ run-ms (pals-gap-ms)))
       (let ((user (llm-prompt "pals")))
         (set! pals-hint "")
-        (channel:send pals-req (list tok user)))
+        (channel:send pals-req (hash "token" tok "user" user
+                                      "rules" (rules-hash) "rev" rule-rev)))
       (sync-llm-busy!))))
 
 (define (ask-motif!)
@@ -8718,10 +8733,31 @@
                                  (if (number? n) n 0))
                                1)
                        "content" (reply-field msg 3)
-                       "error" (reply-field msg 4))))
+                       "error" (reply-field msg 4)
+                       "pre" (list-ref-or msg 5 #f))))
     (else #f)))
 
-(define (deliver! res kind tok ans)
+(define (worker-pre kind ans rules rev)
+  (if (and (hash? ans) (hash-ref ans "ok")
+           (string? (hash-ref ans "content" "")))
+    (let ((text (hash-ref ans "content" "")))
+      (cond
+        ((string=? kind "scene")
+         (let ((form (try (extract-garden text) (catch (e) #f))))
+           (if (string? form)
+             (hash "kind" "scene" "form" form "rev" rev
+                   "found" (try (check-scene form) (catch (e) #f)))
+             #f)))
+        ((string=? kind "pals")
+         (let ((form (try (dress-form (extract-pals text) (runner-kind)) (catch (e) #f))))
+           (if (string? form)
+             (hash "kind" "pals" "form" form "rev" rev
+                   "found" (try (check-roster form) (catch (e) #f)))
+             #f)))
+        (else #f)))
+    #f))
+
+(define (deliver! res kind tok ans pre)
   (let ((body (if (hash? ans) ans (hash "ok" #f "error" "bad" "content" ""))))
     (channel:send res
                   (list kind
@@ -8730,7 +8766,8 @@
                         (let ((content (hash-ref body "content" "")))
                           (if (string? content) content ""))
                         (let ((err (hash-ref body "error" "")))
-                          (if (string? err) err ""))))))
+                          (if (string? err) err ""))
+                        (if (hash? pre) pre #f)))))
 
 ; One chat POST at a time. A second call used to run beside the first,
 ; and a trial opened on the tick then wedged the first POST so its
@@ -8767,7 +8804,12 @@
                       ((and (pair? job) (pair? (cdr job)) (pair? (cdr (cdr job)))
                             (string? (car (cdr (cdr job)))))
                        (car (cdr (cdr job))))
-                      (else ""))))
+                      ((hash? job)
+                       (let ((p (hash-ref job "posted" "")))
+                         (if (string? p) p "")))
+                      (else "")))
+            (rules (if (hash? job) (hash-ref job "rules" #f) #f))
+            (rev (if (hash? job) (hash-ref job "rev" -1) -1)))
         (cond
           ((string=? kind "scene") (set! scene-working #t))
           ((string=? kind "pals") (set! pals-working #t))
@@ -8782,8 +8824,12 @@
             (channel:recv stall-ch)
             (set! stall-waiting #f))
           #f)
-        (let ((ans (call-llm! sys user (phrase-slot kind) posted)))
-          (deliver! res kind tok ans))
+        (let* ((ans (call-llm! sys user (phrase-slot kind) posted))
+               (pre (if (and (or (string=? kind "scene") (string=? kind "pals"))
+                             (hash? rules) (number? rev))
+                      (worker-pre kind ans rules rev)
+                      #f)))
+          (deliver! res kind tok ans pre))
         (cond
           ((string=? kind "scene") (set! scene-working #f))
           ((string=? kind "pals") (set! pals-working #f))
