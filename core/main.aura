@@ -286,6 +286,7 @@
 (define scene-working #f)
 (define scene-queue (list))
 (define motif-queue (list))
+(define edsl-queue (list))
 (define pals-working #f)
 (define motif-req #f)
 (define scene-req #f)
@@ -1986,6 +1987,7 @@
   (set! style-st (if (and evolver-on daily-on) (style-neutral 1) (style-blank)))
   (set! scene-queue (list))
   (set! motif-queue (list))
+  (set! edsl-queue (list))
   (law-reset!)
   (load-coins!)
   (coin-reset-course!)
@@ -4831,61 +4833,38 @@
 
 (define (consider-scene! text say . rest)
   (let ((form (one-line (if (string? text) text ""))))
-    ; check-scene inside the trial's child workspace re-walks the garden
-    ; on that fresh copy, and that walk was most of the propose. The
-    ; check is pure. Run it here and hand the same hash to the evidence,
-    ; so KEEP / ROLLBACK stay the ones this call would have recorded.
     (let ((found (if (and (pair? rest) (hash? (car rest)))
                    (car rest)
                    (check-scene form))))
-      (let* ((cand (evo:candidate form (hash "id" (string-append "s" (int-str next-id))
-                                            "target" "scene-form")))
-             (trial (open-trial cand
-                                (hash "timeout-ms" 4000
-                                      "apply" (lambda (c) #t)
-                                      "evaluate"
-                                      (lambda (c)
-                                        (hash "status" "ok"
-                                              "objectives"
-                                              (hash "fair" (if (and found (hash-ref found "ok")) 1.0 0.0))
-                                              "constraints"
-                                              (if (and found (hash? (hash-ref found "violations")))
-                                                (hash-ref found "violations")
-                                                (hash "reachable" 1.0))
-                                              "behavior" (hash "band" (exact->inexact band))))))))
-        (if (trial-later? trial)
-          (begin (set! scene-later (list form say)) #f)
-          (if (trial-busy? trial)
-            (begin (set! wait-scene (list form say)) #f)
-            (begin
-              (if (or (not found) (not (hash-ref found "ok"))
-                      (not trial) (not (evo:trial-ok? trial)) (not (evo:feasible? trial)))
-                (note! "ROLLBACK" (if (and found (string? (hash-ref found "why")))
-                                    (hash-ref found "why")
-                                    "trial")
-                       "scene" "The garden stayed")
-                (let ((prev-form scene-now))
-                  (set! scene-now form)
-                  (let ((ev (hash "status" "ok"
-                                  "objectives" (hash "fair" 1.0)
-                                  "constraints" (hash-ref found "violations")
-                                  "behavior" (hash "band" (exact->inexact band)))))
-                    (queue-tell! "scene-form" cand ev)
-                    (if (binding-landed? "scene-form" (scene-body form) form)
-                      (begin
-                        (apply-scene! found form)
-                        (set! rule-rev (+ rule-rev 1))
-                        (set! rules-dirty #t)
-                        (set! rules-thin #f)
-                        (note! "KEEP" "fair" "scene"
-                              (if (and (string? say) (> (string-length say) 0))
-                                say
-                                (hash-ref found "cue" "The garden changed color"))
-                              "sky" "How should the garden look?"))
-                      (begin
-                        (set! scene-now prev-form)
-                        (note! "ROLLBACK" "commit" "scene" "The garden stayed"))))))
-              (release-slot!))))))))
+      (if (or (not found) (not (hash-ref found "ok")))
+        (note! "ROLLBACK" (if (and found (string? (hash-ref found "why")))
+                            (hash-ref found "why")
+                            "shape")
+               "scene" "The garden stayed")
+        (let ((prev-form scene-now))
+          (set! scene-now form)
+          (let ((ev (hash "status" "ok"
+                          "objectives" (hash "fair" 1.0)
+                          "constraints" (hash-ref found "violations")
+                          "behavior" (hash "band" (exact->inexact band)))))
+            (queue-tell! "scene-form"
+                         (evo:candidate form (hash "id" (string-append "s" (int-str next-id))
+                                                   "target" "scene-form"))
+                         ev)
+            (if (binding-landed? "scene-form" (scene-body form) form)
+              (begin
+                (apply-scene! found form)
+                (set! rule-rev (+ rule-rev 1))
+                (set! rules-dirty #t)
+                (set! rules-thin #f)
+                (note! "KEEP" "fair" "scene"
+                      (if (and (string? say) (> (string-length say) 0))
+                        say
+                        (hash-ref found "cue" "The garden changed color"))
+                      "sky" "How should the garden look?"))
+              (begin
+                (set! scene-now prev-form)
+                (note! "ROLLBACK" "commit" "scene" "The garden stayed")))))))))
 
 ; rest is an optional note arm. Guest cars pass "guest" so a rolled-in
 ; car is not read as a model phrase that restyled the runner.
@@ -5220,6 +5199,13 @@
       (set! motif-queue (cdr motif-queue))
       (consider-form! (car job) (car (cdr job))))))
 
+(define (edsl-step!)
+  (if (null? edsl-queue)
+    #f
+    (let ((job (car edsl-queue)))
+      (set! edsl-queue (cdr edsl-queue))
+      (try (job) (catch (e) #f)))))
+
 (define (take-scene! c msg)
   (let ((tok (hash-ref msg "token" -1)))
     (wish-begin! tok "scene")
@@ -5450,9 +5436,18 @@
                       (asked (if (string=? theme "free") hint theme))
                       (install (or (string=? theme "free") enter)))
                   (if (and (string? form) (edsl-serves? asked form))
-                    (if (consider-edsl! form (say-line text) install install)
-                      (begin (if install (set! edsl-held #f) #f) (preview-drop!))
-                      (refine-miss theme hint fallback held enter "shape"))
+                    (begin
+                      (set! edsl-queue
+                        (append edsl-queue
+                          (list (lambda ()
+                            (if (consider-edsl! form (say-line text) install install)
+                              (begin
+                                (if install (set! edsl-held #f) #f)
+                                (preview-drop!)
+                                (set! rules-dirty #t)
+                                (set! state-full #t))
+                              (refine-miss theme hint fallback held enter "shape"))))))
+                      #t)
                     (refine-miss theme hint fallback held enter "shape")))))))
           (refine-miss theme hint fallback held enter "llm"))
         (send c (rules-msg))
@@ -7251,6 +7246,7 @@
     (set! style-st (if (and evolver-on daily-on) (style-neutral 1) (style-blank)))
     (set! scene-queue (list))
     (set! motif-queue (list))
+    (set! edsl-queue (list))
     (law-reset!)
     (set! run-mult 1)
     (set! chal-coins 0)
@@ -7994,7 +7990,8 @@
       ; waits, the current one does not.
       (if (pair? scene-queue) (scene-step!) #f)
       (if (pair? motif-queue) (motif-step!) #f)
-      (if (or pals-job (pair? pals-queue)) (pals-step!) #f))
+      (if (or pals-job (pair? pals-queue)) (pals-step!) #f)
+      (if (pair? edsl-queue) (edsl-step!) #f))
     (idle-trace!)
     #t))
 
@@ -8015,7 +8012,9 @@
     (begin (set! idle-phase "scene") (scene-step!))
     (if (pair? motif-queue)
       (begin (set! idle-phase "motif") (motif-step!))
-      (law-level-enter!)))
+      (if (pair? edsl-queue)
+        (begin (set! idle-phase "biome") (edsl-step!))
+        (law-level-enter!))))
   (if (and evolver-on (= law-phase 1) (law-proof-window?))
     (begin (set! idle-phase "law-proof") (law-proof-step!))
     (if (pair? tell-later)
