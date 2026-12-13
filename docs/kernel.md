@@ -1,0 +1,83 @@
+# Deterministic kernel
+
+`kernel/lumen_kernel.c` is one C source. It builds into
+
+- `out/kernel/liblumen_kernel.so` (server, `std/ffi`), and
+- `web/lumen_kernel.wasm` (browser, fixed memory, no imports).
+
+`scripts/build-kernel.sh` builds both with `-ffp-contract=off -fno-fast-math`
+so a multiply-add is never fused on one target and not the other. It also
+cross-builds the other Linux arch as a freestanding `.so` when clang and
+lld are present. Without a compiler the script prints a note and exits 0;
+the game then keeps `lib/phys.aura` and `web/sim.mjs`.
+
+## What the kernel is allowed to know
+
+The C file has no theme, level, NPC, coin, law, biome or wish name. It
+implements road slabs, lanes, gravity/jump/slide, collision boxes, moving
+flyers, poppers, rivals, pickups, trajectories, force fields, follow
+springs, slots and a seeded PRNG. Every value arrives in a compact
+parameter table compiled by Aura from an S-expr. `grep -nE
+'(coin|pal|biome|law|dress|sky|city|garden|npc)' kernel/` finds only the
+generic `LUMEN_EV_COIN` event name, which describes a pickup, not a theme.
+
+## ABI 1
+
+`kernel/lumen_kernel.h` is the contract. Important pieces:
+
+- `lumen_abi_version() -> uint32` must equal `LUMEN_ABI_VERSION` (1).
+- `lumen_table_check(table, words)` refuses a wrong magic, table
+  version, length, or a non-zero reserved header word.
+- `lumen_table_publish` writes the back buffer and flips the front
+  sequence; a step reads one consistent front table.
+- `lumen_step(player, pieces, n, lens, rules, n_rules, dt, held,
+  max_x, road_scale)` runs one fixed step and returns `LUMEN_EV_*`.
+- `lumen_state_hash[_lo|_hi]` is the bitwise replay digest.
+
+Piece rows are 12 doubles: `k x w h y lane phase vx vy fuse look
+bounce`. `lens[i]` is the authored field count, so a six-field ground
+slab stays six fields after a step unless the kernel extends it.
+
+Rules words are listed in `lumen_kernel.h` (`LUMEN_R_*`). Missing words
+keep the documented fallback. Feel values (`grace`, `drag`,
+`drag-scale`, `takeoff`, lane width/accel/speed, bump cost) are data in
+the table, not constants in a gameplay module.
+
+## Loading and fallback
+
+`lib/kernel.aura` loads the `.so` through `std/ffi` only when
+`LUMEN_KERNEL` is not `0` and the sandbox was granted `effect:ffi`.
+`./run.sh` adds `ffi` to the grant only when `out/kernel/liblumen_kernel.so`
+exists. A missing library, a wrong ABI, a denied grant, a piece list over
+2048 rows, or a rule that still needs the Aura latch (`var-jump`, a
+magnet) makes `kernel-step` return `#f`; `lib/phys.aura` then runs
+`step-aura`. The browser path is the same idea (see `web/sim.mjs`).
+
+The Aura wrapper copies the player and pieces into native buffers, calls
+one step, and rebuilds only the rows whose bits changed. The input vector
+and input lists are never written, so a trial child cannot leak into its
+parent.
+
+## Verification
+
+`node scripts/check-kernel.mjs` builds both targets and checks:
+
+1. one fixed 90-step scenario repeated 1000 times in wasm has one
+   bitwise hash;
+2. the same scenario through `.so`/Aura has the same hash (90 kernel
+   steps, no fallback);
+3. a `-DLUMEN_ABI_VERSION=2` library is refused as `abi-mismatch`;
+4. the empty FFI call.
+
+On 2026-12-13, Debian arm64, load1 7.05 (shared host):
+
+| check | result |
+| --- | --- |
+| wasm determinism | 1000 × 90 steps, one hash, 33 ms |
+| so/wasm parity | `7e488687819d6ebb` both |
+| ABI 2 | refused, Aura path |
+| empty FFI step (`lumen_integrate`) | **1920 ns/call** (192 ms / 100000) |
+| `aura test --preset dev` | identical to the Aura-only run; the two known `trial_test` pin-contract failures are environmental and unchanged |
+
+The empty-call number is the cost of crossing FFI, not a gameplay step;
+a 60-piece step is measured in #117.

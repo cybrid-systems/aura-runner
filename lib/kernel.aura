@@ -1,0 +1,270 @@
+; Shared deterministic kernel. The C source lives in kernel/ and builds
+; both the server .so (std/ffi) and the browser .wasm. Aura compiles the
+; rules into the table this module loads; the kernel only executes
+; generic mechanics. No theme, level, NPC, coin or law is named here.
+;
+; The wrapper copies the player and the authored pieces into native
+; buffers, calls one step, and rebuilds only the pieces that changed.
+; The input vector and input lists are never written, so a trial child
+; cannot leak into its parent.
+;
+; A missing library, a missing ffi grant, a version mismatch or a rule
+; that needs the Aura latch all return #f and the caller stays on
+; lib/phys.aura.
+
+(require "lib/feel")
+
+(define KERNEL-ABI 1)
+(define KERNEL-CAP 2048)
+(define KERNEL-STRIDE 12)
+(define KERNEL-RULES 30)
+
+(define kernel-lib #f)
+(define kernel-inst #f)
+(define kernel-stepf #f)
+(define kernel-hashf #f)
+(define kernel-hashlo #f)
+(define kernel-hashi #f)
+(define kernel-pv #f)
+(define kernel-qv #f)
+(define kernel-lv #f)
+(define kernel-rv #f)
+(define kernel-ready #f)
+(define kernel-tried #f)
+(define kernel-why "")
+(define kernel-steps 0)
+(define kernel-n 0)
+(define kernel-fallbacks 0)
+
+(define (kern-env name)
+  (let ((v (try (getenv name) (catch (e) ""))))
+    (if (string? v) v "")))
+
+(define (kernel-requested?)
+  (not (string=? (kern-env "LUMEN_KERNEL") "0")))
+
+(define (kernel-open!)
+  (try
+    (begin
+      (require "std/ffi" all:)
+      (let* ((path (if (> (string-length (kern-env "LUMEN_KERNEL_LIB")) 0)
+                     (kern-env "LUMEN_KERNEL_LIB")
+                     "out/kernel/liblumen_kernel.so"))
+             (lib (c-load path)))
+        (begin
+          (set! kernel-lib lib)
+          (let* ((verf (c-func lib "lumen_abi_version" "() -> Int")))
+            (if (or (equal? verf 0) (not verf))
+              (begin (set! kernel-why "no-library") #f)
+              (let* ((ver verf)
+                     (got (try (ver) (catch (e) -1))))
+              (if (not (= got KERNEL-ABI))
+                (begin (set! kernel-why "abi-mismatch") #f)
+                (begin
+                  (set! kernel-inst ((c-func lib "lumen_create" "(Int) -> Opaque") KERNEL-CAP))
+                  (set! kernel-stepf
+                        (c-func lib "lumen_step"
+                                "(Opaque Opaque Opaque Int Opaque Opaque Int Float Int Float Float) -> Int"))
+                  (set! kernel-hashf
+                        (c-func lib "lumen_state_hash"
+                                "(Opaque Opaque Int Opaque) -> Int"))
+                  (set! kernel-hashlo
+                        (c-func lib "lumen_state_hash_lo"
+                                "(Opaque Opaque Int Opaque) -> Int"))
+                  (set! kernel-hashi
+                        (c-func lib "lumen_state_hash_hi"
+                                "(Opaque Opaque Int Opaque) -> Int"))
+                  (set! kernel-pv (c-view (c-alloc (* 16 8)) 0 16 "f64"))
+                  (set! kernel-qv (c-view (c-alloc (* KERNEL-CAP KERNEL-STRIDE 8)) 0
+                                          (* KERNEL-CAP KERNEL-STRIDE) "f64"))
+                  (set! kernel-lv (c-view (c-alloc (* KERNEL-CAP 4)) 0 KERNEL-CAP "u32"))
+                  (set! kernel-rv (c-view (c-alloc (* KERNEL-RULES 8)) 0 KERNEL-RULES "f64"))
+                  (set! kernel-ready #t)
+                  #t))))))))
+    (catch (e) (begin (set! kernel-why "load-error") #f))))
+
+(define (kernel-boot!)
+  (if kernel-tried
+    kernel-ready
+    (begin
+      (set! kernel-tried #t)
+      (if (not (kernel-requested?))
+        (begin (set! kernel-why "disabled") #f)
+        (begin
+          (set! kernel-ready (kernel-open!))
+          kernel-ready)))))
+
+(define (kernel-available?) (kernel-boot!))
+
+; Two halves, each below 2^32, so the compare does not round through a
+; double. A caller that only needs one number can combine them itself.
+(define (kernel-buffers-hash)
+  (if (not kernel-ready)
+    (list 0 0)
+    (try (list (kernel-hashlo kernel-pv kernel-qv kernel-n kernel-lv)
+               (kernel-hashi kernel-pv kernel-qv kernel-n kernel-lv))
+         (catch (e) (list 0 0)))))
+
+(define (kernel-status)
+  (hash "ready" kernel-ready "why" kernel-why "abi" KERNEL-ABI
+          "steps" kernel-steps "fallbacks" kernel-fallbacks))
+
+(define (kern-nth xs i fallback)
+  (let loop ((ys xs) (n 0))
+    (if (or (not (pair? ys)) (null? ys))
+      fallback
+      (if (= n i)
+        (let ((v (car ys))) (if (number? v) (exact->inexact v) fallback))
+        (loop (cdr ys) (+ n 1))))))
+
+(define (kern-pack-player! p)
+  (let loop ((i 0))
+    (if (>= i 16)
+      #t
+      (begin
+        (c-view-set! kernel-pv i
+                     (let ((v (vector-ref p i)))
+                       (if (number? v) (exact->inexact v) 0.0)))
+        (loop (+ i 1))))))
+
+(define (kern-pack-pieces! pieces n)
+  (let loop ((ps pieces) (i 0))
+    (if (or (null? ps) (>= i n))
+      #t
+      (let* ((q (car ps))
+             (len (if (pair? q) (length q) 0)))
+        (if (or (not (pair? q)) (> len KERNEL-STRIDE))
+          #f
+          (begin
+            (let ((base (* i KERNEL-STRIDE)))
+              (let fill ((j 0))
+                (if (>= j KERNEL-STRIDE)
+                  #t
+                  (begin
+                    (c-view-set! kernel-qv (+ base j) (kern-nth q j 0.0))
+                    (fill (+ j 1))))))
+            (c-view-set! kernel-lv i len)
+            (loop (cdr ps) (+ i 1))))))))
+
+(define (kern-rule rules key fallback)
+  (let ((v (hash-ref rules key #f)))
+    (cond ((number? v) (exact->inexact v))
+          ((equal? v #t) 1.0)
+          (else fallback))))
+
+(define (kern-pack-rules! rules)
+  (let ((vals
+         (list
+          (kern-rule rules "g" 32.0)
+          (kern-rule rules "jump" 11.2)
+          (kern-rule rules "speed" 5.0)
+          (kern-rule rules "slide" 0.48)
+          (kern-rule rules "coyote" 0.12)
+          (kern-rule rules "forgive" 0.12)
+          (kern-rule rules "ph" (feel-num "ph"))
+          (kern-rule rules "pw" (feel-num "pw"))
+          (kern-rule rules "sh" (feel-num "sh"))
+          (kern-rule rules "worth" 25.0)
+          (kern-rule rules "air" 0.0)
+          (kern-rule rules "magnet" 0.0)
+          (kern-rule rules "pickup-pad" (feel-num "pickup-pad"))
+          (kern-rule rules "jump-buffer" (feel-num "jump-buffer"))
+          (kern-rule rules "slide-buffer" (feel-num "slide-buffer"))
+          (kern-rule rules "strict" 0.0)
+          (kern-rule rules "var-jump" 0.0)
+          (kern-rule rules "var-min" 0.06)
+          (kern-rule rules "var-fall" 1.45)
+          (kern-rule rules "var-cut" 3.0)
+          (kern-rule rules "var-half" 1.0)
+          (kern-rule rules "var-snap" 0.0)
+          (feel-num "grace")
+          (feel-num "drag")
+          (feel-num "drag-scale")
+          (feel-num "takeoff")
+          1.8
+          160.0
+          16.0
+          15.0)))
+  (let loop ((xs vals) (i 0))
+    (if (null? xs)
+      #t
+      (begin (c-view-set! kernel-rv i (car xs)) (loop (cdr xs) (+ i 1)))))))
+
+(define (kern-same-piece? q i len)
+  (let ((base (* i KERNEL-STRIDE)))
+    (let loop ((ys q) (j 0))
+      (if (>= j len)
+        #t
+        (if (or (not (pair? ys)) (null? ys))
+          #f
+          (if (= (car ys) (c-view-ref kernel-qv (+ base j)))
+            (loop (cdr ys) (+ j 1))
+            #f))))))
+
+(define (kern-pieces-same? pieces n)
+  (let loop ((ps pieces) (i 0))
+    (if (or (null? ps) (>= i n))
+      #t
+      (let* ((q (car ps)) (len (length q)))
+        (if (and (kern-same-piece? q i len) (= (c-view-ref kernel-lv i) len))
+          (loop (cdr ps) (+ i 1))
+          #f)))))
+
+(define (kern-unpack-piece i len)
+  (let ((base (* i KERNEL-STRIDE)))
+    (let loop ((j (- len 1)) (acc '()))
+      (if (< j 0)
+        acc
+        (loop (- j 1) (cons (c-view-ref kernel-qv (+ base j)) acc))))))
+
+(define (kern-rebuild pieces n)
+  (let loop ((ps pieces) (i 0) (acc '()))
+    (if (or (null? ps) (>= i n))
+      (reverse acc)
+      (let ((len (c-view-ref kernel-lv i)))
+        (loop (cdr ps) (+ i 1)
+              (cons (kern-unpack-piece i len) acc))))))
+
+(define (kern-event n)
+  (cond ((= n 0) "ok")
+        ((= n 1) "coin")
+        ((= n 2) "spring")
+        ((= n 3) "bump")
+        ((= n 4) "oops")
+        (else "dead")))
+
+; Return (list player pieces event), or #f to stay on the Aura path.
+(define (kernel-step p pieces rules dt held)
+  (if (not (kernel-boot!))
+    #f
+    (let* ((n (if (list? pieces) (length pieces) -1))
+           (magnet (kern-rule rules "magnet" 0.0))
+           (var (kern-rule rules "var-jump" 0.0)))
+      (if (or (< n 0) (> n KERNEL-CAP) (>= var 1.0) (> magnet 0.0))
+        (begin (set! kernel-why "aura-rule") #f)
+        (if (or (not (kern-pack-player! p)) (not (kern-pack-pieces! pieces n)))
+          (begin (set! kernel-why "pack") #f)
+          (begin
+            (kern-pack-rules! rules)
+            (set! kernel-n n)
+            (let ((ev (try (kernel-stepf kernel-inst kernel-pv kernel-qv n kernel-lv
+                                         kernel-rv KERNEL-RULES
+                                         (exact->inexact dt)
+                                         (if held 1 0)
+                                         1e300 1.0)
+                           (catch (e) (begin (set! kernel-why (string-append "step-error:" (if (string? e) e "?"))) -1)))))
+              (if (< ev 0)
+                #f
+                (let ((body (make-vector 16 0.0)))
+                  (let loop ((i 0))
+                    (if (>= i 16)
+                      #t
+                      (begin
+                        (vector-set! body i (c-view-ref kernel-pv i))
+                        (loop (+ i 1)))))
+                  (set! kernel-steps (+ kernel-steps 1))
+                  (list body
+                        (if (kern-pieces-same? pieces n)
+                          pieces
+                          (kern-rebuild pieces n))
+                        (kern-event ev)))))))))))

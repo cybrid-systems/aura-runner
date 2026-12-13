@@ -37,7 +37,11 @@ on_signal() {
   exit 0
 }
 
-/opt/aura/bin/aura --quiet --preset dev --grant network core/main.aura \
+grant="network"
+if [ -f /opt/lumen-run/out/kernel/liblumen_kernel.so ]; then
+  grant="network,ffi"
+fi
+/opt/aura/bin/aura --quiet --preset dev --grant "$grant" core/main.aura \
   > /opt/lumen-run/out/aura.log 2>&1 &
 aura_pid=$!
 node bridge/server.mjs &

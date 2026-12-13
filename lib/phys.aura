@@ -43,6 +43,7 @@
 ;   distance. Missing numbers keep RIVAL-COOL and RIVAL-COMMIT.
 
 (require "lib/feel")
+(require "lib/kernel")
 
 (define PHYS-DT (/ 1.0 60.0))
 (define LANE-W 1.8)
@@ -806,7 +807,7 @@
 ; event is "ok" "coin" "spring" "bump" "oops" "dead".
 ; "dead" happens only under strict rules. A playing run stumbles:
 ; "bump" is an obstacle, "oops" is a gap the runner was set past.
-(define (step p pieces rules dt . rest)
+(define (step-aura p pieces rules dt . rest)
   (if (<= (pxs p 5) 0.0)
     (list p pieces "dead")
     (let ((pieces (pull-pickups
@@ -893,6 +894,18 @@
            (p7 (pset (pset (pset (pset p6 0 x) 1 y2) 2 vy2) 14 thrust1)))
       (let ((done (finish-step p7 pieces rules climb)))
         (list (ease-lane (car done) dt) (car (cdr done)) (car (cdr (cdr done)))))))))
+
+; The kernel is the same fixed step, compiled once as a .so and once as
+; wasm from kernel/lumen_kernel.c. lib/kernel.aura refuses it when the
+; library, the ABI, the ffi grant or a rule that needs the Aura latch is
+; missing; this wrapper then keeps the existing path. The copy in and
+; the rebuild out preserve the rule that a step never writes its inputs.
+(define (step p pieces rules dt . rest)
+  (let ((held (rest-held? rest)))
+    (if (kernel-available?)
+      (let ((r (kernel-step p pieces rules dt held)))
+        (if r r (step-aura p pieces rules dt held)))
+      (step-aura p pieces rules dt held))))
 
 (define (finish-step p7 pieces rules climb)
   (let ((floor (road-height (player-x p7) pieces)))

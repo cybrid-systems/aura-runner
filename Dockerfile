@@ -86,12 +86,22 @@ RUN --mount=type=cache,target=/dl,sharing=locked \
 
 FROM fetch-${TARGETARCH} AS fetched
 
+FROM debian:bookworm-slim AS kernel-build
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends gcc libc6-dev \
+ && rm -rf /var/lib/apt/lists/*
+WORKDIR /src
+COPY kernel ./kernel
+COPY scripts/build-kernel.sh ./scripts/build-kernel.sh
+RUN sh scripts/build-kernel.sh
+
 FROM debian:bookworm-slim
 RUN apt-get update \
  && apt-get install -y --no-install-recommends ca-certificates \
  && rm -rf /var/lib/apt/lists/*
 COPY --from=fetched /out/bin/node /usr/local/bin/node
 COPY --from=fetched /opt/aura /opt/aura
+COPY --from=kernel-build /src/out/kernel /opt/lumen-run/out/kernel
 ENV PATH="/opt/aura/bin:/usr/local/bin:${PATH}" \
     AURA_SANDBOX=off \
     AURA_RUNNER_BIND=0.0.0.0 \
