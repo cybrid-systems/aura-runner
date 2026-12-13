@@ -683,6 +683,33 @@
         "mood" (snap-mood)
         "spec" edsl-spec))
 
+(define (note-row! kind why arm cue mark ask margin tracked added)
+  (if tracked (set! world-tree (hash-ref added "tree" world-tree)) #f)
+  (let ((row (if (not tracked)
+               (hash "op" "decision" "kind" kind "why" why "arm" arm
+                     "via" publish-via "cue" cue "mark" mark "ask" ask)
+               (if (hash? (hash-ref added "snap" #f))
+                 (hash "op" "decision" "kind" kind "why" why "arm" arm
+                       "via" publish-via "cue" cue "mark" mark "ask" ask
+                       "world" (hash-ref added "id" "")
+                       "parent" (hash-ref added "parent" "")
+                       "snap" (hash-ref added "snap" #f))
+                 (hash "op" "decision" "kind" kind "why" why "arm" arm
+                       "via" publish-via "cue" cue "mark" mark "ask" ask
+                       "world" (hash-ref added "id" "")
+                       "parent" (hash-ref added "parent" ""))))))
+    (set! audit (cons (hash "kind" kind "why" why "arm" arm "cue" cue) audit))
+    (if (> (length audit) 12)
+      (set! audit (take-n audit 12))
+      #f)
+    (set! pending (cons row pending))
+    ; evo:record! mutates while a POST is in flight and wedges that call.
+    ; The row waits on the queue until the tick after the POST leaves.
+    ; The decision is still sent to the client.
+    (record-hold! (or (llm-posting?) (chat-open?)))
+    (record-note! arm kind why margin)
+    row))
+
 (define (note! kind why arm . rest)
   (let ((cue (if (and (pair? rest) (string? (car rest))) (car rest) ""))
         (mark (if (and (pair? rest) (pair? (cdr rest)) (string? (car (cdr rest))))
@@ -695,36 +722,17 @@
            (added (if tracked
                     (world-add world-tree kind why arm cue (world-snap-now) (monotonic-ms))
                     #f)))
-      (if tracked (set! world-tree (hash-ref added "tree" world-tree)) #f)
-      (let ((row (if (not tracked)
-                   (hash "op" "decision" "kind" kind "why" why "arm" arm
-                         "via" publish-via "cue" cue "mark" mark "ask" ask)
-                   (if (hash? (hash-ref added "snap" #f))
-                     (hash "op" "decision" "kind" kind "why" why "arm" arm
-                           "via" publish-via "cue" cue "mark" mark "ask" ask
-                           "world" (hash-ref added "id" "")
-                           "parent" (hash-ref added "parent" "")
-                           "snap" (hash-ref added "snap" #f))
-                     (hash "op" "decision" "kind" kind "why" why "arm" arm
-                           "via" publish-via "cue" cue "mark" mark "ask" ask
-                           "world" (hash-ref added "id" "")
-                           "parent" (hash-ref added "parent" ""))))))
-    (set! audit (cons (hash "kind" kind "why" why "arm" arm "cue" cue) audit))
-    (if (> (length audit) 12)
-      (set! audit (take-n audit 12))
-      #f)
-    (set! pending (cons row pending))
-    ; evo:record! mutates while a POST is in flight and wedges that call.
-    ; The row waits on the queue until the tick after the POST leaves.
-    ; The decision is still sent to the client.
-    (record-hold! (or (llm-posting?) (chat-open?)))
-    (record-note! arm kind why margin)
-    row))))
+      (note-row! kind why arm cue mark ask margin tracked added))))
+
+(define (note-with-world! kind why arm cue mark ask margin added)
+  (note-row! kind why arm cue mark ask margin #t added))
 
 ; A note's world-add is bookkeeping; a pals bind must not pay it in the
 ; same idle window as its publish. Queue the KEEP/ROLLBACK note and apply
 ; it after the next state.
 (define late-notes (list))
+(define late-world-busy #f)
+(define late-current #f)
 (define (note-soon! kind why arm cue mark ask)
   (set! late-notes (cons (list kind why arm cue mark ask) late-notes))
   (if (> (length late-notes) 16)
@@ -732,12 +740,25 @@
     #f)
   #t)
 (define (flush-late-notes!)
-  (if (pair? late-notes)
+  (if (or late-world-busy (not (pair? late-notes)))
+    #f
     (let ((x (car late-notes)))
       (set! late-notes (cdr late-notes))
-      (note! (lref x 0) (lref x 1) (lref x 2)
-             (lref x 3) (lref x 4) (lref x 5)))
-    #f))
+      (if (and work-on conn (world-track? (lref x 0) (lref x 1) (lref x 2)))
+        (begin
+          (set! work-ask-id (+ work-ask-id 1))
+          (set! late-current x)
+          (set! late-world-busy (number->string work-ask-id))
+          (send conn (hash "op" "work-ask"
+                           "id" late-world-busy "kind" "world"
+                           "note-kind" (lref x 0) "why" (lref x 1)
+                           "arm" (lref x 2) "cue" (lref x 3)
+                           "tree" world-tree
+                           "snap" (world-snap-now)
+                           "stamp" (monotonic-ms)))
+          #t)
+        (note! (lref x 0) (lref x 1) (lref x 2)
+               (lref x 3) (lref x 4) (lref x 5))))))
 
 (define (flush-notes! c)
   (let loop ((xs (reverse pending)))
@@ -2066,6 +2087,8 @@
 (define (reset-run!)
   (set! tick-effects (list))
   (set! late-notes (list))
+  (set! late-world-busy #f)
+  (set! late-current #f)
   ; A kept thing stays with the world. The new road carries it from 0.
   (if (hash? thing-live) (set! thing-live (hash-set thing-live "from" 0)) #f)
   (set! thing-bumps 0)
@@ -8774,6 +8797,24 @@
            (try (hash-set! archive-text bid form) (catch (e) #f))
            #f))
        (archive-flush!))
+      ((string=? kind "world")
+       (let ((x late-current))
+         (set! late-world-busy #f)
+         (set! late-current #f)
+         (if (and (hash? msg) (hash-ref msg "ok" #f) (pair? x))
+           (let ((tree (hash-ref msg "tree" #f)))
+             (if (hash? tree) (set! world-tree tree) #f)
+             (note-with-world! (lref x 0) (lref x 1) (lref x 2)
+                               (lref x 3) (lref x 4) (lref x 5) 0.0
+                               (hash "id" (hash-ref msg "wid" "")
+                                     "parent" (hash-ref msg "parent" "")
+                                     "snap" (hash-ref msg "snap" #f)
+                                     "tree" tree)))
+           (if (pair? x)
+             (note! (lref x 0) (lref x 1) (lref x 2)
+                    (lref x 3) (lref x 4) (lref x 5))
+             #f)))
+       (flush-late-notes!))
       (else #f))))
 
 ; A thing fairness check on the worker process. The calling fiber parks
