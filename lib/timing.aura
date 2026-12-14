@@ -14,16 +14,18 @@
     timing-clock
     (begin
       (set! timing-tried #t)
+      ; std/ffi is already loaded when the ffi grant is present (lib/kernel
+      ; opens it there). Calling require here raises an uncatchable
+      ; effect-denied module error in a network-only run and kills the core
+      ; (#179), so only try c-load and fall back when the binding is absent.
       (try
-        (begin
-          (require "std/ffi" all:)
         (let* ((lib (c-load "libc.so.6"))
                (fn (c-func lib "clock_gettime" "(Int Opaque) -> Int"))
                (ts (c-alloc 16)))
           (set! timing-clock fn)
           (set! timing-ts ts)
           (set! timing-sec (c-view ts 0 1 "i64"))
-          (set! timing-nsec (c-view ts 8 1 "i64"))))
+          (set! timing-nsec (c-view ts 8 1 "i64")))
         (catch (e) #f))
       timing-clock)))
 
