@@ -8673,16 +8673,12 @@
   ; keeps the socket and the workers going but does not move the run.
   (idle-span! "pump")
   (let ((ev (pump! (if (tick-wait? msg) 0.0 (tick-slice msg)))))
-    (if (and evolver-on (or (string=? ev "bump") (string=? ev "oops")))
-      (set! style-st (style-note style-st "bump" 1))
-      #f)
-    (if (or (string=? ev "bump") (string=? ev "oops"))
-      (note! "BUMP" ev "run"
-             (if (string=? ev "oops") "Back on the path" "Oops! Keep going"))
-      #f)
-    (thing-watch! ev)
-    (law-apply-safe! c)
-    (advance-pace!)
+    ; Only the physics loop rides the pre-send path. The bump note, the
+    ; thing watchdog, the law landing and the pace step are bookkeeping;
+    ; they used to sit between the last step and the state write, so a
+    ; slow note delayed the packet the page waits for. They run in the
+    ; tail below, after the state is on the wire, and land on the next
+    ; tick's rules/notes instead.
     (idle-span! "hold")
     (maybe-hold!)
     (maybe-cards!)
@@ -8736,7 +8732,21 @@
       ; tick; the rest wait for idle. The state is already on the wire,
       ; so this tail cannot delay the frame, and it is one bounded slice
       ; rather than the old all-five tail (the 253 ms send).
+      (idle-span! "tail")
       (begin
+        ; The physics step's bookkeeping. Delaying it one tick cannot
+        ; move the sim: law-apply-safe! and advance-pace! write the
+        ; rule cells the next step reads, and a bump note is a toast.
+        (if (and evolver-on (or (string=? ev "bump") (string=? ev "oops")))
+          (set! style-st (style-note style-st "bump" 1))
+          #f)
+        (if (or (string=? ev "bump") (string=? ev "oops"))
+          (note! "BUMP" ev "run"
+                 (if (string=? ev "oops") "Back on the path" "Oops! Keep going"))
+          #f)
+        (thing-watch! ev)
+        (law-apply-safe! c)
+        (advance-pace!)
         (flush-tick-effects!)
         (if (pair? scene-queue)
           (scene-step!)

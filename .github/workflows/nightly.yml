@@ -131,14 +131,18 @@ jobs:
           bin="$(bash scripts/install-aura.sh)"
           echo "AURA_BIN=$bin/aura" >> "$GITHUB_ENV"
           "$bin/aura" --version
+      - name: Live kernel gate (magnet and variable hop)
+        env:
+          AURA_SANDBOX: "off"
+        run: node scripts/check-live-kernel.mjs
       - name: Frame-time gate (report first)
         env:
           AURA_SANDBOX: "off"
         run: node scripts/check-frame-gate.mjs --seconds 90 --max-load 2 --out out/frame-gate.json
-      - name: Server tick gate, 300 s (report second)
+      - name: Server tick gate, 600 s (report second)
         env:
           AURA_SANDBOX: "off"
-        run: node scripts/check-tick-gate.mjs --seconds 300 --max-load 2 --out out/tick-gate.json
+        run: node scripts/check-tick-gate.mjs --seconds 600 --max-load 2 --out out/tick-gate.json
       - name: Upload the reports
         if: always()
         uses: actions/upload-artifact@v4
