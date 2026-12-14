@@ -135,11 +135,17 @@ jobs:
         env:
           AURA_SANDBOX: "off"
         run: node scripts/check-frame-gate.mjs --seconds 90 --max-load 2 --out out/frame-gate.json
-      - name: Upload the report
+      - name: Server tick gate, 300 s (report second)
+        env:
+          AURA_SANDBOX: "off"
+        run: node scripts/check-tick-gate.mjs --seconds 300 --max-load 2 --out out/tick-gate.json
+      - name: Upload the reports
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: frame-gate
-          path: out/frame-gate.json
+          name: perf-gates
+          path: |
+            out/frame-gate.json
+            out/tick-gate.json
           if-no-files-found: ignore
 

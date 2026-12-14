@@ -1,0 +1,19 @@
+{
+  "schema": 1,
+  "source": "4f66ec4 tick-load 20 Hz 120 s, seed 42, evolver on, real ./run.sh default (ffi grant, LUMEN_KERNEL=1), arm64 shared host load1 1.84->2.24 (contaminated). Thresholds are the measured values x1.2 per #145.",
+  "hz": 20,
+  "seconds": 120,
+  "stateHzMin": 16.4,
+  "gapP99Max": 121.0,
+  "gapMaxMax": 226.6,
+  "pumpP99Max": 63.6,
+  "stepP95Max": 18.4,
+  "coreCpuPctMax": 32.7,
+  "stateRatioMin": 0.833,
+  "driftPumpRatioMax": 1.5,
+  "driftPumpSlackMs": 5.0,
+  "driftStateHzRatioMin": 0.8,
+  "driftGapP99RatioMax": 1.5,
+  "driftGapSlackMs": 10.0,
+  "notes": "State rate is the server's own authority cadence with no browser. pump is one tick's whole step loop (usually three 1/60 s steps); step is pump/3. The drift checks compare the last third with the first: a cost that grows with pieces or a pack cache that stops hitting fails even when the whole-run mean looks fine (#158)."
+}
