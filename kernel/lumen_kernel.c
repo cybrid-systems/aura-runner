@@ -37,6 +37,10 @@ struct LumenKernel {
   double var_t;
   double var_released;
   double var_snapped;
+  /* Rows the last step wrote, so a host can read back only those. A
+   * row is generic piece storage; the kernel names no gameplay here. */
+  uint32_t changed_n;
+  uint16_t changed_rows[64];
   int changed;
 };
 
@@ -445,9 +449,22 @@ static double run_speed(double speed, const double *p, const double *r,
 }
 
 /* --- pickups, movers ------------------------------------------------ */
-static void pull_pickups(double *pieces, uint32_t n, uint32_t *lens,
-                         const double *p, double dt, double radius,
-                         const double *r, uint32_t nr) {
+static void mark_changed(LumenKernel *k, uint32_t i) {
+  uint32_t j;
+  if (!k) return;
+  if (k->changed_n >= 64) {
+    k->changed_n = 65; /* overflow: the host falls back to a full read */
+    return;
+  }
+  for (j = 0; j < k->changed_n; j++) {
+    if (k->changed_rows[j] == i) return;
+  }
+  k->changed_rows[k->changed_n++] = (uint16_t)i;
+}
+
+static void pull_pickups(LumenKernel *k, double *pieces, uint32_t n,
+                         uint32_t *lens, const double *p, double dt,
+                         double radius, const double *r, uint32_t nr) {
   double px, bl, r2, cap;
   uint32_t i;
   if (!(radius > 0.0)) return;
@@ -471,13 +488,14 @@ static void pull_pickups(double *pieces, uint32_t n, uint32_t *lens,
     adx = dx < 0.0 ? -dx : dx;
     st = adx > cap ? cap : adx;
     sign = dx < 0.0 ? -1.0 : 1.0;
+    mark_changed(k, i);
     q[1] = q[1] + sign * st;
     if (pl >= 0.0) pset(q, lp, 5, bl);
   }
 }
 
-static void step_rivals(double *pieces, uint32_t n, uint32_t *lens,
-                        const double *p, double dt) {
+static void step_rivals(LumenKernel *k, double *pieces, uint32_t n,
+                        uint32_t *lens, const double *p, double dt) {
   double px = p[0], want = p[9];
   uint32_t i;
   for (i = 0; i < n; i++) {
@@ -487,6 +505,7 @@ static void step_rivals(double *pieces, uint32_t n, uint32_t *lens,
     uint32_t len = *lp;
     double spd, cool_max, commit, lane, aim, cool, ahead, next, aim1;
     if (q[0] != 10.0) continue;
+    mark_changed(k, i);
     spd = pg(q, len, 7, 2.2);
     cool_max = pg(q, len, 10, 0.0) > 0.0 ? q[10] : 0.42;
     commit = pg(q, len, 11, 0.0) > 0.0 ? q[11] : 7.5;
@@ -514,7 +533,8 @@ static void step_rivals(double *pieces, uint32_t n, uint32_t *lens,
   }
 }
 
-static void nudge_flyers(double *pieces, uint32_t n, uint32_t *lens, double dt) {
+static void nudge_flyers(LumenKernel *k, double *pieces, uint32_t n,
+                         uint32_t *lens, double dt) {
   uint32_t i;
   for (i = 0; i < n; i++) {
     double *q = pieces + (size_t)i * LUMEN_PIECE_STRIDE;
@@ -522,12 +542,15 @@ static void nudge_flyers(double *pieces, uint32_t n, uint32_t *lens, double dt) 
     double spd;
     if (q[0] != 8.0) continue;
     spd = pg(q, len, 7, 0.0);
-    if (spd != 0.0) q[1] -= spd * dt;
+    if (spd != 0.0) {
+      mark_changed(k, i);
+      q[1] -= spd * dt;
+    }
   }
 }
 
-static void step_poppers(double *pieces, uint32_t n, uint32_t *lens,
-                         const double *p, double dt) {
+static void step_poppers(LumenKernel *k, double *pieces, uint32_t n,
+                         uint32_t *lens, const double *p, double dt) {
   double px = p[0];
   uint32_t i;
   for (i = 0; i < n; i++) {
@@ -537,6 +560,7 @@ static void step_poppers(double *pieces, uint32_t n, uint32_t *lens,
     double phase, fuse, vx, vy0, bounce, x, vy, y, vy1, floor, ahead, fuse1;
     int close;
     if (q[0] != 9.0) continue;
+    mark_changed(k, i);
     phase = pg(q, len, 6, 0.0);
     fuse = pg(q, len, 9, 0.0);
     if (phase > 0.5) {
@@ -663,8 +687,8 @@ static int rects(double ax1, double ay1, double ax2, double ay2, double bx1,
   return ax1 < bx2 && ax2 > bx1 && ay1 < by2 && ay2 > by1;
 }
 
-static int collide(double *p, double *pieces, uint32_t n, uint32_t *lens,
-                   const double *r, uint32_t nr) {
+static int collide(LumenKernel *kern, double *p, double *pieces, uint32_t n,
+                   uint32_t *lens, const double *r, uint32_t nr) {
   double forgive = rule_forgive(r, nr);
   double pad = rule_pad(r, nr);
   double lane_w = rule_lane_w(r, nr);
@@ -716,6 +740,7 @@ static int collide(double *p, double *pieces, uint32_t n, uint32_t *lens,
       double worth = pg(q, len, 6, 0.0);
       if (!(worth > 0.0)) worth = rule_worth(r, nr);
       q[0] = 0.0;
+      mark_changed(kern, i);
       p[6] += worth;
       event = LUMEN_EV_COIN;
     } else if (hurt && k == 6.0 && p[1] <= floor + 0.05 && p[2] <= 0.0) {
@@ -730,21 +755,6 @@ static int collide(double *p, double *pieces, uint32_t n, uint32_t *lens,
 
 /* --- step ----------------------------------------------------------- */
 static uint64_t lm_mix(uint64_t h, uint64_t v);
-static uint64_t pieces_hash(const double *pieces, uint32_t n,
-                            const uint32_t *lens) {
-  union { double d; uint64_t u; } bits;
-  uint64_t h = 0x7069656365730001ull;
-  uint32_t i, j;
-  for (i = 0; i < n; i++) {
-    uint32_t len = lens ? lens[i] : LUMEN_PIECE_STRIDE;
-    h = lm_mix(h, len);
-    for (j = 0; j < len && j < LUMEN_PIECE_STRIDE; j++) {
-      bits.d = pieces[(size_t)i * LUMEN_PIECE_STRIDE + j];
-      h = lm_mix(h, bits.u);
-    }
-  }
-  return h;
-}
 
 static int lumen_step_inner(LumenKernel *k, double *p, double *pieces, uint32_t n,
                uint32_t *lens, const double *rules, uint32_t nr, double dt,
@@ -756,11 +766,12 @@ static int lumen_step_inner(LumenKernel *k, double *p, double *pieces, uint32_t 
   double scale;
   int event;
   if (!k || !p || !rules) return LUMEN_EV_DEAD;
+  if (k) k->changed_n = 0;
   if (p[5] <= 0.0) return LUMEN_EV_DEAD;
-  nudge_flyers(pieces, n, lens, dt);
-  step_rivals(pieces, n, lens, p, dt);
-  step_poppers(pieces, n, lens, p, dt);
-  pull_pickups(pieces, n, lens, p, dt, rule_magnet(rules, nr), rules, nr);
+  nudge_flyers(k, pieces, n, lens, dt);
+  step_rivals(k, pieces, n, lens, p, dt);
+  step_poppers(k, pieces, n, lens, p, dt);
+  pull_pickups(k, pieces, n, lens, p, dt, rule_magnet(rules, nr), rules, nr);
   g = rule_g(rules, nr);
   jump = rule_jump(rules, nr);
   air = rule_air(rules, nr);
@@ -851,7 +862,7 @@ static int lumen_step_inner(LumenKernel *k, double *p, double *pieces, uint32_t 
   event = LUMEN_EV_OK;
   if (p[1] <= floor1 && over_gap(p[0], body_lane(p), pieces, n, lens)) {
     if (!rule_strict(rules, nr) && p[4] > 0.0) {
-      event = collide(p, pieces, n, lens, rules, nr);
+      event = collide(k, p, pieces, n, lens, rules, nr);
       ease_lane(p, dt, rules, nr);
       return event;
     }
@@ -864,7 +875,7 @@ static int lumen_step_inner(LumenKernel *k, double *p, double *pieces, uint32_t 
       int fresh = p[11] <= 0.0;
       lift_out(p, pieces, n, lens);
       if (fresh) pay_bump(p, rules, nr);
-      event = collide(p, pieces, n, lens, rules, nr);
+      event = collide(k, p, pieces, n, lens, rules, nr);
       if (event != LUMEN_EV_BUMP && fresh) event = LUMEN_EV_OOPS;
       if (event == LUMEN_EV_OOPS) p[12] = 0.0;
     }
@@ -877,7 +888,7 @@ static int lumen_step_inner(LumenKernel *k, double *p, double *pieces, uint32_t 
         p[14] = 0.0;
       }
     }
-    event = collide(p, pieces, n, lens, rules, nr);
+    event = collide(k, p, pieces, n, lens, rules, nr);
   }
   ease_lane(p, dt, rules, nr);
   return event;
@@ -886,18 +897,26 @@ static int lumen_step_inner(LumenKernel *k, double *p, double *pieces, uint32_t 
 int lumen_step(LumenKernel *k, double *p, double *pieces, uint32_t n,
                uint32_t *lens, const double *rules, uint32_t nr, double dt,
                int held, double max_x, double road_scale) {
-  uint64_t before;
   int ev;
   if (!k) return lumen_step_inner(k, p, pieces, n, lens, rules, nr, dt,
                                   held, max_x, road_scale);
-  before = pieces_hash(pieces, n, lens);
   ev = lumen_step_inner(k, p, pieces, n, lens, rules, nr, dt, held, max_x,
                         road_scale);
-  k->changed = before != pieces_hash(pieces, n, lens);
+  k->changed = k->changed_n > 0;
   return ev;
 }
 
 int lumen_pieces_changed(const LumenKernel *k) { return k ? k->changed : 0; }
+
+uint32_t lumen_changed_count(const LumenKernel *k) {
+  if (!k) return 0;
+  return k->changed_n > 64 ? 0xffffffffu : k->changed_n;
+}
+
+int lumen_changed_row(const LumenKernel *k, uint32_t i) {
+  if (!k || i >= k->changed_n || i >= 64) return -1;
+  return (int)k->changed_rows[i];
+}
 
 void lumen_integrate(double *p, const double *rules, double dt, int held) {
   /* Empty-step timing probe: the generic body integrator without pieces. */

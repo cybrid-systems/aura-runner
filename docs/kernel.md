@@ -32,6 +32,10 @@ generic `LUMEN_EV_COIN` event name, which describes a pickup, not a theme.
   sequence; a step reads one consistent front table.
 - `lumen_step(player, pieces, n, lens, rules, n_rules, dt, held,
   max_x, road_scale)` runs one fixed step and returns `LUMEN_EV_*`.
+- `lumen_pieces_changed` says whether any piece word changed;
+  `lumen_changed_count` / `lumen_changed_row` list the slots the last
+  step wrote (more than 64 writes reports overflow). These are row
+  indices only; the kernel attaches no gameplay meaning to them.
 - `lumen_state_hash[_lo|_hi]` is the bitwise replay digest.
 
 Piece rows are 12 doubles: `k x w h y lane phase vx vy fuse look
@@ -54,9 +58,9 @@ magnet) makes `kernel-step` return `#f`; `lib/phys.aura` then runs
 `step-aura`. The browser path is the same idea (see `web/sim.mjs`).
 
 The Aura wrapper copies the player and pieces into native buffers, calls
-one step, and rebuilds only the rows whose bits changed. The input vector
-and input lists are never written, so a trial child cannot leak into its
-parent.
+one step, and reads back only the rows the kernel reports. The input
+vector and input lists are never written, so a trial child cannot leak
+into its parent.
 
 ## Verification
 
@@ -84,19 +88,23 @@ a 60-piece step is measured in #117.
 
 ## Physics path (M2c)
 
-The same `lumen_step` now runs fixed-step body physics, collision, flyers,
-poppers, rivals and pickups. `lib/phys.aura` dispatches `step` to
-`kernel-step` and `step-live` builds the all-pieces list (the same shape
-the magnet fallback already used), calls `step`, and packs the result
-back with `live-absorb`. The JavaScript twin calls the wasm kernel when
-`web/kernel.mjs` finishes loading; `web/sim.mjs` keeps `stepJS` as the
-fallback and default in Node checks.
+The same `lumen_step` runs fixed-step body physics, collision, flyers,
+poppers, rivals and pickups. `lib/phys.aura` keeps static pieces in an
+immutable vector and movers in a short list; `kernel-step-live` packs the
+static prefix only when the vector identity (plus its head and used
+slots) changes, the mover tail only when its count changes, and reads
+back only the rows in `lumen_changed_row`. The JavaScript twin calls the
+wasm kernel when `web/kernel.mjs` finishes loading; `web/sim.mjs` keeps
+`stepJS` as the fallback and default in Node checks.
 
-The wrapper packs a piece list once per list identity, so the per-step
-cost is the player copy, the rules words and one native call. A C-side
-hash says whether any piece word changed; when nothing moved the
-caller's list identity is kept, which is what made the first port slow
-(720 `c-view` reads per step).
+That is the difference between the first live port and this one. The
+first port rebuilt the all-pieces list and live vector every step, and
+its pack cache compared list identity, which a freshly consed list never
+matches: 240 pieces × 12 words every step, plus a full rebuild of the
+pieces list. `perf/bench-live-step.aura` (240 pieces, 600 steps) measured
+**69.7 ms/step** on `3e5e175` and **0.95 ms/step** after #142/#143, with
+one static pack in 630 steps. The Aura path on the same bench was
+1.5-1.6 ms/step.
 
 Verification on 2026-12-13, arm64 shared host, load1 ~7:
 

@@ -1427,14 +1427,34 @@
     (if (and (kernel-available?)
              (not (var-on? rules))
              (<= (rules-magnet rules) 0.0))
-      ; The shared deterministic kernel. The all-pieces list is the same
-      ; one the magnet fallback already builds, so the shape and the
-      ; ordering stay the ones the golden trace uses. live-absorb packs
-      ; the result back into the live vector.
-      (let* ((all (append (vec-range (live-vec st) (live-head st) (live-n st))
-                         (live-movers st)))
-             (r (step p all rules dt (rest-held? rest))))
-        (list (car r) (live-absorb (live-blank) (car (cdr r))) (car (cdr (cdr r)))))
+      ; The shared deterministic kernel keeps the static prefix packed and
+      ; rewrites only the mover tail. Static rows change on a pickup (a
+      ; coin word becoming zero); the kernel names the slots it wrote, so
+      ; that step reads the whole road back and the others read the short
+      ; tail. Rebuilding the live vector every step cost more than the
+      ; step itself.
+      (let* ((movers (live-movers st))
+             (kr (kernel-step-live p (live-vec st) (live-head st) (live-n st)
+                                   movers rules dt (rest-held? rest))))
+        (if (not kr)
+          (let* ((all (append (vec-range (live-vec st) (live-head st) (live-n st))
+                              movers))
+                 (r (step-aura p all rules dt (rest-held? rest))))
+            (list (car r) (live-absorb (live-blank) (car (cdr r))) (car (cdr (cdr r)))))
+          (let ((body (car kr))
+                (ev (car (cdr kr)))
+                (ns (car (cdr (cdr kr))))
+                (n (car (cdr (cdr (cdr kr))))))
+            (if (kernel-live-static-changed? ns)
+              (let ((all (kernel-live-snapshot n)))
+                (list body (live-absorb (live-blank) all) ev))
+              (let ((next-movers (kernel-live-movers ns n)))
+                (list body
+                      (live-set st (live-vec st) (live-n st) next-movers
+                                (live-slabs st) (live-sn st)
+                                (live-gaps st) (live-gn st)
+                                (live-cap st) (live-head st))
+                      ev))))))
     (if (> (rules-magnet rules) 0.0)
       (let* ((all (append (vec-range (live-vec st) (live-head st) (live-n st))
                          (live-movers st)))

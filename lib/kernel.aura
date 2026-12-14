@@ -29,6 +29,8 @@
 (define kernel-tablecheck #f)
 (define kernel-table-view #f)
 (define kernel-changedf #f)
+(define kernel-changednf #f)
+(define kernel-changedrowf #f)
 (define kernel-batchf #f)
 (define kernel-policy #f)
 (define kernel-batch-rules #f)
@@ -43,9 +45,15 @@
 (define kernel-tried #f)
 (define kernel-why "")
 (define kernel-steps 0)
+(define kernel-packs 0)
 (define kernel-n 0)
 (define kernel-packed-pieces #f)
 (define kernel-packed-n -1)
+(define kernel-packed-static-vec #f)
+(define kernel-packed-static-head -1)
+(define kernel-packed-static-used -1)
+(define kernel-packed-movers-n -1)
+(define kernel-packed-movers-start -1)
 (define kernel-packed-rules #f)
 (define kernel-fallbacks 0)
 
@@ -96,6 +104,10 @@
                   (set! kernel-table-view (c-view (c-alloc (* 4096 8)) 0 4096 "f64"))
                   (set! kernel-changedf
                         (c-func lib "lumen_pieces_changed" "(Opaque) -> Int"))
+                  (set! kernel-changednf
+                        (c-func lib "lumen_changed_count" "(Opaque) -> Int"))
+                  (set! kernel-changedrowf
+                        (c-func lib "lumen_changed_row" "(Opaque Int) -> Int"))
                   (set! kernel-batchf
                         (c-func lib "lumen_batch"
                                 "(Opaque Opaque Int Opaque Opaque Opaque Int Int Int Float Opaque) -> Int"))
@@ -190,6 +202,15 @@
                   (c-view-set! kernel-policy i
                                (let ((v (car xs))) (if (number? v) (exact->inexact v) 0.0)))
                   (fill (cdr xs) (+ i 1)))))
+            ; The batch packed its own road into the shared buffer. The
+            ; next live step must repack instead of trusting the cache.
+            (set! kernel-packed-pieces #f)
+            (set! kernel-packed-n -1)
+            (set! kernel-packed-static-vec #f)
+            (set! kernel-packed-static-head -1)
+            (set! kernel-packed-static-used -1)
+            (set! kernel-packed-movers-n -1)
+            (set! kernel-packed-movers-start -1)
             (let ((rc (try (kernel-batchf kernel-pv kernel-qv n kernel-lv
                                           kernel-policy kernel-batch-rules
                                           KERNEL-RULES count steps
@@ -210,7 +231,8 @@
 
 (define (kernel-status)
   (hash "ready" kernel-ready "why" kernel-why "abi" KERNEL-ABI
-          "steps" kernel-steps "fallbacks" kernel-fallbacks
+          "steps" kernel-steps "packs" kernel-packs "fallbacks" kernel-fallbacks
+          "statics" (if kernel-packed-static-vec #t #f)
           "table-seq" kernel-table-seq "table-check" kernel-table-check))
 
 (define (kern-nth xs i fallback)
@@ -231,32 +253,132 @@
                        (if (number? v) (exact->inexact v) 0.0)))
         (loop (+ i 1))))))
 
+(define (kern-pack-rows! pieces start n)
+  (let loop ((ps pieces) (i 0))
+    (if (or (null? ps) (>= i n))
+      #t
+      (let* ((q (car ps))
+             (len (if (pair? q) (length q) 0)))
+        (if (or (not (pair? q)) (> len KERNEL-STRIDE))
+          #f
+          (begin
+            (let ((base (* (+ start i) KERNEL-STRIDE)))
+              (let fill ((j 0))
+                (if (>= j KERNEL-STRIDE)
+                  #t
+                  (begin
+                    (c-view-set! kernel-qv (+ base j) (kern-nth q j 0.0))
+                    (fill (+ j 1))))))
+            (c-view-set! kernel-lv (+ start i) len)
+            (loop (cdr ps) (+ i 1))))))))
+
+; The caller rebuilds the road from the live vector after every step, so
+; the list identity changes even when no word did. Compare content instead
+; of eq?: a hit keeps the native buffer and the authored lengths as they
+; are, which is what makes the steady step skip the 12-word copy per piece.
 (define (kern-pack-pieces! pieces n)
-  (if (and (eq? pieces kernel-packed-pieces) (= n kernel-packed-n))
+  (if (and (equal? pieces kernel-packed-pieces) (= n kernel-packed-n))
     #t
     (begin
       (set! kernel-packed-pieces #f)
       (set! kernel-packed-n -1)
-      (let loop ((ps pieces) (i 0))
-        (if (or (null? ps) (>= i n))
-          #t
-          (let* ((q (car ps))
-                 (len (if (pair? q) (length q) 0)))
-            (if (or (not (pair? q)) (> len KERNEL-STRIDE))
-              #f
-              (begin
-                (let ((base (* i KERNEL-STRIDE)))
-                  (let fill ((j 0))
-                    (if (>= j KERNEL-STRIDE)
-                      #t
-                      (begin
-                        (c-view-set! kernel-qv (+ base j) (kern-nth q j 0.0))
-                        (fill (+ j 1))))))
-                (c-view-set! kernel-lv i len)
-                (loop (cdr ps) (+ i 1)))))))
-      (set! kernel-packed-pieces pieces)
-      (set! kernel-packed-n n)
-      #t)))
+      (if (not (kern-pack-rows! pieces 0 n))
+        #f
+        (begin
+          (set! kernel-packs (+ kernel-packs 1))
+          ; A generic road may differ from the live static prefix. Force
+          ; the next live step to repack it rather than trust its cache.
+          (set! kernel-packed-static-vec #f)
+          (set! kernel-packed-static-head -1)
+          (set! kernel-packed-static-used -1)
+          (set! kernel-packed-movers-n -1)
+          (set! kernel-packed-movers-start -1)
+          (set! kernel-packed-pieces pieces)
+          (set! kernel-packed-n n)
+          #t)))))
+
+(define (kern-pack-vec-rows! vec start count offset)
+  (let loop ((i 0))
+    (if (>= i count)
+      #t
+      (let* ((q (vector-ref vec (+ start i)))
+             (len (if (pair? q) (length q) 0)))
+        (if (or (not (pair? q)) (> len KERNEL-STRIDE))
+          #f
+          (begin
+            (let ((base (* (+ offset i) KERNEL-STRIDE)))
+              (let fill ((j 0))
+                (if (>= j KERNEL-STRIDE)
+                  #t
+                  (begin
+                    (c-view-set! kernel-qv (+ base j) (kern-nth q j 0.0))
+                    (fill (+ j 1))))))
+            (c-view-set! kernel-lv (+ offset i) len)
+            (loop (+ i 1))))))))
+
+; The live road keeps static pieces and movers apart. The vector is
+; immutable after boot (every structural change builds a new one), so its
+; identity plus the head and used slots is the static version. Pack the
+; prefix only when that version changed; skip even building a list for it
+; on the steady step.
+(define (kern-pack-statics-vec! vec head used)
+  (if (and (eq? vec kernel-packed-static-vec)
+           (= head kernel-packed-static-head)
+           (= used kernel-packed-static-used))
+    #t
+    (begin
+      (set! kernel-packed-static-vec #f)
+      (set! kernel-packed-static-head -1)
+      (set! kernel-packed-static-used -1)
+      (if (not (kern-pack-vec-rows! vec head (- used head) 0))
+        #f
+        (begin
+          (set! kernel-packs (+ kernel-packs 1))
+          (set! kernel-packed-static-vec vec)
+          (set! kernel-packed-static-head head)
+          (set! kernel-packed-static-used used)
+          #t)))))
+
+; Movers are already in the native buffer: the kernel wrote them, and the
+; caller refreshed its mover list from that same buffer. Repack only when
+; the count changed (a chunk added or dropped a mover).
+(define (kern-pack-movers! movers start n)
+  (if (and (= n kernel-packed-movers-n) (= start kernel-packed-movers-start))
+    #t
+    (if (not (kern-pack-rows! movers start n))
+      #f
+      (begin
+        (set! kernel-packed-movers-n n)
+        (set! kernel-packed-movers-start start)
+        #t))))
+
+(define (kern-read-rows start count)
+  (let loop ((i 0) (acc '()))
+    (if (>= i count)
+      (reverse acc)
+      (loop (+ i 1)
+            (let ((at (+ start i)))
+              (cons (kern-unpack-piece at (c-view-ref kernel-lv at)) acc))))))
+
+(define (kernel-live-movers ns n)
+  (kern-read-rows ns (max 0 (- n ns))))
+
+(define (kernel-live-snapshot n)
+  (kern-read-rows 0 n))
+
+; Did any row below the static prefix change? The kernel names slots only;
+; the wrapper decides what a static slot or a mover slot means.
+(define (kernel-live-static-changed? ns)
+  (let ((cn (try (kernel-changednf kernel-inst) (catch (e) -1))))
+    (if (or (< cn 0) (> cn 64))
+      #t
+      (let loop ((i 0))
+        (if (>= i cn)
+          #f
+          (let ((row (try (kernel-changedrowf kernel-inst i) (catch (e) -1))))
+            (if (or (< row 0) (< row ns))
+              #t
+              (loop (+ i 1)))))))))
 
 (define (kern-rule rules key fallback)
   (let ((v (hash-ref rules key #f)))
@@ -325,6 +447,47 @@
         ((= n 4) "oops")
         (else "dead")))
 
+; One live step: pack the static prefix only when its vector version
+; changed, pack the mover tail only when its count changed, step, and
+; report which rows moved. Returns
+; (list player event statics-count row-count), or #f for the Aura path.
+(define (kernel-step-live p vec head used movers rules dt held)
+  (if (not (kernel-boot!))
+    #f
+    (let* ((ns (if (and (vector? vec) (<= 0 head used)) (- used head) -1))
+           (nm (if (list? movers) (length movers) -1))
+           (n (+ ns nm))
+           (magnet (kern-rule rules "magnet" 0.0))
+           (var (kern-rule rules "var-jump" 0.0)))
+      (if (or (< ns 0) (< nm 0) (> n KERNEL-CAP) (>= var 1.0) (> magnet 0.0))
+        (begin (set! kernel-why "aura-rule") #f)
+        (if (or (not (kern-pack-player! p))
+                (not (kern-pack-statics-vec! vec head used))
+                (not (kern-pack-movers! movers ns nm)))
+          (begin (set! kernel-why "pack") #f)
+          (begin
+            (kern-pack-rules! rules)
+            (set! kernel-packed-pieces #f)
+            (set! kernel-packed-n -1)
+            (set! kernel-n n)
+            (let ((ev (try (kernel-stepf kernel-inst kernel-pv kernel-qv n kernel-lv
+                                         kernel-rv KERNEL-RULES
+                                         (exact->inexact dt)
+                                         (if held 1 0)
+                                         1e300 1.0)
+                           (catch (e) (begin (set! kernel-why (string-append "step-error:" (if (string? e) e "?"))) -1)))))
+              (if (< ev 0)
+                #f
+                (let ((body (make-vector 16 0.0)))
+                  (let loop ((i 0))
+                    (if (>= i 16)
+                      #t
+                      (begin
+                        (vector-set! body i (c-view-ref kernel-pv i))
+                        (loop (+ i 1)))))
+                  (set! kernel-steps (+ kernel-steps 1))
+                  (list body (kern-event ev) ns n))))))))))
+
 ; Return (list player pieces event), or #f to stay on the Aura path.
 (define (kernel-step p pieces rules dt held)
   (if (not (kernel-boot!))
@@ -355,8 +518,13 @@
                         (vector-set! body i (c-view-ref kernel-pv i))
                         (loop (+ i 1)))))
                   (set! kernel-steps (+ kernel-steps 1))
-                  (list body
-                        (if (= (try (kernel-changedf kernel-inst) (catch (e) 1)) 0)
-                          pieces
-                          (kern-rebuild pieces n))
-                        (kern-event ev)))))))))))
+                  ; The buffer now holds this step's pieces. Remember the
+                  ; list that matches it, so the next call can compare
+                  ; content and skip a repack even though the caller
+                  ; consed a fresh list from its live vector.
+                  (let ((out (if (= (try (kernel-changedf kernel-inst) (catch (e) 1)) 0)
+                               pieces
+                               (kern-rebuild pieces n))))
+                    (set! kernel-packed-pieces out)
+                    (set! kernel-packed-n n)
+                    (list body out (kern-event ev))))))))))))

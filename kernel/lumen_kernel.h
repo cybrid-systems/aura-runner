@@ -132,6 +132,11 @@ int lumen_step(LumenKernel *k, double *player, double *pieces, uint32_t n,
 /* 1 when the last step changed any piece word or authored length. The
  * wrapper uses it to keep the caller's list identity when nothing moved. */
 int lumen_pieces_changed(const LumenKernel *k);
+/* Rows the last step wrote, in first-write order. More than 64 writes
+ * reports UINT32_MAX and the host does a full read. The kernel reports
+ * slot indices only; it never names a gameplay meaning. */
+uint32_t lumen_changed_count(const LumenKernel *k);
+int lumen_changed_row(const LumenKernel *k, uint32_t i);
 
 /* Same integrator without the moving pieces. Used by the trajectory
  * checks and by the empty-step timing. */
