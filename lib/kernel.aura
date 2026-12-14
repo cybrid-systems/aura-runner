@@ -55,6 +55,7 @@
 (define kernel-packed-movers-n -1)
 (define kernel-packed-movers-start -1)
 (define kernel-packed-rules #f)
+(define kernel-rules-version -1)
 (define kernel-fallbacks 0)
 (define kernel-snapshots 0)
 (define kernel-trace-mode -1)
@@ -67,6 +68,15 @@
 (define (kernel-note-snapshot!) (set! kernel-snapshots (+ kernel-snapshots 1)))
 ; One line per 200 live steps: the counters #158 asks for. Only the
 ; numeric kernel knows ns/nm/n and how often a full pack happened.
+(define kernel-misses 0)
+(define (kernel-note-miss!)
+  (set! kernel-misses (+ kernel-misses 1))
+  (if (and (kernel-trace-mode?) (= (modulo kernel-misses 200) 1))
+    (begin
+      (display "KTRACE miss=")(display kernel-misses)
+      (display " why=")(display kernel-why)
+      (display " n=")(display kernel-n)(newline))
+    #f))
 (define (kernel-note-step! ns nm n)
   (if (and (kernel-trace-mode?) (= (modulo kernel-steps 200) 0))
     (begin
@@ -340,13 +350,18 @@
 
 ; The live road keeps static pieces and movers apart. The vector is
 ; immutable after boot (every structural change builds a new one), so its
-; identity plus the head and used slots is the static version. Pack the
-; prefix only when that version changed; skip even building a list for it
-; on the steady step.
+; identity plus the used slot is the static version. A prune that only
+; advances the head may leave up to KERNEL-STATIC-SLACK dead rows in the
+; native buffer: they are behind the runner, and repacking the whole
+; prefix on every one-row prune was most of the steady cost. The buffer
+; keeps its old head until that slack is used up, a chunk replaces the
+; vector, or the caller compacts it.
+(define KERNEL-STATIC-SLACK 64)
 (define (kern-pack-statics-vec! vec head used)
   (if (and (eq? vec kernel-packed-static-vec)
-           (= head kernel-packed-static-head)
-           (= used kernel-packed-static-used))
+           (= used kernel-packed-static-used)
+           (<= kernel-packed-static-head head)
+           (< (- head kernel-packed-static-head) KERNEL-STATIC-SLACK))
     #t
     (begin
       (set! kernel-packed-static-vec #f)
@@ -438,13 +453,22 @@
    (feel-num "takeoff")
    1.8 160.0 16.0 15.0))
 
-(define (kern-pack-rules! rules)
-  (let loop ((xs (kern-rules-list rules)) (i 0))
-    (if (null? xs)
+; The rule row changes only when a rule or a feel number was published.
+; version names that state; a call without one always packs (the tests
+; and the batch path keep their old behaviour).
+(define (kern-pack-rules! rules . rest)
+  (let ((version (if (pair? rest) (car rest) #f)))
+    (if (and version (= version kernel-rules-version))
       #t
       (begin
-        (c-view-set! kernel-rv i (car xs))
-        (loop (cdr xs) (+ i 1))))))
+        (let loop ((xs (kern-rules-list rules)) (i 0))
+          (if (null? xs)
+            #t
+            (begin
+              (c-view-set! kernel-rv i (car xs))
+              (loop (cdr xs) (+ i 1)))))
+        (set! kernel-rules-version (if version version -1))
+        #t))))
 
 (define (kern-unpack-piece i len)
   (let ((base (* i KERNEL-STRIDE)))
@@ -452,6 +476,114 @@
       (if (< j 0)
         acc
         (loop (- j 1) (cons (c-view-ref kernel-qv (+ base j)) acc))))))
+
+; --- incremental mover update -------------------------------------------
+; The kernel names the rows it wrote. A mover row that changed is rebuilt
+; from its old piece with only the fields its kind can move read from the
+; buffer; every other mover keeps its old list. The rows are rebuilt,
+; not mutated: a set-car! in the live tick was measured to cost the
+; whole world, and a fresh list of one row is cheaper than a snapshot.
+(define (kern-row-len row)
+  (c-view-ref kernel-lv row))
+
+; kind 8 moves x; kind 9 moves x/y and its popper words; kind 10 moves x
+; and its lane/cool/commit words. A burst popper becomes kind 0.
+(define (kern-mover-fields kind)
+  (cond ((= kind 8.0) (list 1))
+        ((= kind 9.0) (list 0 1 2 3 4 5 6 7 8 9))
+        ((= kind 0.0) (list 0))
+        ((= kind 10.0) (list 1 5 6 7 8 9 10 11))
+        (else #f)))
+
+(define (kern-field-in? fields i)
+  (let loop ((xs fields))
+    (if (null? xs)
+      #f
+      (if (= (car xs) i) #t (loop (cdr xs))))))
+
+(define (kern-piece-update q row fields len)
+  (let ((base (* row KERNEL-STRIDE)))
+    (let loop ((p q) (i 0) (acc '()))
+      (if (or (not (pair? p)) (>= i len))
+        (reverse acc)
+        (loop (cdr p) (+ i 1)
+              (cons (if (kern-field-in? fields i)
+                      (c-view-ref kernel-qv (+ base i))
+                      (car p))
+                    acc))))))
+
+(define (kern-changed-rows cn)
+  (let loop ((i 0) (acc '()))
+    (if (>= i cn)
+      (reverse acc)
+      (let ((row (try (kernel-changedrowf kernel-inst i) (catch (e) -1))))
+        (loop (+ i 1) (cons row acc))))))
+
+(define (kern-row-in? row rows)
+  (let loop ((xs rows))
+    (if (null? xs) #f (if (= (car xs) row) #t (loop (cdr xs))))))
+
+(define (kern-vec-put vec i v)
+  (let ((n (vector-length vec)))
+    (let loop ((k 0) (acc '()))
+      (if (>= k n)
+        (list->vector (reverse acc))
+        (loop (+ k 1) (cons (if (= k i) v (vector-ref vec k)) acc))))))
+
+; Apply the rows the kernel named. A changed static slot (a pickup) is a
+; fresh vector with that one cell replaced, and the pack cache follows
+; the new vector: the native buffer already holds the same row, so no
+; full repack. A changed mover row is rebuilt with only its own fields.
+; Returns (list vec movers), or #f when a snapshot is required.
+(define (kernel-live-apply vec movers ns n)
+  (let ((cn (try (kernel-changednf kernel-inst) (catch (e) -1))))
+    (if (or (< cn 0) (> cn 64))
+      #f
+      (let ((rows (kern-changed-rows cn)))
+        (if (let loop ((xs rows))
+              (cond ((null? xs) #f)
+                    ((or (< (car xs) 0) (>= (car xs) n)) #t)
+                    (else (loop (cdr xs)))))
+          #f
+          (let* ((out (let loop ((xs rows) (v vec))
+                        (if (null? xs)
+                          v
+                          (let ((row (car xs)))
+                            (if (< row ns)
+                              (let ((at (+ kernel-packed-static-head row)))
+                                (if (or (not (vector? v)) (< at 0)
+                                        (>= at (vector-length v)))
+                                  #f
+                                  (loop (cdr xs)
+                                        (kern-vec-put v at
+                                                      (kern-unpack-piece
+                                                       row (kern-row-len row))))))
+                              (loop (cdr xs) v))))))
+                 (ms (if out
+                       (let loop ((j 0) (src movers) (acc '()))
+                         (cond
+                           ((not (pair? src)) (reverse acc))
+                           ((not (kern-row-in? (+ ns j) rows))
+                            (loop (+ j 1) (cdr src) (cons (car src) acc)))
+                           (else
+                            (let* ((q (car src))
+                                   (kind (kern-nth q 0 -1.0))
+                                   (fields (kern-mover-fields kind)))
+                              (if (not fields)
+                                #f
+                                (loop (+ j 1) (cdr src)
+                                      (cons (kern-piece-update
+                                             q (+ ns j) fields
+                                             (kern-row-len (+ ns j)))
+                                            acc)))))))
+                       #f)))
+            (if (and out ms)
+              (begin
+                (if (not (eq? out vec))
+                  (set! kernel-packed-static-vec out)
+                  #f)
+                (list out ms))
+              #f)))))))
 
 (define (kern-rebuild pieces n)
   (let loop ((ps pieces) (i 0) (acc '()))
@@ -473,43 +605,47 @@
 ; changed, pack the mover tail only when its count changed, step, and
 ; report which rows moved. Returns
 ; (list player event statics-count row-count), or #f for the Aura path.
-(define (kernel-step-live p vec head used movers rules dt held)
+(define (kernel-step-live p vec head used movers rules dt held . rest)
   (if (not (kernel-boot!))
     #f
-    (let* ((ns (if (and (vector? vec) (<= 0 head used)) (- used head) -1))
+    (let* ((version (if (and (pair? rest) (car rest)) (car rest) #f))
            (nm (if (list? movers) (length movers) -1))
-           (n (+ ns nm))
            (magnet (kern-rule rules "magnet" 0.0))
            (var (kern-rule rules "var-jump" 0.0)))
-      (if (or (< ns 0) (< nm 0) (> n KERNEL-CAP) (>= var 1.0) (> magnet 0.0))
+      (if (or (not (vector? vec)) (< head 0) (> head used) (< nm 0)
+              (>= var 1.0) (> magnet 0.0))
         (begin (set! kernel-why "aura-rule") #f)
         (if (or (not (kern-pack-player! p))
-                (not (kern-pack-statics-vec! vec head used))
-                (not (kern-pack-movers! movers ns nm)))
+                (not (kern-pack-statics-vec! vec head used)))
           (begin (set! kernel-why "pack") #f)
-          (begin
-            (kern-pack-rules! rules)
-            (set! kernel-packed-pieces #f)
-            (set! kernel-packed-n -1)
-            (set! kernel-n n)
-            (let ((ev (try (kernel-stepf kernel-inst kernel-pv kernel-qv n kernel-lv
-                                         kernel-rv KERNEL-RULES
-                                         (exact->inexact dt)
-                                         (if held 1 0)
-                                         1e300 1.0)
-                           (catch (e) (begin (set! kernel-why (string-append "step-error:" (if (string? e) e "?"))) -1)))))
-              (if (< ev 0)
-                #f
-                (let ((body (make-vector 16 0.0)))
-                  (let loop ((i 0))
-                    (if (>= i 16)
-                      #t
-                      (begin
-                        (vector-set! body i (c-view-ref kernel-pv i))
-                        (loop (+ i 1)))))
-                  (set! kernel-steps (+ kernel-steps 1))
-                  (kernel-note-step! ns nm n)
-                  (list body (kern-event ev) ns n))))))))))
+          (let* ((ns (- used kernel-packed-static-head))
+                 (n (+ ns nm)))
+            (if (or (< ns 0) (> n KERNEL-CAP)
+                    (not (kern-pack-movers! movers ns nm)))
+              (begin (set! kernel-why "pack") #f)
+              (begin
+                (kern-pack-rules! rules version)
+                (set! kernel-packed-pieces #f)
+                (set! kernel-packed-n -1)
+                (set! kernel-n n)
+                (let ((ev (try (kernel-stepf kernel-inst kernel-pv kernel-qv n kernel-lv
+                                             kernel-rv KERNEL-RULES
+                                             (exact->inexact dt)
+                                             (if held 1 0)
+                                             1e300 1.0)
+                               (catch (e) (begin (set! kernel-why (string-append "step-error:" (if (string? e) e "?"))) -1)))))
+                  (if (< ev 0)
+                    #f
+                    (let ((body (make-vector 16 0.0)))
+                      (let loop ((i 0))
+                        (if (>= i 16)
+                          #t
+                          (begin
+                            (vector-set! body i (c-view-ref kernel-pv i))
+                            (loop (+ i 1)))))
+                      (set! kernel-steps (+ kernel-steps 1))
+                      (kernel-note-step! ns nm n)
+                      (list body (kern-event ev) ns n))))))))))))
 
 ; Return (list player pieces event), or #f to stay on the Aura path.
 (define (kernel-step p pieces rules dt held)

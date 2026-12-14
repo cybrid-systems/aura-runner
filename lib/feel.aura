@@ -7,6 +7,9 @@
 (define feel-ready #f)
 (define feel-order (list))
 (define feel-vals (hash))
+; Bumped on every write. The kernel packs its rule row only when this
+; and the core's rule-rev are unchanged (lib/kernel.aura).
+(define feel-rev 0)
 (define feel-min (hash))
 (define feel-max (hash))
 (define feel-layer (hash))
@@ -209,7 +212,9 @@
   (let ((out (hash-copy feel-vals)))
     (hash-set! out name (exact->inexact value))
     (set! feel-vals out))
+  (set! feel-rev (+ feel-rev 1))
   value)
+(define (feel-revision) feel-rev)
 
 (define (feel-bounds? name value)
   (and (feel-boot!)

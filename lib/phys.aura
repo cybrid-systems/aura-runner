@@ -1420,59 +1420,78 @@
 ; (list player movers event). The static vector is updated in place
 ; when a coin is taken. Magnet runs fall back through `step` and the
 ; caller reloads; that card is not the steady tick.
+; The optional second rest value is the caller's rule version (rule-rev
+; and the feel table revision). The kernel packs the rule row only when
+; it changed; a caller that omits it always packs.
+(define (rest-rule-version rest)
+  (if (and (pair? rest) (pair? (cdr rest)) (number? (car (cdr rest))))
+    (car (cdr rest))
+    #f))
+
+; The kernel named the rows it wrote. A static row (a pickup) or a full
+; changed list rebuilds the road from the buffer; otherwise only the
+; mover rows that changed are rebuilt, each reading just the fields its
+; kind can move.
+(define (live-kernel-result body ev st movers ns n)
+  (let ((applied (kernel-live-apply (live-vec st) movers ns n)))
+    (if (not applied)
+      (let ((all (kernel-live-snapshot n)))
+        (kernel-note-snapshot!)
+        (list body
+              (maybe-prune (live-absorb (live-blank) all)
+                           (player-x body))
+              ev))
+      (list body
+            (maybe-prune
+              (live-set st (car applied) (live-n st) (car (cdr applied))
+                        (live-slabs st) (live-sn st)
+                        (live-gaps st) (live-gn st)
+                        (live-cap st) (live-head st))
+              (player-x body))
+            ev))))
+
+(define (live-kernel-step p st movers rules dt held version)
+  (let ((kr (kernel-step-live p (live-vec st) (live-head st) (live-n st)
+                              movers rules dt held version)))
+    (if (not kr)
+      (let* ((all (append (vec-range (live-vec st) (live-head st) (live-n st))
+                          movers))
+             (r (step-aura p all rules dt held)))
+        (kernel-note-fallback!)
+        (kernel-note-miss!)
+        (list (car r) (live-absorb (live-blank) (car (cdr r)))
+              (car (cdr (cdr r)))))
+      (live-kernel-result (car kr) (car (cdr kr)) st movers
+                          (car (cdr (cdr kr)))
+                          (car (cdr (cdr (cdr kr))))))))
+
+; The steady kernel path. Keeping the Aura and magnet fallbacks in a
+; separate define matters: a step-live whose body carries them ran 4x
+; slower in file mode even though the branch was never taken.
 (define (step-live p st rules dt . rest)
   (if (<= (pxs p 5) 0.0)
     (list p st "dead")
-    (let ((st (live-ensure st)))
-    (if (and (kernel-available?)
-             (not (var-on? rules))
-             (<= (rules-magnet rules) 0.0))
-      ; The shared deterministic kernel keeps the static prefix packed and
-      ; rewrites only the mover tail. Static rows change on a pickup (a
-      ; coin word becoming zero); the kernel names the slots it wrote, so
-      ; that step reads the whole road back and the others read the short
-      ; tail. Rebuilding the live vector every step cost more than the
-      ; step itself.
-      (let* ((movers (live-movers st))
-             (kr (kernel-step-live p (live-vec st) (live-head st) (live-n st)
-                                   movers rules dt (rest-held? rest))))
-        (if (not kr)
-          (let* ((all (append (vec-range (live-vec st) (live-head st) (live-n st))
-                              movers))
-                 (r (step-aura p all rules dt (rest-held? rest))))
-            (kernel-note-fallback!)
-            (list (car r) (live-absorb (live-blank) (car (cdr r))) (car (cdr (cdr r)))))
-          (let ((body (car kr))
-                (ev (car (cdr kr)))
-                (ns (car (cdr (cdr kr))))
-                (n (car (cdr (cdr (cdr kr))))))
-            (if (kernel-live-static-changed? ns)
-              (let ((all (kernel-live-snapshot n)))
-                (kernel-note-snapshot!)
-                (list body
-                      (maybe-prune (live-absorb (live-blank) all)
-                                   (player-x body))
-                      ev))
-              (let ((next-movers (kernel-live-movers ns n)))
-                (list body
-                      (maybe-prune
-                        (live-set st (live-vec st) (live-n st) next-movers
-                                  (live-slabs st) (live-sn st)
-                                  (live-gaps st) (live-gn st)
-                                  (live-cap st) (live-head st))
-                        (player-x body))
-                      ev))))))
+    (let ((st (live-ensure st))
+          (held (rest-held? rest))
+          (version (rest-rule-version rest)))
+      (if (and (kernel-available?)
+               (not (var-on? rules))
+               (<= (rules-magnet rules) 0.0))
+        (live-kernel-step p st (live-movers st) rules dt held version)
+        (live-aura-full p st rules dt held version)))))
+
+(define (live-aura-full p st rules dt held version)
+  (let ((st (live-ensure st)))
     (if (> (rules-magnet rules) 0.0)
       (let* ((all (append (vec-range (live-vec st) (live-head st) (live-n st))
                          (live-movers st)))
-             (r (step p all rules dt (rest-held? rest))))
+             (r (step p all rules dt held)))
         (list (car r) (live-absorb (live-blank) (car (cdr r))) (car (cdr (cdr r)))))
       (let* ((movers (step-movers (live-movers st) p dt (live-slabs st) (live-sn st)))
              (slabs (live-slabs st))
              (sn (live-sn st))
              (gaps (live-gaps st))
              (gn (live-gn st))
-             (held (rest-held? rest))
              (g (hash-ref rules "g"))
              (jump (hash-ref rules "jump"))
              (air (rules-air rules))
@@ -1553,7 +1572,7 @@
                           (live-gaps st) (live-gn st) (live-cap st)
                           (live-head st))
                 (player-x body))
-              ev))))))))
+              ev))))))
 
 (define (finish-live p7 pieces rules climb gaps gn slabs sn)
   (let ((floor (slab-h (player-x p7) slabs sn))
@@ -1685,9 +1704,9 @@
                                 (live-cap st) (+ h 1))
                       (or did-mov
                           (and (pair? movers) (mover-behind? (car movers) cut)))))
-              (if (or (>= h 32)
+              (if (or (>= h 128)
                       (and (> (live-cap st) 512)
-                           (> (live-cap st) (* 4 (max 1 (- n h))))))
+                           (> (live-cap st) (* 8 (max 1 (- n h))))))
                 (live-compact st)
                 st))))))))
 

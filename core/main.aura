@@ -2856,6 +2856,11 @@
     tick-rules
     (begin (set! tick-rules (rules-hash)) tick-rules)))
 
+; The kernel packs its rule row only when this changes. rule-rev covers
+; every published rule; feel-revision covers a tune that wrote the table.
+(define (rules-version)
+  (+ (* rule-rev 1000000) (feel-revision)))
+
 (define (prune-chunks-fast cs x)
   (if (or (null? cs) (>= (hash-ref (car cs) "x1") (- x 24.0)))
     cs
@@ -2865,7 +2870,8 @@
   ; Score from before the step. pay-bump floors at zero, so adding the
   ; cost back would inflate a total under 15. Drag from that bump goes too.
   (let ((before (player-score player)))
-    (let ((r (step-live player live-st (rules-now) PHYS-DT tick-held)))
+    (let ((r (step-live player live-st (rules-now) PHYS-DT tick-held
+                        (rules-version))))
       (set! player (car r))
       (set! live-st (car (cdr r)))
       (var-latch-take! tick-rules)

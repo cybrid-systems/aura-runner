@@ -110,3 +110,46 @@ load1 2.52 -> 13.15 so contaminated): state 16.7 Hz, gap p50/p95/p99/max
 per tick (max 28 ms), core CPU 12.9%. All of #158's target lines are met
 (>= 14.8 Hz, p99 <= 130 ms, max <= 530 ms, no >1000 ms, 0 stopped,
 CPU <= 35%).
+
+## #146: incremental kernel slots
+
+The steady step no longer repacks the road or rebuilds every mover:
+
+- the native buffer keeps its packed static head for up to
+  `KERNEL-STATIC-SLACK` (64) dead rows; a one-row prune no longer forces
+  a full prefix repack;
+- the rule row is packed only when `rule-rev` + the feel revision changes;
+- the kernel names the rows it wrote. A changed mover row is rebuilt
+  from its old piece with only the fields its kind can move; unchanged
+  movers keep their list. A changed static row (a pickup) becomes a
+  fresh vector with that one cell replaced, and the pack cache follows
+  the new vector: the native buffer already holds the row, so no full
+  repack. A changed list over 64 rows (a magnet pull) still uses the
+  snapshot path;
+- `live-compact` waits for 8x free capacity instead of 4x, so a growing
+  then pruned vector does not churn a new identity (and a repack) every
+  few steps.
+
+Bench, `perf/bench-live-step.aura` (240 pieces, 600 steps, one static
+pack in 630 steps): 0.45 ms/step, kernel-only path 0.40 ms/step, so the
+Aura pack + writeback (player, rule version check, changed rows, pruner)
+is about 0.05 ms/step, under the 0.3 ms target.
+
+20 Hz tick-load, 120 s, arm64 shared host, seed 42, evolver on, real
+default (load1 2.15 -> 2.11, contaminated):
+
+| | state Hz | gap p50/p95/p99/max (ms) | pump p50/p95/p99 (ms) | step p50/p95 | CPU | states/ticks |
+| --- | --- | --- | --- | --- | --- | --- |
+| after #158 | 19.83 | 49.8/61.6/66.0/243 | 3/12/17 | 1.0/4.0 | 17.6% | 99.8% |
+| after #146 | 19.67 | 50.0/54.5/57.7/153 | 2/6/9 | 0.67/2.0 | 15.4% | 99.96% |
+
+`KTRACE` over 7200 steps: 92 full packs, 0 snapshots, 0 Aura fallbacks,
+`ns` 18-54, `nm` 0-7, monotonic. The 60 s thirds are flat (pump p50 2/2/2,
+state 20.0/20.0/19.0 Hz, gap p99 57/56/59 ms). The pump p99 of 9 ms is
+still above the 3 ms target: the remaining spikes are allocations and GC
+in the live lists, which #147 targets.
+
+300 s page run (`perf-baseline.mjs --seconds 300`, load1 1.92 -> 13.03,
+contaminated): 16.8 Hz, gap p50/p95/p99/max 56.3/71.9/74.3/79.6 ms,
+road 0 limited/0 stopped, pump mean 0.30 ms per tick (max 22, 2 slices
+over 16 ms), core CPU 13.4%.
