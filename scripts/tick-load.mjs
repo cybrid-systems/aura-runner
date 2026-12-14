@@ -387,6 +387,15 @@ async function oneRun() {
     const gaps = [];
     for (let i = 1; i < stateAt.length; i++) gaps.push(stateAt[i] - stateAt[i - 1]);
     const idle = parseIdle(coreOut.split("\n"));
+    const kernelTrace = [];
+    for (const m of coreOut.matchAll(/^KTRACE step=(\d+) ns=(\d+) nm=(\d+) n=(\d+) packs=(\d+) snap=(\d+) fall=(\d+) why=(\S*)/gm)) {
+      kernelTrace.push({
+        step: Number(m[1]), statics: Number(m[2]), movers: Number(m[3]),
+        pieces: Number(m[4]), packs: Number(m[5]), snapshots: Number(m[6]),
+        fallbacks: Number(m[7]), why: m[8],
+      });
+    }
+    result.kernelTrace = kernelTrace;
     const tickIdle = idle.filter((row) => row.kind === "tick");
     const idleOnly = idle.filter((row) => row.kind === "idle");
     // Slice windows cover the whole process, not only the measured run;

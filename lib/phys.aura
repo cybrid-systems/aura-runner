@@ -1440,6 +1440,7 @@
           (let* ((all (append (vec-range (live-vec st) (live-head st) (live-n st))
                               movers))
                  (r (step-aura p all rules dt (rest-held? rest))))
+            (kernel-note-fallback!)
             (list (car r) (live-absorb (live-blank) (car (cdr r))) (car (cdr (cdr r)))))
           (let ((body (car kr))
                 (ev (car (cdr kr)))
@@ -1447,13 +1448,19 @@
                 (n (car (cdr (cdr (cdr kr))))))
             (if (kernel-live-static-changed? ns)
               (let ((all (kernel-live-snapshot n)))
-                (list body (live-absorb (live-blank) all) ev))
+                (kernel-note-snapshot!)
+                (list body
+                      (maybe-prune (live-absorb (live-blank) all)
+                                   (player-x body))
+                      ev))
               (let ((next-movers (kernel-live-movers ns n)))
                 (list body
-                      (live-set st (live-vec st) (live-n st) next-movers
-                                (live-slabs st) (live-sn st)
-                                (live-gaps st) (live-gn st)
-                                (live-cap st) (live-head st))
+                      (maybe-prune
+                        (live-set st (live-vec st) (live-n st) next-movers
+                                  (live-slabs st) (live-sn st)
+                                  (live-gaps st) (live-gn st)
+                                  (live-cap st) (live-head st))
+                        (player-x body))
                       ev))))))
     (if (> (rules-magnet rules) 0.0)
       (let* ((all (append (vec-range (live-vec st) (live-head st) (live-n st))

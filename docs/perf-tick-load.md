@@ -68,3 +68,45 @@ the chunk installs (16 chunks in 120 s), not steady steps.
 Kernel-off comparison on `4f66ec4`, 20 Hz, 12 s: 20.06 Hz, gap p99
 58.2 ms, pump 2.33 ms/step, CPU 24.1%. This is the Aura physics floor;
 the kernel path is within the same range on a steady tick.
+
+## #158: pump grew with run time
+
+The kernel branch of `step-live` returned the live state without
+`maybe-prune`; only the Aura fallback pruned. With the kernel on, the
+live vector, the packed road and the mover list therefore only grew:
+`ns` went 54 -> 127 and the mover list kept every flyer/popper while the
+C step, the per-chunk full repack and the mover read walked ever more
+rows. The box run saw pump climb from about 20 ms to about 200 ms.
+
+`KTRACE` (`LUMEN_KERNEL_TRACE=1`, one line per 200 steps) now reports
+`ns`/`nm`/`n`, full packs, snapshots and Aura fallbacks, and
+`tick-load.mjs` stores them as `kernelTrace`. The fix calls
+`maybe-prune` on both kernel returns, exactly as the Aura branch does.
+
+20 Hz tick-load, 300 s, arm64 shared host, seed 42, evolver on, kernel
+on. Both runs are contaminated (load1 1.38 -> 4.89 before, 5.31 ->
+1.93 after); this is a before/after comparison.
+
+| | state Hz | gap p50/p95/p99/max (ms) | pump p50/p95/p99 (ms) | step p50/p95 (ms) | CPU | worker |
+| --- | --- | --- | --- | --- | --- | --- |
+| before (4f66ec4) | 19.62 | 49.2 / 110.7 / 139.2 / 426 | 4 / 64 / 95 | 1.3 / 21.3 | 43.2% | ready |
+| after | 19.83 | 49.8 / 61.6 / 66.0 / 243 | 3 / 12 / 17 | 1.0 / 4.0 | 17.6% | ready |
+
+Thirds (pump p50, state Hz, gap p99):
+
+| | 1st | 2nd | 3rd | drift p50 / Hz / gap |
+| --- | --- | --- | --- | --- |
+| before | 3 ms, 20.00 Hz, 81.9 ms | 4 ms, 19.84 Hz, 135.9 ms | 6 ms, 19.03 Hz, 142.9 ms | 2.00 / 0.95 / 1.74 |
+| after | 3 ms, 19.99 Hz, 67.9 ms | 3 ms, 19.96 Hz, 65.6 ms | 3 ms, 19.55 Hz, 65.9 ms | 1.00 / 0.98 / 0.97 |
+
+After the fix `ns` stays 2-58 and `nm` 0-7 for the whole run (91
+KTRACE rows); before it was monotonically rising. Full packs still
+happen about once a second because a one-row prune moves the packed
+head; that is #146's incremental-slot work, and it no longer grows.
+
+300 s headed page run (`perf-baseline.mjs --seconds 300`, same host,
+load1 2.52 -> 13.15 so contaminated): state 16.7 Hz, gap p50/p95/p99/max
+55.1 / 71.2 / 73.6 / 81.8 ms, 0 road limited/stopped, pump mean 0.24 ms
+per tick (max 28 ms), core CPU 12.9%. All of #158's target lines are met
+(>= 14.8 Hz, p99 <= 130 ms, max <= 530 ms, no >1000 ms, 0 stopped,
+CPU <= 35%).

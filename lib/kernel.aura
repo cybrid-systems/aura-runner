@@ -56,6 +56,27 @@
 (define kernel-packed-movers-start -1)
 (define kernel-packed-rules #f)
 (define kernel-fallbacks 0)
+(define kernel-snapshots 0)
+(define kernel-trace-mode -1)
+(define (kernel-trace-mode?)
+  (if (>= kernel-trace-mode 0) (= kernel-trace-mode 1)
+    (begin (set! kernel-trace-mode
+                 (if (string=? (kern-env "LUMEN_KERNEL_TRACE") "1") 1 0))
+           (= kernel-trace-mode 1))))
+(define (kernel-note-fallback!) (set! kernel-fallbacks (+ kernel-fallbacks 1)))
+(define (kernel-note-snapshot!) (set! kernel-snapshots (+ kernel-snapshots 1)))
+; One line per 200 live steps: the counters #158 asks for. Only the
+; numeric kernel knows ns/nm/n and how often a full pack happened.
+(define (kernel-note-step! ns nm n)
+  (if (and (kernel-trace-mode?) (= (modulo kernel-steps 200) 0))
+    (begin
+      (display "KTRACE step=")(display kernel-steps)
+      (display " ns=")(display ns)(display " nm=")(display nm)
+      (display " n=")(display n)(display " packs=")(display kernel-packs)
+      (display " snap=")(display kernel-snapshots)
+      (display " fall=")(display kernel-fallbacks)
+      (display " why=")(display kernel-why)(newline))
+    #f))
 
 (define (kern-env name)
   (let ((v (try (getenv name) (catch (e) ""))))
@@ -232,6 +253,7 @@
 (define (kernel-status)
   (hash "ready" kernel-ready "why" kernel-why "abi" KERNEL-ABI
           "steps" kernel-steps "packs" kernel-packs "fallbacks" kernel-fallbacks
+          "snapshots" kernel-snapshots
           "statics" (if kernel-packed-static-vec #t #f)
           "table-seq" kernel-table-seq "table-check" kernel-table-check))
 
@@ -486,6 +508,7 @@
                         (vector-set! body i (c-view-ref kernel-pv i))
                         (loop (+ i 1)))))
                   (set! kernel-steps (+ kernel-steps 1))
+                  (kernel-note-step! ns nm n)
                   (list body (kern-event ev) ns n))))))))))
 
 ; Return (list player pieces event), or #f to stay on the Aura path.
