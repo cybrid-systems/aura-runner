@@ -571,6 +571,9 @@ async function main() {
     seed,
     commit: gitCommit(),
     pin: pin(),
+    // The pin field is baseline/aura-baseline.json; AURA_BIN can point at a
+    // different build (a before/after pin comparison), so record it too.
+    binary: auraBin,
     machine: {
       cpu: cpuModel(),
       cores: os.cpus().length,
