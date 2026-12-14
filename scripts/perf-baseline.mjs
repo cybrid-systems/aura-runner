@@ -29,6 +29,9 @@ const maxLoad = Number(arg("max-load", 2));
 const delayMs = Math.max(0, Number(arg("delay-ms", 0)));
 const outFile = path.resolve(root, arg("out", "out/perf-baseline.json"));
 const keepLogs = args.includes("--keep-logs");
+// --live runs the page in real time with the always-on clock, no virtual
+// 60 Hz driver: the tick timer is independent of rAF (#150/#152).
+const live = args.includes("--live");
 const chromeBin = process.env.CHROME_BIN || findChrome();
 
 function findChrome() {
@@ -344,7 +347,9 @@ async function oneRun(index, opts) {
   try {
     await waitLine(() => coreOut, "PORT ", core, 90000);
     await waitPort(webPort, bridge, 20000);
-    const url = `http://127.0.0.1:${webPort}/?seed=42&perf=1&evolver=1`;
+    const url = live
+      ? `http://127.0.0.1:${webPort}/?seed=42&evolver=1&hz=${process.env.LUMEN_TICK_HZ || 20}`
+      : `http://127.0.0.1:${webPort}/?seed=42&perf=1&evolver=1`;
     chrome = await launchChrome(url);
     const readyExpr = "!!(window.__lumenPerf && window.__lumen && document.getElementById('boot') && document.getElementById('boot').hidden)";
     const readyBy = Date.now() + 30000;
@@ -357,13 +362,20 @@ async function oneRun(index, opts) {
     }
     await evalIn(chrome.cdp, chrome.session, "window.__lumenPerfReset && window.__lumenPerfReset()");
     const cpuStart = cpuTicks(core.pid);
-    const third = seconds / 3;
-    const drive = await evalIn(
-      chrome.cdp,
-      chrome.session,
-      `window.__lumenDriveRun(${seconds}, [[${third},"去火山","zh"],[${third * 2},"下一个城市","zh"]])`,
-    );
-    const perf = await evalIn(chrome.cdp, chrome.session, "window.__lumenPerf()");
+    let drive = null;
+    let perf;
+    if (live) {
+      await new Promise((r) => setTimeout(r, seconds * 1000));
+      perf = await evalIn(chrome.cdp, chrome.session, "window.__lumenClock()");
+    } else {
+      const third = seconds / 3;
+      drive = await evalIn(
+        chrome.cdp,
+        chrome.session,
+        `window.__lumenDriveRun(${seconds}, [[${third},"去火山","zh"],[${third * 2},"下一个城市","zh"]])`,
+      );
+      perf = await evalIn(chrome.cdp, chrome.session, "window.__lumenPerf()");
+    }
     const cpuEnd = cpuTicks(core.pid);
     const wallMs = Math.max(1, perf.spanMs || seconds * 1000);
     const coreCpuPct = wallMs > 0 ? ((cpuEnd - cpuStart) / 100) / (wallMs / 1000) * 100 : 0;
@@ -377,16 +389,16 @@ async function oneRun(index, opts) {
     result.loadEnd = loadEnd;
     result.contaminated = Math.max(loadStart[0], loadEnd[0]) > maxLoad;
     result.maxLoad = maxLoad;
-    result.frame = perf.frames;
+    result.frame = perf.frames || perf.frame;
     result.frameWork = perf.stages && (perf.stages.frame || perf.stages.work);
     result.drive = drive;
-    result.stages = perf.stages;
+    result.stages = perf.stages || {};
     result.longtasks = perf.longtasks;
     result.heap = perf.heap;
     result.states = {
-      count: perf.states,
-      hz: seconds > 0 ? perf.states / seconds : 0,
-      spanMs: perf.spanMs,
+      count: perfsStates(perf),
+      hz: seconds > 0 ? perfsStates(perf) / seconds : 0,
+      spanMs: perf.spanMs || seconds * 1000,
       gaps: perf.stateGaps,
     };
     result.bytes = perf.bytes;
@@ -428,6 +440,11 @@ async function oneRun(index, opts) {
       try { fs.rmSync(logPath, { force: true }); } catch { /* ignore */ }
     }
   }
+}
+
+function perfsStates(perf) {
+  const n = typeof perf.states === "number" ? perf.states : perf.states && perf.states.count;
+  return Number(n) || 0;
 }
 
 function pctDeviation(a, b) {

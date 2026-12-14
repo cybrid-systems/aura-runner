@@ -428,6 +428,12 @@ let takeoffFrame = false;
 let flashAmt = 0;
 let flashStamps = [];
 let sendAcc = 0;
+const liveStateAt = new Float64Array(4096);
+let liveStateN = 0;
+const liveTickAt = new Float64Array(4096);
+let liveTickN = 0;
+const liveFrameAt = new Float64Array(2048);
+let liveFrameN = 0;
 let tickTimer = 0;
 let lastTickAt = 0;
 let jumpQ = 0;
@@ -1911,6 +1917,8 @@ function connect() {
     } else if (msg.op === "chunk") {
       addChunk(msg);
     } else if (msg.op === "state") {
+      liveStateAt[liveStateN % liveStateAt.length] = performance.now();
+      liveStateN += 1;
       if (Array.isArray(msg.s)) msg = decodeCompactState(msg);
       reconcile(msg);
       applyScene(msg);
@@ -2048,6 +2056,8 @@ function sendTick(dtMs) {
   });
   if (perfMode) perfUpBytes += perfBytes(tickText);
   ws.send(tickText);
+  liveTickAt[liveTickN % liveTickAt.length] = performance.now();
+  liveTickN += 1;
   jumpQ = 0;
   slideQ = 0;
   laneQ = 0;
@@ -2122,8 +2132,55 @@ function paintPerf() {
 }
 window.__lumenAlloc = presentStats;
 window.__lumenShader = shaderStats;
-window.__lumenSceneInfo = () => ({ t: sceneT, dur: sceneDur, curve: sceneCurve });
+window.__lumenSceneInfo = () => {
+  const t = renderer && renderer.timing ? renderer.timing() : {};
+  return {
+    t: sceneT, dur: sceneDur, curve: sceneCurve,
+    draws: t.draws, drawInstances: t.drawInstances, passCount: t.passCount,
+    gpu: t.gpu, gpuP95: t.gpuP95, gpuExt: t.ext,
+  };
+};
 window.__lumenPerf = () => perfSnapshot();
+// Always-on arrival clocks, for a normal (non-perf) page run: the state
+// and tick cadence with the tick timer independent of rAF (#150).
+window.__lumenClock = () => {
+  const span = Math.min(liveStateN, liveStateAt.length);
+  const gaps = new Float32Array(Math.max(0, span - 1));
+  const start = liveStateN - span;
+  let prev = 0;
+  for (let i = 0; i < span; i++) {
+    const t = liveStateAt[(start + i) % liveStateAt.length];
+    if (i > 0) gaps[i - 1] = Math.max(0, t - prev);
+    prev = t;
+  }
+  const tspan = Math.min(liveTickN, liveTickAt.length);
+  const tgaps = new Float32Array(Math.max(0, tspan - 1));
+  const tstart = liveTickN - tspan;
+  let tprev = 0;
+  for (let i = 0; i < tspan; i++) {
+    const t = liveTickAt[(tstart + i) % liveTickAt.length];
+    if (i > 0) tgaps[i - 1] = Math.max(0, t - tprev);
+    tprev = t;
+  }
+  const fspan = Math.min(liveFrameN, liveFrameAt.length);
+  const fgaps = new Float32Array(Math.max(0, fspan - 1));
+  const fstart = liveFrameN - fspan;
+  let fprev = 0;
+  for (let i = 0; i < fspan; i++) {
+    const t = liveFrameAt[(fstart + i) % liveFrameAt.length];
+    if (i > 0) fgaps[i - 1] = Math.max(0, t - fprev);
+    fprev = t;
+  }
+  const s = renderer && renderer.timing ? renderer.timing() : {};
+  return {
+    states: liveStateN, ticks: liveTickN, hz: TICK_HZ,
+    stateGaps: summarize(gaps, gaps.length),
+    tickGaps: summarize(tgaps, tgaps.length),
+    scene: { draws: s.draws, drawInstances: s.drawInstances, passCount: s.passCount,
+      gpu: s.gpu, gpuP95: s.gpuP95, gpuExt: s.ext, tier: s.tier, software: s.software },
+    frame: summarize(fgaps, fgaps.length),
+  };
+};
 window.__lumenPump = () => pumpNet(performance.now());
 window.__lumenPublish = () => publishProbe(performance.now(), true);
 window.__lumenQuality = () => (renderer && renderer.qualitySnapshot ? renderer.qualitySnapshot() : null);
@@ -2551,6 +2608,8 @@ function paintDanger(now) {
 }
 
 function frame(now) {
+  liveFrameAt[liveFrameN % liveFrameAt.length] = now;
+  liveFrameN += 1;
   if (!stepping) requestAnimationFrame(frame);
   const perfFrameT0 = perfMode ? performance.now() : 0;
   // Checked before this frame's work. Messages queued during a long
@@ -3568,6 +3627,11 @@ function paintStats() {
   statsEl.classList.toggle("late", !!lag.late);
   statsEl.textContent = [
     `${(1000 / (p(0.5) || 16)).toFixed(0)} fps  frame p50 ${p(0.5).toFixed(2)} ms  p95 ${p(0.95).toFixed(2)} ms  p99 ${p(0.99).toFixed(2)} ms  max ${p(1).toFixed(2)} ms  lane ${bodyLane(player)}`,
+    (() => {
+      const t = renderer && renderer.timing ? renderer.timing() : {};
+      const gpu = t.gpu >= 0 ? `${t.gpu.toFixed(2)} ms` : (t.ext ? "pending" : "no ext");
+      return `draw ${t.draws || 0} calls  ${t.drawInstances || 0} inst  passes ${t.passCount || 0}  gpu ${gpu}  tier ${t.tier || ""}`;
+    })(),
     line("jump"),
     line("slide"),
     line("lane"),

@@ -226,3 +226,32 @@ p95 8 ms, p99 14 ms under that load. The <=96 B line is met; the
 <=0.5 ms send p99 is **not** proven on this busy host and needs a quiet
 re-run. The page decode is the same 16-slot map in web/main.mjs; a
 missing slot falls back to the named state for old cores.
+
+## #152: render counts
+
+The renderer now counts per frame: `draws` (every drawArrays /
+drawElements and the instanced variants), `drawInstances` (sum of
+instance counts), and `passes` (draws inside `post.present`). The GPU
+time was already sampled through `EXT_disjoint_timer_query_webgl2` when
+the browser exposes it; it is reported as `gpu`/`gpuP95` and `gpuExt`.
+The stats HUD adds one line `draw N calls  M inst  passes P  gpu …`,
+and `window.__lumenClock()` / `__lumenSceneInfo()` expose the same counts
+for a normal (non-perf) page run. `perf-baseline.mjs --live` runs the
+real-time page (tick timer from #150) and reads that clock; it does not
+use the virtual 60 Hz driver.
+
+```sh
+node scripts/perf-baseline.mjs --live --seconds 300 --out out/live.json
+```
+
+SwiftShader box, 60 s live run (load1 13.6 -> 21.1, so contaminated):
+draws 7, instances 312, passes 0 (software tier takes no post chain),
+GPU timer extension present but the software path does not open a query;
+frame interval p50 83.4 ms / p95 150 ms (about 12 fps), state 19.7 Hz,
+gap p99 98.5 ms, road 0/0. The 33 ms SwiftShader p50 target is **not
+met under this load** (earlier quiet 90 s work p50 was 0.7-1.6 ms; the
+live interval is the display timer under load).
+
+Real-device Chrome (user's Mac, Metal) data is still missing: this VM
+has no GPU and cannot produce it. The HUD and clock are the instrument;
+the acceptance run is pending on that machine.

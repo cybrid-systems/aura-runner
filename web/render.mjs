@@ -1877,6 +1877,25 @@ export function createRenderer(canvas, hooks) {
     gl = null;
   }
   if (!gl) return null;
+  // Draw-call and instance counts for the perf HUD (#152). The wrappers
+  // run once per call, not per vertex.
+  let frameDraws = 0;
+  let frameInstances = 0;
+  let framePasses = 0;
+  const origDrawArrays = gl.drawArrays.bind(gl);
+  const origDrawElements = gl.drawElements.bind(gl);
+  const origDrawArraysInstanced = gl.drawArraysInstanced.bind(gl);
+  const origDrawElementsInstanced = gl.drawElementsInstanced.bind(gl);
+  gl.drawArrays = (...args) => { frameDraws += 1; return origDrawArrays(...args); };
+  gl.drawElements = (...args) => { frameDraws += 1; return origDrawElements(...args); };
+  gl.drawArraysInstanced = (...args) => {
+    frameDraws += 1; frameInstances += Number(args[3]) || 0;
+    return origDrawArraysInstanced(...args);
+  };
+  gl.drawElementsInstanced = (...args) => {
+    frameDraws += 1; frameInstances += Number(args[4]) || 0;
+    return origDrawElementsInstanced(...args);
+  };
   let sky, mesh, meshBox, meshFast, meshShadow, meshNear, meshPat, meshBall, tri, cubeBuf, inst, vao, u, um, ub, uFast, uShadow, uNear, up, uBall, castBuf, rimBuf;
   const rimData = new Float32Array(3 * STRIDE);
   const data = new Float32Array(MAX * STRIDE);
@@ -2913,6 +2932,9 @@ export function createRenderer(canvas, hooks) {
 
   function frame(st) {
     const t0 = performance.now();
+    frameDraws = 0;
+    frameInstances = 0;
+    framePasses = 0;
     if (lost || (gl.isContextLost && gl.isContextLost())) {
       lost = true;
       return 0;
@@ -5021,6 +5043,7 @@ export function createRenderer(canvas, hooks) {
       gl.blendFunc(gl.ONE, gl.ZERO);
     }
     if (usePost && post) {
+      const passBefore = frameDraws;
       const graded = sceneGrade(pal);
       const feverProfile = st.fever && !reduced && activeProfile.tier !== "low"
         ? { ...activeProfile, bloomAmt: feverBloom(activeProfile.bloomAmt, st.time || 0) }
@@ -5051,6 +5074,7 @@ export function createRenderer(canvas, hooks) {
         time: st.time || 0,
         span: splitPass ? beginSpan : null,
       });
+      framePasses = frameDraws - passBefore;
       wasPost = true;
     }
     if (splitPass) endSpan();
@@ -5065,6 +5089,9 @@ export function createRenderer(canvas, hooks) {
       observe(quality, { workMs: work, gapMs: st.gapMs || 0, now: stamp });
     }
     tag("instances", String(n));
+    tag("draws", String(frameDraws));
+    tag("drawInstances", String(frameInstances));
+    tag("passes", String(framePasses));
     tag("dust", String(dustN));
     tag("rush", rush ? "1" : "0");
     tag("biome", pal.biome || "garden");
@@ -5108,6 +5135,9 @@ export function createRenderer(canvas, hooks) {
       gpuP95: at(0.95),
       gpuN: copy.length,
       passes: Object.assign({}, passMs),
+      passCount: framePasses || Object.keys(passMs).length,
+      draws: frameDraws,
+      drawInstances: frameInstances,
       tier: quality.tier,
       ext: !!timerExt,
       software: !!software,
