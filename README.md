@@ -207,3 +207,4 @@ CI pins an immutable nightly in `baseline/aura-baseline.json`. [`.github/workflo
 | `node scripts/check-play.mjs` | Long run with a hung model call |
 
 Performance and architecture: [docs/perf-architecture.md](docs/perf-architecture.md).
+Server tick cost without a browser: [docs/perf-tick-load.md](docs/perf-tick-load.md) (`node scripts/tick-load.mjs`, gate `node scripts/check-tick-gate.mjs`).
