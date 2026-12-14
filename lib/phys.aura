@@ -1450,6 +1450,40 @@
               (player-x body))
             ev))))
 
+(define live-sync-count 0)
+(define (live-sync-due?)
+  (set! live-sync-count (+ live-sync-count 1))
+  (= (modulo live-sync-count 3) 0))
+
+(define (live-kernel-static body ev st movers ns n)
+  (let ((vec (kernel-live-apply-static (live-vec st) ns n)))
+    (if (not vec)
+      (live-kernel-result body ev st movers ns n)
+      (list body
+            (maybe-prune
+              (live-set st vec (live-n st) movers
+                        (live-slabs st) (live-sn st)
+                        (live-gaps st) (live-gn st)
+                        (live-cap st) (live-head st))
+              (player-x body))
+            ev))))
+
+(define (live-kernel-due body ev st movers ns n)
+  (let ((vec (kernel-live-apply-static (live-vec st) ns n)))
+    (if (not vec)
+      (live-kernel-result body ev st movers ns n)
+      (let ((ms (kernel-live-refresh movers ns)))
+        (if (not ms)
+          (live-kernel-result body ev st movers ns n)
+          (list body
+                (maybe-prune
+                  (live-set st vec (live-n st) ms
+                            (live-slabs st) (live-sn st)
+                            (live-gaps st) (live-gn st)
+                            (live-cap st) (live-head st))
+                  (player-x body))
+                ev))))))
+
 (define (live-kernel-step p st movers rules dt held version)
   (let ((kr (kernel-step-live p (live-vec st) (live-head st) (live-n st)
                               movers rules dt held version)))
@@ -1461,9 +1495,12 @@
         (kernel-note-miss!)
         (list (car r) (live-absorb (live-blank) (car (cdr r)))
               (car (cdr (cdr r)))))
-      (live-kernel-result (car kr) (car (cdr kr)) st movers
-                          (car (cdr (cdr kr)))
-                          (car (cdr (cdr (cdr kr))))))))
+      (let ((body (car kr)) (ev (car (cdr kr)))
+            (ns (car (cdr (cdr kr))))
+            (n (car (cdr (cdr (cdr kr))))))
+        (if (live-sync-due?)
+          (live-kernel-due body ev st movers ns n)
+          (live-kernel-static body ev st movers ns n))))))
 
 ; The steady kernel path. Keeping the Aura and magnet fallbacks in a
 ; separate define matters: a step-live whose body carries them ran 4x

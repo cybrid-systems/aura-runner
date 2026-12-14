@@ -339,6 +339,7 @@ async function oneRun() {
     const endAt = windowStart + seconds * 1000;
     const cpuStart = cpuTicks(core.pid);
     const bridgeCpuStart = cpuTicks(bridge.pid);
+    const rssStart = rssKb(core.pid);
     let next = windowStart;
     while (!stop) {
       const now = performance.now();
@@ -388,11 +389,11 @@ async function oneRun() {
     for (let i = 1; i < stateAt.length; i++) gaps.push(stateAt[i] - stateAt[i - 1]);
     const idle = parseIdle(coreOut.split("\n"));
     const kernelTrace = [];
-    for (const m of coreOut.matchAll(/^KTRACE step=(\d+) ns=(\d+) nm=(\d+) n=(\d+) packs=(\d+) snap=(\d+) fall=(\d+) why=(\S*)/gm)) {
+    for (const m of coreOut.matchAll(/^KTRACE step=(\d+) ns=(\d+) nm=(\d+) n=(\d+) packs=(\d+) snap=(\d+) rows=(\d+) fall=(\d+) why=(\S*)/gm)) {
       kernelTrace.push({
         step: Number(m[1]), statics: Number(m[2]), movers: Number(m[3]),
         pieces: Number(m[4]), packs: Number(m[5]), snapshots: Number(m[6]),
-        fallbacks: Number(m[7]), why: m[8],
+        moverRows: Number(m[7]), fallbacks: Number(m[8]), why: m[9],
       });
     }
     result.kernelTrace = kernelTrace;
@@ -413,7 +414,13 @@ async function oneRun() {
     result.stateBytes = roundStats(summarize(stateBytes));
     result.coreCpuPct = spanMs > 0 ? ((cpuEnd - cpuStart) / 100) / (spanMs / 1000) * 100 : 0;
     result.bridgeCpuPct = spanMs > 0 ? ((bridgeCpuEnd - bridgeCpuStart) / 100) / (spanMs / 1000) * 100 : 0;
-    result.rssKb = { core: rssKb(core.pid), bridge: rssKb(bridge.pid) };
+    const rssEnd = rssKb(core.pid);
+    result.rssKb = {
+      start: rssStart,
+      end: rssEnd,
+      growth: rssEnd - rssStart,
+      bridge: rssKb(bridge.pid),
+    };
     result.loadEnd = loadEnd;
     result.contaminated = Math.max(loadStart[0], loadEnd[0]) > maxLoad;
     result.maxLoad = maxLoad;

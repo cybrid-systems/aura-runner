@@ -153,3 +153,29 @@ in the live lists, which #147 targets.
 contaminated): 16.8 Hz, gap p50/p95/p99/max 56.3/71.9/74.3/79.6 ms,
 road 0 limited/0 stopped, pump mean 0.30 ms per tick (max 22, 2 slices
 over 16 ms), core CPU 13.4%.
+
+## #147: allocation per step
+
+The live mover list is refreshed once per tick (every third 1/60 s
+step), not once per step. The native buffer keeps the movers exact; the
+server-side queries (`ahead`, road supply) tolerate two steps of lag.
+Between refreshes only static rows (coin pickups) are applied, and those
+touch the vector only when a pickup happened. `KTRACE` reports the
+number of rebuilt mover rows (`rows=`), so the batching is visible:
+3,957 rows over 3,600 steps (1.1/step), while a per-step rebuild would
+walk every mover on every step (the trace's `nm` is 0-7, and every
+flyer/rival/popper row changes).
+
+Aura has no production allocation counter: `gc` is a destructive heap
+reset and is denied on the production face, and the engine exposes no
+"bytes allocated" primitive. `tick-load.mjs` therefore reports the core
+RSS at window start and end (`rssKb.start/end/growth`) as a proxy. On
+this shared host that number is dominated by the evolver and the 300 MB
+boot heap and moved by tens of MB between runs; it did not show the
+expected reduction (before: +40.8 MB/120 s, after: +73.0 MB/120 s on a
+different host load), so the memory claim is **not** proven here.
+
+The Aura fallback path (kernel off) is 2.0 ms/step p50 (3.3 p95,
+3.7 p99) in a 30 s 20 Hz tick-load, under the 3 ms target. The kernel
+path is 0.67 ms/step p50, pump p50 2 / p95 5 / p99 9 ms per tick, core
+CPU 14.2% over 120 s with flat thirds (pump p50 2/2/2).

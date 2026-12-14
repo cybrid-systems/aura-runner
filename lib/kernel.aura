@@ -84,6 +84,7 @@
       (display " ns=")(display ns)(display " nm=")(display nm)
       (display " n=")(display n)(display " packs=")(display kernel-packs)
       (display " snap=")(display kernel-snapshots)
+      (display " rows=")(display kernel-mover-rows)
       (display " fall=")(display kernel-fallbacks)
       (display " why=")(display kernel-why)(newline))
     #f))
@@ -532,9 +533,56 @@
 
 ; Apply the rows the kernel named. A changed static slot (a pickup) is a
 ; fresh vector with that one cell replaced, and the pack cache follows
+(define kernel-mover-rows 0)
+
 ; the new vector: the native buffer already holds the same row, so no
 ; full repack. A changed mover row is rebuilt with only its own fields.
 ; Returns (list vec movers), or #f when a snapshot is required.
+; Static rows only: pickups change one vector cell and the pack cache
+; follows it. Returns the vector (the same one when no static row
+; changed), or #f when the caller must take the full path.
+(define (kernel-live-apply-static vec ns n)
+  (let ((cn (try (kernel-changednf kernel-inst) (catch (e) -1))))
+    (if (or (< cn 0) (> cn 64))
+      #f
+      (let ((rows (kern-changed-rows cn)))
+        (let loop ((xs rows) (v vec))
+          (cond
+            ((null? xs)
+             (if (not (eq? v vec))
+               (begin (set! kernel-packed-static-vec v) v)
+               v))
+            ((or (< (car xs) 0) (>= (car xs) n)) #f)
+            ((>= (car xs) ns) (loop (cdr xs) v))
+            (else
+             (let ((at (+ kernel-packed-static-head (car xs))))
+               (if (or (not (vector? v)) (< at 0)
+                       (>= at (vector-length v)))
+                 #f
+                 (loop (cdr xs)
+                       (kern-vec-put v at
+                                     (kern-unpack-piece
+                                      (car xs) (kern-row-len (car xs))))))))))))))
+
+; Rebuild every mover from the native buffer. Called once per tick, not
+; once per step, so the per-step allocation is divided by the cadence.
+(define (kernel-live-refresh movers ns)
+  (let loop ((j 0) (src movers) (acc '()))
+    (cond
+      ((not (pair? src)) (reverse acc))
+      (else
+       (let* ((q (car src))
+              (kind (kern-nth q 0 -1.0))
+              (fields (kern-mover-fields kind)))
+         (if (not fields)
+           #f
+           (begin
+             (set! kernel-mover-rows (+ kernel-mover-rows 1))
+             (loop (+ j 1) (cdr src)
+                   (cons (kern-piece-update q (+ ns j) fields
+                                            (kern-row-len (+ ns j)))
+                         acc)))))))))
+
 (define (kernel-live-apply vec movers ns n)
   (let ((cn (try (kernel-changednf kernel-inst) (catch (e) -1))))
     (if (or (< cn 0) (> cn 64))
@@ -571,11 +619,13 @@
                                    (fields (kern-mover-fields kind)))
                               (if (not fields)
                                 #f
-                                (loop (+ j 1) (cdr src)
-                                      (cons (kern-piece-update
-                                             q (+ ns j) fields
-                                             (kern-row-len (+ ns j)))
-                                            acc)))))))
+                                (begin
+                                  (set! kernel-mover-rows (+ kernel-mover-rows 1))
+                                  (loop (+ j 1) (cdr src)
+                                        (cons (kern-piece-update
+                                               q (+ ns j) fields
+                                               (kern-row-len (+ ns j)))
+                                              acc))))))))
                        #f)))
             (if (and out ms)
               (begin
