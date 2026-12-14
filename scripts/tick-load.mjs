@@ -10,6 +10,7 @@
 //   node scripts/tick-load.mjs --hz 20 --seconds 120
 //   node scripts/tick-load.mjs --hz 60 --seconds 30 --kernel 0
 //   node scripts/tick-load.mjs --hz 20 --seconds 120 --out out/tick-load.json
+//   node scripts/tick-load.mjs --hz 20 --seconds 600 --restart-every 2000
 //
 // The report carries the CPU model, cores, load1 start/end, Aura pin and
 // the git commit. A start or end load1 above --max-load (default 2) is
@@ -35,6 +36,10 @@ const maxLoad = Number(arg("max-load", 2));
 const kernelWanted = arg("kernel", "auto");
 const evolver = Number(arg("evolver", 1)) !== 0;
 const killWorkerAt = Number(arg("kill-worker-at", 0));
+// Restart the run every N ticks. A real page restarts after a death (or
+// from the R key); the steady no-death run alone does not see the reset
+// path, the welcome/chunk replay or the kernel cache being re-packed.
+const restartEvery = Math.max(0, Math.trunc(Number(arg("restart-every", 0))));
 const quiet = args.includes("--quiet");
 const outFile = path.resolve(root, arg("out", "out/tick-load.json"));
 const auraBin = process.env.AURA_BIN || "aura";
@@ -397,6 +402,12 @@ async function oneRun() {
         ws.send(JSON.stringify(tick));
         sends.push(now);
         ticks += 1;
+        if (restartEvery > 0 && ticks % restartEvery === 0) {
+          ws.send(JSON.stringify({
+            op: "restart", seed, evolver: evolver ? 1 : 0, daily: 0,
+          }));
+          lastX = 0;
+        }
         next += period;
         if (next < now) next = now + period;
       }
@@ -415,11 +426,17 @@ async function oneRun() {
     for (let i = 1; i < stateAt.length; i++) gaps.push(stateAt[i] - stateAt[i - 1]);
     const idle = parseIdle(coreOut.split("\n"));
     const kernelTrace = [];
-    for (const m of coreOut.matchAll(/^KTRACE step=(\d+) ns=(\d+) nm=(\d+) n=(\d+) packs=(\d+) snap=(\d+) rows=(\d+) fall=(\d+) why=(\S*)/gm)) {
+    for (const m of coreOut.matchAll(/^KTRACE step=(\d+) (?:ms=(\d+) )?ns=(\d+) nm=(\d+) n=(\d+) packs=(\d+) snap=(\d+) rows=(\d+) fall=(\d+)(?: head=(\d+) used=(\d+) cap=(\d+) movers=(\d+) slabs=(\d+) gaps=(\d+))? why=(\S*)/gm)) {
       kernelTrace.push({
-        step: Number(m[1]), statics: Number(m[2]), movers: Number(m[3]),
-        pieces: Number(m[4]), packs: Number(m[5]), snapshots: Number(m[6]),
-        moverRows: Number(m[7]), fallbacks: Number(m[8]), why: m[9],
+        step: Number(m[1]), ms: m[2] === undefined ? null : Number(m[2]),
+        statics: Number(m[3]), movers: Number(m[4]), pieces: Number(m[5]),
+        packs: Number(m[6]), snapshots: Number(m[7]), moverRows: Number(m[8]),
+        fallbacks: Number(m[9]), head: m[10] === undefined ? null : Number(m[10]),
+        used: m[11] === undefined ? null : Number(m[11]),
+        cap: m[12] === undefined ? null : Number(m[12]),
+        moverCount: m[13] === undefined ? null : Number(m[13]),
+        slabs: m[14] === undefined ? null : Number(m[14]),
+        gaps: m[15] === undefined ? null : Number(m[15]), why: m[16],
       });
     }
     result.kernelTrace = kernelTrace;
@@ -430,6 +447,7 @@ async function oneRun() {
     result.linkMs = Date.now() - linkedAt;
     result.spanMs = spanMs;
     result.ticks = ticks;
+    result.restartEvery = restartEvery;
     result.states = states;
     result.stateHz = spanMs > 0 ? states / (spanMs / 1000) : 0;
     result.stateGaps = roundStats(summarize(gaps));

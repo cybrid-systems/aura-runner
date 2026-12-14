@@ -75,6 +75,7 @@ jobs:
           node --check scripts/check-kernel-sim.mjs
           node --check scripts/check-kernel-batch.mjs
           node --check scripts/check-physics-kernel.mjs
+          node --check scripts/check-live-kernel.mjs
           node --check scripts/check-frame-gate.mjs
           node --check scripts/tick-load.mjs
           node --check scripts/check-tick-gate.mjs

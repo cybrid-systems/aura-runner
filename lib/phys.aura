@@ -1455,19 +1455,22 @@
   (set! live-sync-count (+ live-sync-count 1))
   (= (modulo live-sync-count 3) 0))
 
+; Static rows (a coin pickup) are written by every step and the kernel's
+; changed list covers one step, so this sync stays per step. The dead-row
+; prune and the all-mover refresh are the ones that can wait for the
+; once-per-tick due path.
 (define (live-kernel-static body ev st movers ns n)
   (let ((vec (kernel-live-apply-static (live-vec st) ns n)))
     (if (not vec)
       (live-kernel-result body ev st movers ns n)
       (list body
-            (maybe-prune
+            (if (eq? vec (live-vec st))
+              st
               (live-set st vec (live-n st) movers
                         (live-slabs st) (live-sn st)
                         (live-gaps st) (live-gn st)
-                        (live-cap st) (live-head st))
-              (player-x body))
+                        (live-cap st) (live-head st)))
             ev))))
-
 (define (live-kernel-due body ev st movers ns n)
   (let ((vec (kernel-live-apply-static (live-vec st) ns n)))
     (if (not vec)
@@ -1485,6 +1488,8 @@
                 ev))))))
 
 (define (live-kernel-step p st movers rules dt held version)
+  (kernel-note-live! (live-head st) (live-n st) (live-cap st)
+                     (length movers) (live-sn st) (live-gn st))
   (let ((kr (kernel-step-live p (live-vec st) (live-head st) (live-n st)
                               movers rules dt held version)))
     (if (not kr)
@@ -1498,22 +1503,31 @@
       (let ((body (car kr)) (ev (car (cdr kr)))
             (ns (car (cdr (cdr kr))))
             (n (car (cdr (cdr (cdr kr))))))
+        ; The changed static rows must be applied every step: the kernel's
+        ; changed list is per step. The mover list and the dead-row prune
+        ; only need to catch up once per tick, exactly like the mover
+        ; refresh (#147); the C step and the server-side queries do not
+        ; read the stale two steps. This removes the prune from 2 of 3
+        ; steps.
         (if (live-sync-due?)
           (live-kernel-due body ev st movers ns n)
           (live-kernel-static body ev st movers ns n))))))
 
-; The steady kernel path. Keeping the Aura and magnet fallbacks in a
-; separate define matters: a step-live whose body carries them ran 4x
-; slower in file mode even though the branch was never taken.
+; The steady kernel path. The C kernel already runs the variable hop and
+; the magnet pull as generic numeric mechanics, so those rules no longer
+; switch the whole tick to the Aura path. A profile of #169 showed that
+; switch after a level law turned the magnet on: pump went from about
+; 3 ms to about 70 ms while the kernel-live vector stayed flat.
+; Keeping the Aura fallback in a separate define matters: a step-live
+; whose body carries it ran 4x slower in file mode even though the
+; branch was never taken.
 (define (step-live p st rules dt . rest)
   (if (<= (pxs p 5) 0.0)
     (list p st "dead")
     (let ((st (live-ensure st))
           (held (rest-held? rest))
           (version (rest-rule-version rest)))
-      (if (and (kernel-available?)
-               (not (var-on? rules))
-               (<= (rules-magnet rules) 0.0))
+      (if (kernel-available?)
         (live-kernel-step p st (live-movers st) rules dt held version)
         (live-aura-full p st rules dt held version)))))
 

@@ -32,6 +32,11 @@ const keepLogs = args.includes("--keep-logs");
 // --live runs the page in real time with the always-on clock, no virtual
 // 60 Hz driver: the tick timer is independent of rAF (#150/#152).
 const live = args.includes("--live");
+// --robot presses real keys through CDP for the live run. A page with no
+// input sits on the over card after the first obstacle, so a long run that
+// still has to exercise level changes and restarts needs a player.
+const robot = args.includes("--robot");
+const robotSeed = Math.trunc(Number(arg("robot-seed", 42))) || 42;
 const chromeBin = process.env.CHROME_BIN || findChrome();
 
 function findChrome() {
@@ -365,7 +370,8 @@ async function oneRun(index, opts) {
     let drive = null;
     let perf;
     if (live) {
-      await new Promise((r) => setTimeout(r, seconds * 1000));
+      if (robot) await robotKeys(chrome.cdp, chrome.session, seconds);
+      else await new Promise((r) => setTimeout(r, seconds * 1000));
       perf = await evalIn(chrome.cdp, chrome.session, "window.__lumenClock()");
     } else {
       const third = seconds / 3;
@@ -394,7 +400,10 @@ async function oneRun(index, opts) {
     result.drive = drive;
     result.stages = perf.stages || {};
     result.longtasks = perf.longtasks;
-    result.heap = perf.heap;
+    result.heap = perf.heap
+      || (live && await evalIn(chrome.cdp, chrome.session,
+        "(() => { const m = performance.memory; return m ? { used: m.usedJSHeapSize, total: m.totalJSHeapSize } : null; })()"))
+      || null;
     result.states = {
       count: perfsStates(perf),
       hz: seconds > 0 ? perfsStates(perf) / seconds : 0,
@@ -420,6 +429,55 @@ async function oneRun(index, opts) {
       top: idleTop(idleRows).slice(0, 8),
       tickTop: idleTop(idle, "tick").slice(0, 8),
     };
+    // The page run needs the same thirds and pump counters as tick-load:
+    // #169 is a last-third regression that the whole-run mean hides.
+    const pumpRows = idle.filter((row) => row.kind === "tick" && row.phase === "pump");
+    const pumpMs = pumpRows.map((row) => row.ms);
+    result.pump = summarize(pumpMs);
+    result.pumpPerStep = summarize(pumpMs.map((ms) => ms / 3));
+    const maxTick = pumpRows.reduce((m, row) => Math.max(m, row.tick), 0);
+    result.segments = [0, 1, 2].map((k) => {
+      const lo = Math.floor((maxTick * k) / 3);
+      const hi = k === 2 ? Infinity : Math.floor((maxTick * (k + 1)) / 3);
+      const rows = pumpRows.filter((row) => row.tick >= lo && row.tick < hi);
+      const stateThird = (perf.stateThirds || [])[k];
+      const tickThird = (perf.tickThirds || [])[k];
+      return {
+        index: k + 1,
+        ticks: rows.length,
+        pump: summarize(rows.map((row) => row.ms)),
+        pumpPerStep: summarize(rows.map((row) => row.ms / 3)),
+        // The page's tick timer can stay at 20 Hz while the server answers
+        // at 12 Hz; the third's state rate is its state gap mean, not the
+        // tick send rate.
+        stateHz: stateThird && stateThird.mean > 0 ? 1000 / stateThird.mean : 0,
+        tickHz: tickThird && tickThird.mean > 0 ? 1000 / tickThird.mean : 0,
+        gaps: stateThird || null,
+      };
+    });
+    const first = result.segments[0];
+    const last = result.segments[2];
+    result.drift = {
+      pumpP50Ratio: first.pump.p50 > 0 ? last.pump.p50 / first.pump.p50 : 0,
+      stateHzRatio: first.stateHz > 0 ? last.stateHz / first.stateHz : 0,
+      gapP99Ratio: first.gaps && first.gaps.p99 > 0 ? last.gaps.p99 / first.gaps.p99 : 0,
+    };
+    result.tickThirds = perf.tickThirds || null;
+    result.stateThirds = perf.stateThirds || null;
+    result.kernelTrace = [];
+    for (const m of coreOut.matchAll(/^KTRACE step=(\d+) (?:ms=(\d+) )?ns=(\d+) nm=(\d+) n=(\d+) packs=(\d+) snap=(\d+) rows=(\d+) fall=(\d+)(?: head=(\d+) used=(\d+) cap=(\d+) movers=(\d+) slabs=(\d+) gaps=(\d+))? why=(\S*)/gm)) {
+      result.kernelTrace.push({
+        step: Number(m[1]), ms: m[2] === undefined ? null : Number(m[2]),
+        statics: Number(m[3]), movers: Number(m[4]), pieces: Number(m[5]),
+        packs: Number(m[6]), snapshots: Number(m[7]), moverRows: Number(m[8]),
+        fallbacks: Number(m[9]), head: m[10] === undefined ? null : Number(m[10]),
+        used: m[11] === undefined ? null : Number(m[11]),
+        cap: m[12] === undefined ? null : Number(m[12]),
+        moverCount: m[13] === undefined ? null : Number(m[13]),
+        slabs: m[14] === undefined ? null : Number(m[14]),
+        gaps: m[15] === undefined ? null : Number(m[15]), why: m[16],
+      });
+    }
     result.coreCpuPct = coreCpuPct;
     result.rssKb = {
       core: rssKb(core.pid),
@@ -447,6 +505,78 @@ function perfsStates(perf) {
   return Number(n) || 0;
 }
 
+const KEY_ROBOT = [
+  { code: "KeyW", key: "w", vk: 87, weight: 30, hold: 60 },
+  { code: "KeyS", key: "s", vk: 83, weight: 10, hold: 110 },
+  { code: "KeyA", key: "a", vk: 65, weight: 10, hold: 0 },
+  { code: "KeyD", key: "d", vk: 68, weight: 10, hold: 0 },
+];
+function robotRng(seed) {
+  let a = seed >>> 0;
+  return () => {
+    a = (a + 0x6d2b79f5) >>> 0;
+    let t = a;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+function pickRobotKey(rand) {
+  const total = KEY_ROBOT.reduce((sum, k) => sum + k.weight, 0);
+  let at = rand() * total;
+  for (const k of KEY_ROBOT) {
+    at -= k.weight;
+    if (at < 0) return k;
+  }
+  return KEY_ROBOT[0];
+}
+async function robotKeys(cdp, session, seconds) {
+  const rand = robotRng(robotSeed);
+  const end = Date.now() + seconds * 1000;
+  const press = (type, k) => cdp.send("Input.dispatchKeyEvent", {
+    type,
+    code: k.code,
+    key: k.key,
+    windowsVirtualKeyCode: k.vk,
+    nativeVirtualKeyCode: k.vk,
+  }, session);
+  const space = { code: "Space", key: " ", vk: 32, hold: 0 };
+  let overAt = 0;
+  while (Date.now() < end) {
+    const k = pickRobotKey(rand);
+    await press("keyDown", k);
+    if (k.hold > 0) await new Promise((r) => setTimeout(r, k.hold));
+    await press("keyUp", k);
+    // The over card takes Space/Enter after its guard. Check it about
+    // once a second instead of pressing R, which would restart a live
+    // run and keep the robot from ever reaching the later levels.
+    if (Date.now() - overAt > 1000) {
+      overAt = Date.now();
+      const over = await cdp.send("Runtime.evaluate", {
+        expression: 'document.documentElement.dataset.over === "1"',
+        returnByValue: true,
+      }, session).then((r) => r && r.result && r.result.value === true).catch(() => false);
+      if (over) {
+        await press("keyDown", space);
+        await press("keyUp", space);
+      }
+    }
+    // 3 to 9 presses a second, like a loose random player.
+    await new Promise((r) => setTimeout(r, 90 + rand() * 240));
+  }
+}
+function summarize(values) {
+  if (!values.length) return { n: 0, p50: 0, p95: 0, p99: 0, max: 0, mean: 0 };
+  const sorted = [...values].sort((a, b) => a - b);
+  const at = (q) => sorted[Math.min(sorted.length - 1, Math.floor(q * (sorted.length - 1)))];
+  let total = 0;
+  for (const v of values) total += v;
+  return {
+    n: values.length,
+    p50: at(0.5), p95: at(0.95), p99: at(0.99), max: sorted[sorted.length - 1],
+    mean: total / values.length,
+  };
+}
 function pctDeviation(a, b) {
   const mid = (a + b) / 2;
   return mid > 0 ? Math.abs(a - b) / mid * 100 : 0;

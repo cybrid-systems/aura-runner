@@ -428,11 +428,13 @@ let takeoffFrame = false;
 let flashAmt = 0;
 let flashStamps = [];
 let sendAcc = 0;
-const liveStateAt = new Float64Array(4096);
+// 16384 slots hold 819 s of states/ticks at 20 Hz and 273 s of frames at
+// 60 fps, so one 300 s live run still has its whole first third (#169).
+const liveStateAt = new Float64Array(16384);
 let liveStateN = 0;
-const liveTickAt = new Float64Array(4096);
+const liveTickAt = new Float64Array(16384);
 let liveTickN = 0;
-const liveFrameAt = new Float64Array(2048);
+const liveFrameAt = new Float64Array(4096);
 let liveFrameN = 0;
 let tickTimer = 0;
 let lastTickAt = 0;
@@ -2143,6 +2145,15 @@ window.__lumenSceneInfo = () => {
 window.__lumenPerf = () => perfSnapshot();
 // Always-on arrival clocks, for a normal (non-perf) page run: the state
 // and tick cadence with the tick timer independent of rAF (#150).
+function summarizeThirds(gaps) {
+  const out = [];
+  for (let k = 0; k < 3; k++) {
+    const lo = Math.floor((gaps.length * k) / 3);
+    const hi = Math.floor((gaps.length * (k + 1)) / 3);
+    out.push(summarize(gaps.subarray(lo, hi), hi - lo));
+  }
+  return out;
+}
 window.__lumenClock = () => {
   const span = Math.min(liveStateN, liveStateAt.length);
   const gaps = new Float32Array(Math.max(0, span - 1));
@@ -2176,6 +2187,8 @@ window.__lumenClock = () => {
     states: liveStateN, ticks: liveTickN, hz: TICK_HZ,
     stateGaps: summarize(gaps, gaps.length),
     tickGaps: summarize(tgaps, tgaps.length),
+    stateThirds: summarizeThirds(gaps),
+    tickThirds: summarizeThirds(tgaps),
     scene: { draws: s.draws, drawInstances: s.drawInstances, passCount: s.passCount,
       gpu: s.gpu, gpuP95: s.gpuP95, gpuExt: s.ext, tier: s.tier, software: s.software },
     frame: summarize(fgaps, fgaps.length),

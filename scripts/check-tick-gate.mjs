@@ -1,6 +1,6 @@
 // Server-side tick gate (issues #145 and #158).
 //
-// Runs scripts/tick-load.mjs (no browser) at 20 Hz for 300 s and decides
+// Runs scripts/tick-load.mjs (no browser) at 20 Hz for 600 s and decides
 // from the server's own numbers: state arrival interval, per-tick pump
 // cost, the live physics step, core CPU, and whether the last third of
 // the run is slower than the first. A run whose start or end load1 is
@@ -25,7 +25,10 @@ function arg(name, fallback) {
   const i = args.indexOf(`--${name}`);
   return i >= 0 && i + 1 < args.length ? args[i + 1] : fallback;
 }
-const seconds = Number(arg("seconds", 300));
+// 600 s is 12000 ticks, twice the run where #169 saw the pump grow. The
+// first third (0-4000 ticks) is the window the old 300 s gate covered;
+// the last third now decides a cost that only appears after it.
+const seconds = Number(arg("seconds", 600));
 const maxLoad = Number(arg("max-load", 2));
 const outFile = path.resolve(root, arg("out", "out/tick-gate.json"));
 const profile = path.join(root, "out", "tick-gate-profile.json");

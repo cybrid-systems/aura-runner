@@ -25,7 +25,14 @@ phase and record kind (`tick` or `idle`). The report carries:
 - piece and mover counts of every chunk the core lays;
 - the worker's `ready true` / exit count from `out/work.log`;
 - the measured window split into thirds with pump, state Hz and gap
-  distributions, plus `drift` ratios last/first (#158).
+  distributions, plus `drift` ratios last/first (#158);
+- with `LUMEN_KERNEL_TRACE=1`, one `KTRACE` line per 200 kernel steps:
+  elapsed ms, `ns`/`nm`/`n`, full packs, snapshots, Aura fallbacks,
+  rebuilt mover rows, and the live vector shape (`head`/`used`/`cap`),
+  mover count and packed slab/gap table sizes (#169);
+- `--restart-every N` sends `op:"restart"` every N ticks, so a long run
+  also covers the reset path, the welcome/chunk replay and the kernel
+  cache being packed again.
 
 `--kernel 0` runs the Aura physics fallback for a side-by-side table.
 A run whose start or end load1 is above `--max-load` (default 2) is
@@ -33,7 +40,7 @@ marked contaminated; the numbers stay, the conclusion does not.
 
 ## Gate
 
-`scripts/check-tick-gate.mjs` runs the tool at 20 Hz for 300 s and reads
+`scripts/check-tick-gate.mjs` runs the tool at 20 Hz for 600 s and reads
 `baseline/tick-load.json`. It fails on a state rate, gap tail, pump tail,
 per-step cost, core CPU, tick/state ratio or worker exit below the
 committed line, and on a last third slower than the first third (pump
@@ -41,6 +48,11 @@ p50 > 1.5x + 5 ms, state Hz < 0.8x, or gap p99 > 1.5x + 10 ms).
 A contaminated run is `invalid` (exit 0), like the frame gate.
 The nightly `perf-gate` job runs it after the frame gate and uploads both
 reports; it stays `continue-on-error` until the numbers are stable.
+
+The 600 s window is 12000 ticks. Its first third is the 0-4000 tick
+range the old 300 s gate measured; #169 saw the pump grow only after
+tick 4000 in a real page run. The longer window makes that growth a
+last-third failure instead of hiding in the second half of a 300 s run.
 
 ## 2026-12-14, 4f66ec4 vs 3e5e175
 
@@ -79,7 +91,8 @@ C step, the per-chunk full repack and the mover read walked ever more
 rows. The box run saw pump climb from about 20 ms to about 200 ms.
 
 `KTRACE` (`LUMEN_KERNEL_TRACE=1`, one line per 200 steps) now reports
-`ns`/`nm`/`n`, full packs, snapshots and Aura fallbacks, and
+`ns`/`nm`/`n`, full packs, snapshots, Aura fallbacks, elapsed ms and the
+Aura-side live vector shape (#169), and
 `tick-load.mjs` stores them as `kernelTrace`. The fix calls
 `maybe-prune` on both kernel returns, exactly as the Aura branch does.
 
@@ -110,6 +123,61 @@ load1 2.52 -> 13.15 so contaminated): state 16.7 Hz, gap p50/p95/p99/max
 per tick (max 28 ms), core CPU 12.9%. All of #158's target lines are met
 (>= 14.8 Hz, p99 <= 130 ms, max <= 530 ms, no >1000 ms, 0 stopped,
 CPU <= 35%).
+
+## #169: a magnet rule dropped the tick to the Aura path
+
+The live timer in `step-live` sent the whole tick to `live-aura-full`
+when the rules hash had `var-jump` on or a magnet radius above zero. The
+C kernel already implements both as generic numeric mechanics
+(`var_gravity` and `pull_pickups`/`rule_magnet`), and trial batches had
+always used them, so the guard was stale. A law card that turned the
+magnet on only after a few levels silently moved every 1/60 s step from
+the kernel (about 0.5 ms/step) to the Aura integrator (about 10-20
+ms/step). The kernel-live counters stayed flat; the missing signal was
+that no kernel step happened at all.
+
+`KTRACE` now also prints elapsed ms and the Aura-side live shape
+(`head`/`used`/`cap`, mover count, packed slab/gap sizes), and
+`kernel-status` carries `live-steps`, counted separately from the batch
+calls that also advance `steps`.
+
+`scripts/check-live-kernel.mjs` builds the kernel and runs
+`scripts/check-live-kernel.aura`: a magnet road and a variable hop are
+stepped through `step` (Aura) and `step-live` in parallel, the player,
+score and event must match every step, and the live kernel step count
+must grow by exactly the number of steps. `tests/road_fast_test.aura`
+and `tests/varjump_test.aura` carry the same parity with the kernel on.
+
+300 s live page run, headless Chrome + SwiftShader, `--robot`, seed 42,
+20 Hz tick timer, kernel on, same arm64 host. Load is start -> end; the
+end load includes the measured browser itself (60 fps SwiftShader), not
+an outside job.
+
+| | 13e6d6c before | after |
+| --- | --- | --- |
+| load1 | 1.74 -> 13.51 | 2.64 -> 13.12 |
+| state Hz | 16.80 | 19.99 |
+| gap p50/p95/p99/max (ms) | 52.7 / 103.9 / 116.4 / 237.6 | 50.0 / 61.5 / 69.0 / 257.5 |
+| pump p50/p95/p99/max (ms) | 7 / 96 / 107 / 121 | 2 / 9 / 14 / 27 |
+| pump p50 thirds (ms) | 3 / 6 / 74 | 2 / 2 / 2 |
+| state Hz thirds | 20.0 / 20.0 / 12.5 | 20.0 / 20.0 / 20.0 |
+| gap p99 thirds (ms) | 73.9 / 70.4 / 120.6 | 70.5 / 65.7 / 71.0 |
+| drift p50 / Hz / gap | 24.67 / 1.000 / 1.63 | 1.00 / 1.000 / 1.01 |
+| core CPU | 62.3% | 23.5% |
+
+The before run's last kernel step is `KTRACE step=7800` (tick 2600)
+with `why=aura-rule`; after that the log has no kernel step. The after
+run keeps stepping to `step=18000` (tick 6000), `fall=0`, with
+`ns=37..65`, `head` 1-11, `used` 39-54, `cap=512`, movers 0-7 and
+slabs 17-27 for the whole run. The box symptom (pump about 19 -> 70 ms
+after about tick 4000) is this mode switch plus the deeper level's law
+timing, not a growing data structure.
+
+The widened 600 s server gate on the fixed tree, load1 2.01 -> 2.12:
+`pass`, state 19.92 Hz, gap p50/p95/p99/max 50.0 / 56.7 / 61.8 / 173.6
+ms, pump p50 2 / p99 12 ms, 0.67 ms/step p50, core CPU 15.4%, thirds
+pump 2 / 2 / 2 ms, state 20.0 / 20.0 / 19.8 Hz, gap p99 63.2 / 60.8 /
+63.7 ms, drift 1.00 / 0.99 / 0.90. All gate checks are true.
 
 ## #146: incremental kernel slots
 
@@ -238,10 +306,14 @@ The stats HUD adds one line `draw N calls  M inst  passes P  gpu …`,
 and `window.__lumenClock()` / `__lumenSceneInfo()` expose the same counts
 for a normal (non-perf) page run. `perf-baseline.mjs --live` runs the
 real-time page (tick timer from #150) and reads that clock; it does not
-use the virtual 60 Hz driver.
+use the virtual 60 Hz driver. `--robot` presses real W/S/A/D keys through
+CDP while a live run is in progress, and starts the next run from the
+over card. Without input the page sits on the over card after its first
+obstacle, so a live run needs the robot to reach the later levels and
+the restart path (#169).
 
 ```sh
-node scripts/perf-baseline.mjs --live --seconds 300 --out out/live.json
+node scripts/perf-baseline.mjs --live --robot --seconds 300 --out out/live.json
 ```
 
 SwiftShader box, 60 s live run (load1 13.6 -> 21.1, so contaminated):

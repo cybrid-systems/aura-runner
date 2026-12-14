@@ -56,10 +56,24 @@
 - `kernel/lumen_kernel.c`/`lumen_kernel.h`：只处理数值记录、碰撞、road、springs、slots；主题/名字/coin 布局/law 只在注释里说明“在 Aura S-expr”，代码无玩法分支。事件枚举 `LUMEN_EV_COIN` 是通用结果码，不是玩法判断。
 - `web/kernel.mjs`：wasm 包装只映射同一事件码和数值行，不含玩法。
 - 本次新增的 `web/main.mjs` tick 时钟、`web/render.mjs` draw/pass 计数、`web/post` 未引入玩法判断；compact state 只是数值字段裁剪，页面保留缺失字段。
+- #169 删掉的只是 `step-live` 的旧守卫：磁铁/var-jump 的数值积分一直在 `kernel/lumen_kernel.c`，本次没有把任何玩法判断搬进 C/WASM/JS。
 - 玩法、法则、NPC、自我演化仍在 core/hot.aura、lib/edsl.aura、lib/law.aura、lib/coins.aura、lib/pals.aura、lib/dress.aura 等 Aura S-expr；性能改动没有把判断搬进 C/WASM/JS。
 
 ## 6. 门禁
 
-- `baseline/tick-load.json` 按 #158 后 300 s 实测收紧（state ≥16 Hz、gap p99 ≤90、pump p99 ≤30、step p95 ≤8、CPU ≤25%、后 1/3 drift）。
-- `scripts/check-tick-gate.mjs` 默认 20 Hz 300 s，nightly perf-gate 运行并上传 `out/tick-gate.json`。
+- `baseline/tick-load.json` 按 #158 后实测收紧（state ≥16 Hz、gap p99 ≤90、pump p99 ≤30、step p95 ≤8、CPU ≤25%、后 1/3 drift）。
+- `scripts/check-tick-gate.mjs` 默认 20 Hz **600 s（12000 tick）**：第一段仍是旧 300 s 门禁覆盖的 0–4000 tick，最后一段 8000–12000 tick 专门看 #169 那种第 4000 tick 后才出现的漂移。nightly perf-gate 运行并上传 `out/tick-gate.json`。
 - 3e5e175 与修复前 4f66ec4 的实测 JSON 均会让该门禁 FAIL。
+
+## 7. #169：磁铁规则把热路径切回 Aura
+
+`step-live` 在 `var-jump` 开或磁铁半径 >0 时整条 tick 走 `live-aura-full`。C 内核早已实现这两项通用数值机制（`var_gravity`、`pull_pickups`/`rule_magnet`），trial batch 也一直在用，守卫是旧的。随机机器人打到一张磁铁 law 后，每步从内核约 0.5 ms 变成 Aura 约 10–20 ms，表现为 pump 从 3 ms 涨到 74 ms、state 从 20 Hz 掉到 12.5 Hz。
+
+VM 安静窗口（起始 load1 <3，结束 load1 包含被测量的 60 fps SwiftShader 浏览器）：
+
+| 版本 | load1 | state Hz | gap p99 | pump p50 三段 | CPU | 三段 drift p50/Hz/gap |
+| --- | --- | --- | --- | --- | --- | --- |
+| 13e6d6c | 1.74 -> 13.51 | 16.80 | 116.4 | 3 / 6 / 74 | 62.3% | 24.67 / 1.000 / 1.63 |
+| 修复后 | 2.64 -> 13.12 | 19.99 | 69.0 | 2 / 2 / 2 | 23.5% | 1.00 / 1.000 / 1.01 |
+
+修复前 `KTRACE` 最后一行是 `step=7800`（tick 2600）且 `why=aura-rule`，之后没有内核 step；修复后跑到 `step=18000`（tick 6000），`fall=0`，`ns` 37–65、`head` 1–11、`used` 39–54、`cap=512`、movers 0–7、slabs 17–27，全程稳定。新增 `scripts/check-live-kernel.mjs` 用磁铁路和 var-hop 同时跑 `step`/`step-live`，并检查 `live-steps` 增量，防止守卫回归。
