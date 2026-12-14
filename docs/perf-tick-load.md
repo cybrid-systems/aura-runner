@@ -179,3 +179,33 @@ The Aura fallback path (kernel off) is 2.0 ms/step p50 (3.3 p95,
 3.7 p99) in a 30 s 20 Hz tick-load, under the 3 ms target. The kernel
 path is 0.67 ms/step p50, pump p50 2 / p95 5 / p99 9 ms per tick, core
 CPU 14.2% over 120 s with flat thirds (pump p50 2/2/2).
+
+## #148: realtime isolation
+
+The bridge supervises `core/work.aura`: a non-zero exit (or spawn error)
+is logged and the worker is restarted with 1 s -> 30 s backoff. The core
+is told `work-ready false` immediately and again `true` when the new
+worker reports ready. `/work-status` returns `{ready, pid, restarts,
+lastExit, nextRestartInMs}` for the HUD and the logs; `out/work.log`
+carries `worker exit`, `worker restart in <ms>` and `restart <n>`.
+
+With the worker gone the core no longer runs the heavy paths inline:
+`law-proof-start!` waits instead of laying out/simulating a proof,
+`dress-step!` returns at once, and a pals job waits at its bind phase
+(a publish/rebind that costs 20-140 ms) until the worker is back. The
+kernel live step keeps its own 3-step mover cadence.
+
+`scripts/check-worker-restart.mjs` starts the bridge, waits for the
+first `ready true`, SIGKILLs the work.aura child, and requires a restart
+in `/work-status` and another `ready true`.
+
+20 Hz tick-load, 60 s, worker SIGKILLed at 5 s, arm64 shared host:
+state 20.01 Hz, gap p50/p95/p99/max 49.9/54.8/62.0/146.1 ms, pump p50 2
+/ p99 17 ms, core CPU 16.3%, worker restarted once and was ready again.
+
+**Still open:** the `>8 ms` idle-slice target is not met. The 120 s
+worker-alive run recorded 66 slices over 8 ms; the biggest are `dress`
+(140 ms) and `pals-bind` (19-33 ms), both a publish/rebind that must run
+in the core, plus tune/dream slices of 9-12 ms. They run between states
+(the state gap stays at 50-62 ms p99), but they are not zero. This is
+recorded rather than hidden.

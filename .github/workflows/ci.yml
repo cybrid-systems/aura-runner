@@ -78,6 +78,7 @@ jobs:
           node --check scripts/check-frame-gate.mjs
           node --check scripts/tick-load.mjs
           node --check scripts/check-tick-gate.mjs
+          node --check scripts/check-worker-restart.mjs
           node --check scripts/check-hotswap-soak.mjs
           node --check web/kernel.mjs
           node --check web/prototypes.mjs

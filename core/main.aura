@@ -3953,7 +3953,12 @@
             (set! law-wait-at level-x1)
             (set! law-phase 5)
             #t)
-          (law-proof-start-inline! active))))))
+          ; The inline proof lays out and simulates a phrase; with the
+          ; worker gone that is the seconds-long slice #148 forbids.
+          ; Wait for the worker instead of running it on the read loop.
+          (if work-on
+            (law-proof-start-inline! active)
+            (begin (set! law-phase 0) #f)))))))
 
 (define (law-proof-start-inline! active)
   (let* ((ids (law-offer seed level-n (style-bucket style-st)
@@ -5561,7 +5566,11 @@
         ((string=? phase "trial") (pals-trial!))
         ((string=? phase "tell") (pals-tell!))
         ((string=? phase "tell-wait") #f)
-        ((string=? phase "bind") (pals-bind!))
+        ((string=? phase "bind")
+         ; A bind publishes and rebinds the pals phrase; that can take
+         ; hundreds of milliseconds. It is worker work while the worker
+         ; is alive, and waits for it rather than stalling the tick.
+         (if work-on (pals-bind!) #f))
         (else (pals-check!))))))
 
 (define (consider-pals! text say . rest)
@@ -9134,9 +9143,16 @@
 (define (dress-expire! now)
   (if (and (hash? dress-remote)
            (> (- now (hash-ref dress-remote "at" 0.0)) 5000.0))
-    (begin (set! dress-remote #f) (dress-start-local!))
+    (begin
+      (set! dress-remote #f)
+      (if work-on (dress-start-local!) #f))
     #f))
 (define (dress-step!)
+  (if (and (not work-on) (not dress-remote))
+    #f
+    (dress-step-work!)))
+
+(define (dress-step-work!)
   (load-slow!)
   (if llm-on
     (begin (set! dress-job #f) #f)

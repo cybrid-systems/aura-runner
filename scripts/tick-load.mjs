@@ -34,6 +34,7 @@ const seed = Math.trunc(Number(arg("seed", 42))) || 42;
 const maxLoad = Number(arg("max-load", 2));
 const kernelWanted = arg("kernel", "auto");
 const evolver = Number(arg("evolver", 1)) !== 0;
+const killWorkerAt = Number(arg("kill-worker-at", 0));
 const quiet = args.includes("--quiet");
 const outFile = path.resolve(root, arg("out", "out/tick-load.json"));
 const auraBin = process.env.AURA_BIN || "aura";
@@ -115,6 +116,18 @@ function waitLine(getter, needle, child, limitMs) {
 }
 function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
+}
+function childPids(ppid) {
+  const out = [];
+  try {
+    for (const name of fs.readdirSync("/proc")) {
+      if (!/^\d+$/.test(name)) continue;
+      const stat = fs.readFileSync(`/proc/${name}/stat`, "utf8");
+      const rest = stat.slice(stat.lastIndexOf(")") + 2).split(" ");
+      if (Number(rest[1]) === ppid) out.push(Number(name));
+    }
+  } catch { /* races are fine */ }
+  return out;
 }
 function cpuTicks(pid) {
   try {
@@ -278,6 +291,7 @@ async function oneRun() {
     let bytes = 0;
     let ticks = 0;
     let lastX = 0;
+    let workerKilledAt = 0;
     let stop = false;
     const chunkPieces = [];
     const chunkMovers = [];
@@ -343,6 +357,18 @@ async function oneRun() {
     let next = windowStart;
     while (!stop) {
       const now = performance.now();
+      if (killWorkerAt > 0 && !workerKilledAt
+          && now - windowStart >= killWorkerAt * 1000) {
+        const pids = childPids(bridge.pid).filter((pid) => {
+          try {
+            return fs.readFileSync(`/proc/${pid}/cmdline`, "utf8").includes("core/work.aura");
+          } catch { return false; }
+        });
+        if (pids.length) {
+          try { process.kill(pids[0], "SIGKILL"); } catch { /* gone */ }
+          workerKilledAt = now - windowStart;
+        }
+      }
       if (now >= next) {
         // Keep an absolute schedule; a late loop does not drift the rate.
         const jump = rand() < 0.05 ? 1 : 0;
@@ -437,6 +463,11 @@ async function oneRun() {
       const text = fs.readFileSync(workLog, "utf8");
       workText = workStart > 0 ? text.slice(workStart) : text;
     } catch { /* absent */ }
+    result.workerKilledAtMs = workerKilledAt;
+    try {
+      const res = await fetch(`http://127.0.0.1:${webPort}/work-status`);
+      result.workerStatus = await res.json();
+    } catch { /* bridge gone */ }
     result.worker = {
       ready: /ready true/.test(workText),
       exits: (workText.match(/worker exit/g) || []).length,

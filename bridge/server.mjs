@@ -148,6 +148,12 @@ let workerProc = null;
 let workerReady = false;
 let workerBuf = "";
 let coreSocket = null;
+let workerRestarts = 0;
+let workerDelayMs = 1000;
+let workerLastExit = null;
+let workerNextAt = 0;
+let workerTimer = null;
+let workerStopping = false;
 const workLog = path.join(root, "out", "work.log");
 
 function workNote(text) {
@@ -159,7 +165,40 @@ function notifyCore(msg) {
   try { coreSocket.write(JSON.stringify(msg) + "\n"); } catch { /* closed */ }
 }
 
+function workerStatus() {
+  return {
+    ready: workerReady,
+    pid: workerProc && workerProc.pid ? workerProc.pid : 0,
+    restarts: workerRestarts,
+    lastExit: workerLastExit,
+    nextRestartInMs: workerNextAt ? Math.max(0, workerNextAt - Date.now()) : 0,
+    delayMs: workerDelayMs,
+  };
+}
+
+// A worker that exits is restarted with backoff. The core must see the
+// failure (work-ready false) and keep falling back to its sliced path,
+// not run the heavy work inline for the rest of the session (#142/#148).
+function scheduleWorkerRestart(code) {
+  if (workerStopping) return;
+  if (workerTimer) return;
+  workerLastExit = { code, at: new Date().toISOString() };
+  const delay = Math.min(30000, workerDelayMs);
+  workerDelayMs = Math.min(60000, workerDelayMs * 2);
+  workerNextAt = Date.now() + delay;
+  workNote(`worker restart in ${delay}ms after exit ${code}\n`);
+  workerTimer = setTimeout(() => {
+    workerTimer = null;
+    workerNextAt = 0;
+    workerRestarts += 1;
+    workNote(`worker restart ${workerRestarts}\n`);
+    startWorker();
+  }, delay);
+  if (typeof workerTimer.unref === "function") workerTimer.unref();
+}
+
 function startWorker() {
+  if (workerStopping) return;
   const bin = process.env.AURA_BIN || "aura";
   // Mirror ./run.sh: a built kernel gets the ffi grant and is turned on.
   const hasKernel = fs.existsSync(path.join(root, "out", "kernel", "liblumen_kernel.so"));
@@ -177,6 +216,7 @@ function startWorker() {
     });
   } catch (err) {
     workNote(`worker spawn failed: ${err}\n`);
+    scheduleWorkerRestart("spawn");
     return;
   }
   workerProc.stdout.on("data", (chunk) => {
@@ -191,6 +231,7 @@ function startWorker() {
       if (!msg) { workNote(line + "\n"); continue; }
       if (msg.op === "work-ready") {
         workerReady = true;
+        workerDelayMs = 1000;
         workNote("ready true\n");
         notifyCore({ op: "work-ready", ready: true });
       } else if (msg.op === "work-reply") {
@@ -206,11 +247,13 @@ function startWorker() {
     workerReady = false;
     workNote(`worker error: ${err}\n`);
     notifyCore({ op: "work-ready", ready: false });
+    scheduleWorkerRestart("error");
   });
   workerProc.on("exit", (code) => {
     workerReady = false;
     workNote(`worker exit ${code}\n`);
     notifyCore({ op: "work-ready", ready: false });
+    scheduleWorkerRestart(code);
   });
 }
 
@@ -470,6 +513,17 @@ const server = http.createServer((req, res) => {
   if (rel === "/favicon.ico" || rel === "/apple-touch-icon.png" || rel === "/apple-touch-icon-precomposed.png") {
     res.writeHead(204);
     res.end();
+    return;
+  }
+  if (rel === "/work-status") {
+    const body = JSON.stringify(workerStatus());
+    res.writeHead(200, {
+      "content-type": "application/json; charset=utf-8",
+      "cache-control": "no-store",
+      "content-length": String(Buffer.byteLength(body)),
+    });
+    if (req.method === "HEAD") res.end();
+    else res.end(body);
     return;
   }
   if (rel === "/music.json") {
