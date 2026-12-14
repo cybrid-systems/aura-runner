@@ -179,6 +179,34 @@ ms, pump p50 2 / p99 12 ms, 0.67 ms/step p50, core CPU 15.4%, thirds
 pump 2 / 2 / 2 ms, state 20.0 / 20.0 / 19.8 Hz, gap p99 63.2 / 60.8 /
 63.7 ms, drift 1.00 / 0.99 / 0.90. All gate checks are true.
 
+## #174: state-gap attribution
+
+`GAP` (`LUMEN_GAP_TRACE=1`, or any `LUMEN_IDLE_TRACE`) prints one line
+when two state sends are more than 100 ms apart:
+
+```
+GAP tick=5222 ms=1573.988 slice_ms=1564.599 unattr_ms=9.389 recv_ms=0.0
+ busy_ms=9.389 max_ms=1493.399 max_phase=dress work=1
+ gc=string:6133/pairs:8870/... gcpause=(count total-us max-us)
+```
+
+- `slice_ms` is the sum of traced slices since the previous state;
+- `recv_ms` is time blocked in `tcp-recv-timeout` waiting for the next
+tick (late client/bridge, not a server stall);
+- `busy_ms = ms - slice_ms - recv_ms` is untraced core time (scheduler,
+GC or an unmarked call);
+- `max_ms`/`max_phase` name the longest slice in the gap;
+- `gcpause` is `stats:get "query:gc-pause-stats"` (count/total/max us).
+
+A 300 s page run on the shared VM (load1 5.89 -> 19.96, contaminated)
+printed 165 gaps. The two largest, 1574 ms and 1514 ms, were attributed
+slices (`max_phase=dress`, 1493/1484 ms); others were `pals-bind`
+(435 ms), `road`/`gate` (250-340 ms), and gaps where `slice_ms` was only
+17-22 ms (`max_phase=pump`, max 9-12 ms). A second 120 s run with GC
+stats showed `gc-pause-max-us` at most 27 ms, so GC alone does not
+explain the 300-450 ms untraced gaps; `recv_ms` and `busy_ms` separate a
+late page tick from a stalled core on the next box run.
+
 ## #173: sub-millisecond send profile
 
 `monotonic-ms` cannot show a 0.5 ms p99. `lib/timing.aura` now calls
