@@ -98,6 +98,12 @@ const overDustEl = document.getElementById("over-dust");
 const trailPickEl = document.getElementById("trail-pick");
 
 const params = new URLSearchParams(location.search);
+// Client tick cadence. The send clock is independent of rAF (#150);
+// 20 Hz is the authority default, 30/60 are the opt-in steps.
+const TICK_HZ = (() => {
+  const n = Number(params.get("hz"));
+  return n === 30 || n === 60 ? n : 20;
+})();
 const lawsParam = params.get("laws") || "";
 document.documentElement.dataset.kids = params.get("kids") === "1" ? "1" : "0";
 
@@ -422,6 +428,8 @@ let takeoffFrame = false;
 let flashAmt = 0;
 let flashStamps = [];
 let sendAcc = 0;
+let tickTimer = 0;
+let lastTickAt = 0;
 let jumpQ = 0;
 let slideQ = 0;
 let laneQ = 0;
@@ -1855,6 +1863,7 @@ function connect() {
       if (Number.isInteger(msg.choice) && msg.choice >= 0 && msg.choice <= 2) lawChoice = msg.choice;
       paintLaws();
     } else if (msg.op === "welcome") {
+      startTickClock();
       freshRun = false;
       resetLocal();
       booted = true;
@@ -1880,6 +1889,7 @@ function connect() {
       }
       if (!notesEl.hidden) paintNotes();
     } else if (msg.op === "resync") {
+      startTickClock();
       lawOffer = [];
       lawActive = [];
       lawChoice = -1;
@@ -1996,6 +2006,24 @@ function connect() {
     }
     setTimeout(connect, 600);
   };
+}
+
+// The page's authority clock. A render frame that stalls no longer
+// lowers the state rate: this timer keeps sending at TICK_HZ with the
+// real elapsed time. perf mode keeps the virtual 60 Hz driver, whose
+// tests advance one frame at a time.
+function startTickClock() {
+  if (perfMode || tickTimer) return;
+  const period = 1000 / TICK_HZ;
+  lastTickAt = performance.now();
+  tickTimer = setInterval(() => {
+    const now = performance.now();
+    if (!connected || ws.readyState !== 1) { lastTickAt = now; return; }
+    const dt = Math.max(0, Math.min(200, now - lastTickAt));
+    lastTickAt = now;
+    sendTick(dt);
+    lastPump = now;
+  }, period);
 }
 
 function sendTick(dtMs) {
@@ -2803,12 +2831,14 @@ function frame(now) {
     prune();
   }
   if (perfMode) perfNote("sim", performance.now() - perfSimStart);
-  sendAcc += dt;
-  if (sendAcc >= 0.05) {
-    const sent = sendAcc;
-    sendAcc = 0;
-    sendTick(sent * 1000);
-    lastPump = now;
+  if (perfMode) {
+    sendAcc += dt;
+    if (sendAcc >= 0.05) {
+      const sent = sendAcc;
+      sendAcc = 0;
+      sendTick(sent * 1000);
+      lastPump = now;
+    }
   }
   if (freezeLeft === 0) stumble = Math.max(0, stumble - dt * 1000);
   if (freezeLeft === 0) flashAmt = Math.max(0, flashAmt - dt / 0.22);
