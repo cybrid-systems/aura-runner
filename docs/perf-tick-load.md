@@ -209,3 +209,20 @@ worker-alive run recorded 66 slices over 8 ms; the biggest are `dress`
 in the core, plus tune/dream slices of 9-12 ms. They run between states
 (the state gap stays at 50-62 ms p99), but they are not zero. This is
 recorded rather than hidden.
+
+## #151: compact state
+
+The compact state (requested with `hello.compact=1`) dropped the fields
+that rules/welcome already publish: g, magnet, var-*, seed, level0,
+biome and mood. What remains is the per-tick set the page needs: x
+(2 decimals), alive, score, pace, level, goal (2 decimals), phase, run,
+over, combo, chunks, ahead, busy bits, watchdogs, stall, mult (2
+decimals). The page keeps every absent field from its last rules/state.
+
+Measured on tick-load (20 Hz, host load 15, so send time is inflated):
+state bytes p50/p95/p99 73/76/76 B, mean 89.5 B (full states at level
+changes are larger and excluded from the steady p95); send slice p50 2 ms,
+p95 8 ms, p99 14 ms under that load. The <=96 B line is met; the
+<=0.5 ms send p99 is **not** proven on this busy host and needs a quiet
+re-run. The page decode is the same 16-slot map in web/main.mjs; a
+missing slot falls back to the named state for old cores.

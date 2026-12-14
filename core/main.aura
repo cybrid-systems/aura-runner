@@ -2654,20 +2654,17 @@
 ; now mark rules-dirty. Fields the tests pin (g, magnet, seed, ahead)
 ; stay. This removes about half the steady JSON and its parse/encode
 ; churn without changing any reported value.
+(define (round2 n) (/ (floor (+ (* (exact->inexact n) 100.0) 0.5)) 100.0))
 (define (state-compact-msg)
   (hash "op" "state" "s"
-        (list (player-x player)
+        (list (round2 (player-x player))
               1
               (floor (score-now player))
-              g-now
-              magnet-now
               pace
               level-n
-              level-x1
-              level-x0
+              (round2 level-x1)
               wave-phase
               (floor run-ms)
-              seed
               (if run-over #t #f)
               level-combo
               (length chunks)
@@ -2675,9 +2672,7 @@
               (+ (if motif-busy 1 0) (if scene-busy 2 0) (if pals-busy 4 0))
               llm-watchdogs
               (if stall-waiting #t #f)
-              run-mult
-              biome-now
-              mood-now)))
+              (round2 run-mult))))
 (define (state-slim-msg ev)
   (if compact-state
     (state-compact-msg)

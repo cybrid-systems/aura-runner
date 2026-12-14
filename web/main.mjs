@@ -1201,20 +1201,18 @@ function onLevelChange(prev, goal) {
 // in core/main.aura's state-compact-msg.
 function decodeCompactState(msg) {
   const s = msg && msg.s;
-  if (!Array.isArray(s) || s.length < 22) return msg;
-  const busy = s[16] | 0;
+  if (!Array.isArray(s) || s.length < 16) return msg;
+  const busy = s[12] | 0;
   return {
     op: "state",
-    x: s[0], alive: s[1] === 1, score: s[2], g: s[3], magnet: s[4],
-    pace: s[5], level: s[6], goal: s[7], level0: s[8], phase: s[9],
-    run: s[10], seed: s[11], over: s[12] === 1, combo: s[13],
-    chunks: s[14], ahead: s[15],
+    x: s[0], alive: s[1] === 1, score: s[2], pace: s[3], level: s[4],
+    goal: s[5], phase: s[6], run: s[7], over: s[8] === 1, combo: s[9],
+    chunks: s[10], ahead: s[11],
     "llm-busy": busy !== 0,
     "motif-busy": (busy & 1) !== 0,
     "scene-busy": (busy & 2) !== 0,
     "pals-busy": (busy & 4) !== 0,
-    watchdogs: s[17], stall: s[18] === 1,
-    mult: s[19], biome: s[20], mood: s[21],
+    watchdogs: s[13], stall: s[14] === 1, mult: s[15],
   };
 }
 
