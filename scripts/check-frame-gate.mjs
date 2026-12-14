@@ -63,6 +63,12 @@ const contaminated = !!(one && one.contaminated);
 
 const frame = one?.frameWork || one?.frame || {};
 const gaps = one?.states?.gaps || {};
+const stateHz = one?.states?.hz ?? 0;
+const physics = report?.physics || one?.physics || null;
+let baseline = null;
+try {
+  baseline = JSON.parse(fs.readFileSync(path.join(root, "baseline", "perf-baseline.json"), "utf8"));
+} catch { /* the checks below record its absence */ }
 const target = {
   frameP95: 18,
   frameP99: 25,
@@ -71,6 +77,7 @@ const target = {
   gapMax: 150,
   frameP95_120: 10,
 };
+const physicsOn = !!(physics && !physics.error && physics.kernel);
 const checks = {
   frameP95: frame.p95 <= target.frameP95,
   frameP99: frame.p99 <= target.frameP99,
@@ -78,8 +85,15 @@ const checks = {
   gapP99: gaps.p99 <= target.gapP99,
   gapMax: gaps.max <= target.gapMax,
   frameP95_120_reference: frame.p95 <= target.frameP95_120,
+  // The real ./run.sh default: state rate, gap tail and the live physics
+  // step may not regress against the committed baseline. A missing kernel
+  // makes the step check not applicable, not a pass.
+  stateHz: baseline ? stateHz >= baseline.stateHzMin : false,
+  gapP99Baseline: baseline ? gaps.p99 <= baseline.gapP99Max : false,
+  physicsStep: !baseline ? false : physicsOn ? physics.msPerStep <= baseline.physicsStepMsMax : null,
 };
-const status = !one ? "error" : contaminated ? "invalid" : Object.values(checks).every(Boolean) ? "pass" : "fail";
+const decided = Object.values(checks).filter((v) => v !== null);
+const status = !one || !baseline ? "error" : contaminated ? "invalid" : decided.every(Boolean) ? "pass" : "fail";
 const out = {
   schema: 1,
   status,
@@ -97,14 +111,20 @@ const out = {
   seconds,
   frame,
   stateGaps: gaps,
+  stateHz,
+  physics,
   checks,
   target,
+  baseline,
   contaminated,
   profile: path.relative(root, profile),
 };
 fs.writeFileSync(outFile, JSON.stringify(out, null, 2) + "\n");
 
-const line = `frame-gate: ${status}  frame p95 ${frame.p95?.toFixed(1)} p99 ${frame.p99?.toFixed(1)} ms, >33 ms ${(100 * (frame.over33 || 0)).toFixed(1)}%, state gap p99 ${gaps.p99?.toFixed(1)} max ${gaps.max?.toFixed(1)} ms, load ${loadStart ? loadStart[0].toFixed(2) : "?"}->${loadEnd ? loadEnd[0].toFixed(2) : "?"}`;
+const physicsText = physicsOn
+  ? `${physics.msPerStep.toFixed(2)} ms/step`
+  : physics && physics.error ? `error (${physics.error})` : "kernel off";
+const line = `frame-gate: ${status}  frame p95 ${frame.p95?.toFixed(1)} p99 ${frame.p99?.toFixed(1)} ms, >33 ms ${(100 * (frame.over33 || 0)).toFixed(1)}%, state ${stateHz.toFixed(1)} Hz gap p99 ${gaps.p99?.toFixed(1)} max ${gaps.max?.toFixed(1)} ms, physics ${physicsText}, load ${loadStart ? loadStart[0].toFixed(2) : "?"}->${loadEnd ? loadEnd[0].toFixed(2) : "?"}`;
 console.log(line);
 if (process.env.GITHUB_STEP_SUMMARY) {
   fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY,

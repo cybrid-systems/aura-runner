@@ -1,0 +1,51 @@
+; Live physics step benchmark for the perf gate.
+;
+; The game's live tick builds a piece list from its live vector and calls
+; step-live, so a cache keyed by list identity never hits. This workload
+; has the same shape: 240 pieces (ground, coins, hurdles, flyers) and 600
+; fixed steps. It prints one machine-readable line per fact; the gate
+; divides ms by steps.
+;
+; Run it the way run.sh starts the core:
+;   LUMEN_KERNEL=1 aura --quiet --preset dev --grant ffi perf/bench-live-step.aura
+(require "lib/phys" all:)
+
+(define STEPS 600)
+(define PIECES 240)
+(define rules (rules-of 32.0 11.2 8.0 0.48 0.12 0.12))
+
+(define (road n)
+  (let loop ((k 0) (x -20.0) (out '()))
+    (if (>= k n)
+      (reverse out)
+      (let* ((kind (cond ((= (modulo k 23) 7) 8.0)
+                         ((= (modulo k 17) 5) 3.0)
+                         ((= (modulo k 5) 2) 5.0)
+                         (else 1.0)))
+             (w (if (= kind 1.0) 3.6 0.6))
+             (h (if (= kind 1.0) 0.45 0.7))
+             (y (if (= kind 5.0) 0.4 0.0)))
+        (loop (+ k 1) (+ x 4.0)
+              (cons (piece kind x w h y (modulo k 3)) out))))))
+
+(define st0 (live-absorb (live-blank) (road PIECES)))
+
+; Warm the read loop and the JIT before timing.
+(let loop ((i 0) (p (make-player 0.4)) (st st0))
+  (if (< i 30)
+    (let ((r (step-live p st rules PHYS-DT)))
+      (loop (+ i 1) (car r) (car (cdr r))))
+    #t))
+
+(define t0 (monotonic-ms))
+(let loop ((i 0) (p (make-player 0.4)) (st st0))
+  (if (>= i STEPS)
+    #t
+    (let ((r (step-live p st rules PHYS-DT)))
+      (loop (+ i 1) (car r) (car (cdr r))))))
+
+(display "pieces ")(display PIECES)(newline)
+(display "steps ")(display STEPS)(newline)
+(display "ms ")(display (- (monotonic-ms) t0))(newline)
+(display "kernel ")(display (kernel-available?))(newline)
+(display "packs ")(display (hash-ref (kernel-status) "packs"))(newline)

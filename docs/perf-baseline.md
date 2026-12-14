@@ -18,6 +18,13 @@ the core, bridge, and work process, the CPU model, and the load average
 at the start and end. A start or end load1 above `--max-load` (default
 2) marks the run `contaminated`, which is not a conclusion.
 
+Since the #142/#143 fix it also mirrors the real `./run.sh` default:
+`scripts/build-kernel.sh` runs when a compiler is present, the core and
+the bridge worker get `--grant network,ffi`, `LUMEN_KERNEL` and
+`LUMEN_TRIAL_KERNEL` default to 1, and `perf/bench-live-step.aura` reports
+one live physics step (240 pieces, 600 steps). The gate compares the
+state rate, gap p99, and that step against `baseline/perf-baseline.json`.
+
 ## How to read the frame numbers
 
 Headless Chrome throttles `requestAnimationFrame` to 20 Hz, so its
@@ -62,6 +69,13 @@ load 8.91 → 16.41 measured work p50 0.7 / p95 3.3 / p99 7.2 ms and
 Raw JSON: `out/perf-baseline-m1.json` (git-ignored). The quiet-machine
 condition in issue #111 (three runs, p95 relative deviation ≤ 10%) could
 not be met on this shared host; every run is marked contaminated.
+
+## #142/#143 fix (2026-12-14)
+
+60 s, seed 42, evolver on, real default: 14.8 state Hz, gap p95 81.3 /
+p99 92.8 ms, 131 B/tick, road 0 limited / 0 stopped, live physics
+0.95 ms/step (240 pieces, one static pack in 630 steps). The pre-fix
+default was ~6 Hz with gap p99 near 300 ms and 693/400 road frames.
 
 ## HP-M1 result (M1d, 2026-12-13)
 

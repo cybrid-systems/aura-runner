@@ -1,0 +1,8 @@
+{
+  "schema": 1,
+  "source": "2286887 acceptance (14.81 Hz, gap p99 130.4 ms) and the 2026-12-14 #142/#143 fix run (14.8 Hz, gap p99 92.8 ms, 0.95 ms/step on the 240-piece live bench)",
+  "stateHzMin": 10.0,
+  "gapP99Max": 150.0,
+  "physicsStepMsMax": 3.0,
+  "notes": "These are floor/ceiling lines for the real ./run.sh default (ffi grant, LUMEN_KERNEL=1). The pre-optimization state rate was 14.81 Hz; 10 Hz leaves shared-host headroom while still catching the 6 Hz regression (#143). Gap p99 150 ms is the pre-optimization 130.4 ms plus noise; the regressed run sat near 300 ms. The live step bench was 0.95 ms/step after the fix (240 pieces, 600 steps, one static pack); the regressed path packed the whole road every step and ran 20+ ms/step. A run with load1 above --max-load is invalid, not a pass."
+}

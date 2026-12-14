@@ -161,10 +161,18 @@ function notifyCore(msg) {
 
 function startWorker() {
   const bin = process.env.AURA_BIN || "aura";
+  // Mirror ./run.sh: a built kernel gets the ffi grant and is turned on.
+  const hasKernel = fs.existsSync(path.join(root, "out", "kernel", "liblumen_kernel.so"));
+  const grant = hasKernel ? "network,ffi" : "network";
+  const env = { ...process.env };
+  if (hasKernel) {
+    if (!env.LUMEN_KERNEL) env.LUMEN_KERNEL = "1";
+    if (!env.LUMEN_TRIAL_KERNEL) env.LUMEN_TRIAL_KERNEL = "1";
+  }
   try {
-    workerProc = spawn(bin, ["--quiet", "--preset", "dev", "--grant", "network", "core/work.aura"], {
+    workerProc = spawn(bin, ["--quiet", "--preset", "dev", "--grant", grant, "core/work.aura"], {
       cwd: root,
-      env: process.env,
+      env,
       stdio: ["pipe", "pipe", "pipe"],
     });
   } catch (err) {

@@ -10,7 +10,7 @@
 // page exposes window.__lumenPerf(). A run whose start or end load1 is
 // above --max-load (default 2) is marked contaminated; it is not a
 // conclusion.
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import net from "node:net";
 import os from "node:os";
@@ -105,6 +105,16 @@ function waitPort(port, child, limitMs) {
     };
     tick();
   });
+}
+
+function cpuTicks(pid) {
+  try {
+    const text = fs.readFileSync(`/proc/${pid}/stat`, "utf8");
+    const rest = text.slice(text.lastIndexOf(")") + 2).split(/\s+/);
+    return (Number(rest[11]) || 0) + (Number(rest[12]) || 0);
+  } catch {
+    return 0;
+  }
 }
 
 function rssKb(pid) {
@@ -281,6 +291,8 @@ function idleTop(idle, kind) {
 }
 
 async function oneRun(index, opts) {
+  const kernelOn = fs.existsSync(path.join(root, "out", "kernel", "liblumen_kernel.so"));
+  const grant = kernelOn ? "network,ffi" : "network";
   const corePort = await freePort();
   const webPort = await freePort();
   const logPath = path.join(root, "out", `perf-core-${index + 1}.log`);
@@ -298,10 +310,12 @@ async function oneRun(index, opts) {
     LLM_API_KEY: "",
     LLM_BASE_URL: "",
     LUMEN_LLM_OFF: "1",
+    LUMEN_KERNEL: process.env.LUMEN_KERNEL ?? (kernelOn ? "1" : "0"),
+    LUMEN_TRIAL_KERNEL: process.env.LUMEN_TRIAL_KERNEL ?? (kernelOn ? "1" : "0"),
   };
   delete env.LUMEN_SKIP_EVOLVER;
   const loadStart = os.loadavg();
-  const core = spawn(env.AURA_BIN, ["--quiet", "--preset", "dev", "--grant", "network", "core/main.aura"], {
+  const core = spawn(env.AURA_BIN, ["--quiet", "--preset", "dev", "--grant", grant, "core/main.aura"], {
     cwd: root,
     env,
     stdio: ["ignore", "pipe", "pipe"],
@@ -325,6 +339,7 @@ async function oneRun(index, opts) {
     loadStart,
     cpu: cpuModel(),
     ports: { core: corePort, web: webPort },
+    kernel: { on: env.LUMEN_KERNEL === "1", grant },
   };
   try {
     await waitLine(() => coreOut, "PORT ", core, 90000);
@@ -341,6 +356,7 @@ async function oneRun(index, opts) {
       throw new Error("page never became ready (boot card still up)");
     }
     await evalIn(chrome.cdp, chrome.session, "window.__lumenPerfReset && window.__lumenPerfReset()");
+    const cpuStart = cpuTicks(core.pid);
     const third = seconds / 3;
     const drive = await evalIn(
       chrome.cdp,
@@ -348,6 +364,9 @@ async function oneRun(index, opts) {
       `window.__lumenDriveRun(${seconds}, [[${third},"去火山","zh"],[${third * 2},"下一个城市","zh"]])`,
     );
     const perf = await evalIn(chrome.cdp, chrome.session, "window.__lumenPerf()");
+    const cpuEnd = cpuTicks(core.pid);
+    const wallMs = Math.max(1, perf.spanMs || seconds * 1000);
+    const coreCpuPct = wallMs > 0 ? ((cpuEnd - cpuStart) / 100) / (wallMs / 1000) * 100 : 0;
     const quality = await evalIn(chrome.cdp, chrome.session, "window.__lumenQuality && window.__lumenQuality()");
     const shader = await evalIn(chrome.cdp, chrome.session, "window.__lumenShader || null");
     const scene = await evalIn(chrome.cdp, chrome.session, "window.__lumenSceneInfo && window.__lumenSceneInfo()");
@@ -389,6 +408,7 @@ async function oneRun(index, opts) {
       top: idleTop(idleRows).slice(0, 8),
       tickTop: idleTop(idle, "tick").slice(0, 8),
     };
+    result.coreCpuPct = coreCpuPct;
     result.rssKb = {
       core: rssKb(core.pid),
       bridge: rssKb(bridge.pid),
@@ -415,9 +435,50 @@ function pctDeviation(a, b) {
   return mid > 0 ? Math.abs(a - b) / mid * 100 : 0;
 }
 
+function runPhysicsBench(kernelOn, grant) {
+  const aura = process.env.AURA_BIN || "aura";
+  const env = { ...process.env, AURA_BIN: aura };
+  if (kernelOn) {
+    env.LUMEN_KERNEL = env.LUMEN_KERNEL || "1";
+    env.LUMEN_TRIAL_KERNEL = env.LUMEN_TRIAL_KERNEL || "1";
+  }
+  const r = spawnSync(aura, [
+    "--quiet", "--preset", "dev", "--grant", grant, "perf/bench-live-step.aura",
+  ], { cwd: root, encoding: "utf8", timeout: 180000, env });
+  if (r.status !== 0) {
+    return { error: `exit ${r.status}`, stderr: (r.stderr || "").slice(-1000) };
+  }
+  const kv = {};
+  for (const line of (r.stdout || "").trim().split(/\n/)) {
+    const m = /^(\S+) (\S+)$/.exec(line.trim());
+    if (m) kv[m[1]] = m[2];
+  }
+  const steps = Number(kv.steps) || 0;
+  const ms = Number(kv.ms) || 0;
+  return {
+    steps,
+    pieces: Number(kv.pieces) || 0,
+    ms,
+    msPerStep: steps > 0 ? ms / steps : 0,
+    kernel: kv.kernel === "#t",
+    packs: Number(kv.packs) || 0,
+  };
+}
+
 async function main() {
   if (!Number.isFinite(seconds) || seconds <= 0) throw new Error("--seconds must be positive");
   const started = new Date().toISOString();
+  // The real ./run.sh default: build the deterministic kernel when a
+  // compiler is available, then grant ffi and turn it on.
+  if (process.env.LUMEN_BUILD_KERNEL !== "0") {
+    spawnSync("bash", [path.join(root, "scripts", "build-kernel.sh")], {
+      cwd: root, encoding: "utf8", timeout: 120000,
+    });
+  }
+  const kernelOn = fs.existsSync(path.join(root, "out", "kernel", "liblumen_kernel.so"));
+  const grant = kernelOn ? "network,ffi" : "network";
+  const physics = runPhysicsBench(kernelOn, grant);
+  process.stderr.write(`physics bench: ${physics.error ? physics.error : `${physics.msPerStep.toFixed(2)} ms/step, ${physics.pieces} pieces, ${physics.steps} steps, kernel ${physics.kernel ? "on" : "off"}, packs ${physics.packs}`}\n`);
   const list = [];
   for (let i = 0; i < runs; i++) {
     process.stderr.write(`perf run ${i + 1}/${runs} (${seconds}s, load ${os.loadavg()[0].toFixed(2)})\n`);
@@ -435,6 +496,8 @@ async function main() {
     started,
     seconds,
     runs: list,
+    kernel: { available: kernelOn, grant },
+    physics,
     aggregate: {
       n: list.length,
       p95,
@@ -452,7 +515,7 @@ async function main() {
       `fps@work ${(1000 / (((run.frameWork && run.frameWork.p50) || 16.7) || 16.7)).toFixed(1)}  ` +
       `states ${run.states.count}/${run.seconds}s (${run.states.hz.toFixed(1)} Hz)  ` +
       `state gap p95 ${((run.states.gaps && run.states.gaps.p95) || 0).toFixed(1)} p99 ${((run.states.gaps && run.states.gaps.p99) || 0).toFixed(1)}  ` +
-      `idle max ${run.idle.max} ms  down ${((run.bytes && run.bytes.perState) || 0).toFixed(0)} B/tick  ` +
+      `idle max ${run.idle.max} ms  cpu ${(run.coreCpuPct || 0).toFixed(1)}%  down ${((run.bytes && run.bytes.perState) || 0).toFixed(0)} B/tick  ` +
       `road ${((run.road && run.road.limitedFrames) || 0)} limited/${((run.road && run.road.stoppedFrames) || 0)} stopped  ` +
       `load ${run.loadStart[0].toFixed(2)}→${run.loadEnd[0].toFixed(2)}${run.contaminated ? "  CONTAMINATED" : ""}\n`,
     );
