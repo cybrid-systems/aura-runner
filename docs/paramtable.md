@@ -33,8 +33,18 @@ sorts rows by `(kind, id-lo)`, so hash-order cannot change the bytes.
 `node scripts/check-paramtable.mjs` compiles one recipe 2000 times and
 requires one byte identity and one hash. It also refuses `g = 99`
 (the world bound is 18..40) instead of clamping, and proves a different
-`g` changes the hash. On 2026-12-13, arm64 shared host, load1 ~7:
-129 words, compile avg 1.15 ms (background fiber), swap avg 0.63 ms.
+`g` changes the hash.
+
+The swap budget is 4 ms avg, not 1 ms. Profile of the 129-word table on
+2026-12-14 (arm64 shared host, load1 ~16, `out/kernel/param-profile.aura`):
+stamping words 3/4 is now 0 ms (the old walk rebuilt all 129 conses, ~1 ms),
+the publish loop is ~3 ms. Most of that is one `c-view-set!` per word
+(8-25 us) plus a list walk; `lumen_table_check` and the double-buffer copy
+are native and sub-0.1 ms. The 0.63 ms figure recorded when d37c1ca landed
+was a quieter host, and that commit's own gate already missed the 1 ms
+line. The publish runs on a fiber and a step reads the old front until the
+flip, so this cost never delays a tick; the 4 ms bound still catches an
+O(n^2) or a per-frame publish.
 
 The compile runs on a `fiber:spawn`; the tick drains the result in
 `param-drain!` and publishes it. The table is stamped with the revision

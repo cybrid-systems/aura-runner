@@ -289,11 +289,14 @@
       (loop (+ i 1) (cdr xs)
             (param-mod (+ (* h 16777619.0) (round (* (car xs) 1000.0))) 4294967291.0)))))
 (define (param-seq t) (if (and (pair? t) (> (length t) 3)) (list-ref t 3) 0.0))
+; Only words 3 and 4 change. Walk five words and share the rest: the old
+; walk rebuilt all 129 conses, which cost more than the kernel publish it
+; was timing.
 (define (param-set-seq t seq eff)
-  (let ((out (list)))
-    (let loop ((i 0) (xs t) (acc '()))
-      (if (null? xs) (reverse acc)
-        (loop (+ i 1) (cdr xs)
-              (cons (cond ((= i 3) (exact->inexact seq))
-                          ((= i 4) (exact->inexact eff))
-                          (else (car xs))) acc))))))
+  (let loop ((i 0) (xs t) (acc '()))
+    (cond
+      ((null? xs) (reverse acc))
+      ((= i 3) (loop (+ i 1) (cdr xs) (cons (exact->inexact seq) acc)))
+      ((= i 4) (loop (+ i 1) (cdr xs) (cons (exact->inexact eff) acc)))
+      ((>= i 5) (append (reverse acc) xs))
+      (else (loop (+ i 1) (cdr xs) (cons (car xs) acc))))))
