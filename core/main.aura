@@ -8673,6 +8673,28 @@
   ; keeps the socket and the workers going but does not move the run.
   (idle-span! "pump")
   (let ((ev (pump! (if (tick-wait? msg) 0.0 (tick-slice msg)))))
+    ; A slow pump under LUMEN_KERNEL_TRACE=1 prints the kernel counters and
+    ; the live vector shape for that tick. A 200-step KTRACE line cannot
+    ; attribute a single spike; #171 needs the tick, the pack count and
+    ; whether the live list or slab table moved.
+    (let ((pms (- (monotonic-ms) idle-t0)))
+      (if (and (env-on? "LUMEN_KERNEL_TRACE") (> pms 6.0))
+        (let ((ks (try (kernel-status) (catch (e) #f))))
+          (display "PTRACE tick=")(display idle-tick-n)
+          (display " ms=")(display (floor pms))
+          (display " x=")(display (floor (player-x player)))
+          (display " packs=")(display (if (hash? ks) (hash-ref ks "packs" -1) -1))
+          (display " snap=")(display (if (hash? ks) (hash-ref ks "snapshots" -1) -1))
+          (display " fall=")(display (if (hash? ks) (hash-ref ks "fallbacks" -1) -1))
+          (display " live=")(display (if (hash? ks) (hash-ref ks "live-steps" -1) -1))
+          (display " head=")(display kernel-live-head)
+          (display " used=")(display kernel-live-used)
+          (display " cap=")(display kernel-live-cap)
+          (display " movers=")(display kernel-live-movers)
+          (display " slabs=")(display kernel-live-slabs)
+          (display " gaps=")(display kernel-live-gaps)
+          (newline))
+        #f))
     ; Only the physics loop rides the pre-send path. The bump note, the
     ; thing watchdog, the law landing and the pace step are bookkeeping;
     ; they used to sit between the last step and the state write, so a

@@ -1151,6 +1151,12 @@
          (more (length extra))
          (cap (cap-for (+ n more) (live-cap base)))
          (vec (vec-copy-onto (live-vec base) n extra cap)))
+    ; Pack the appended static rows here, in the install/idle slice. The
+    ; next pump step then hits the static cache instead of repacking the
+    ; whole prefix (#171). Movers shift right; the next step repacks them.
+    (if (kernel-available?)
+      (kernel-live-append-static! (live-vec base) n vec (+ n more))
+      #f)
     (live-set base vec (+ n more) movers
               #f 0 #f 0 cap 0)))
 
