@@ -413,6 +413,26 @@
           (set! kernel-packed-static-used used)
           #t)))))
 
+; A live append copies old[0,n) + extra into a new vector and keeps the
+; head at 0. If the buffer still holds old[0,n) exactly, pack only the new
+; rows at offset n instead of the whole static prefix. Without this a
+; chunk install made the next pump's step repack every static row (#171).
+(define (kernel-live-append-static! old-vec old-used new-vec new-used)
+  (if (and (vector? old-vec) (vector? new-vec)
+           (eq? old-vec kernel-packed-static-vec)
+           (= old-used kernel-packed-static-used)
+           (= kernel-packed-static-head 0)
+           (> new-used old-used))
+    (if (not (kern-pack-vec-rows! new-vec old-used (- new-used old-used) old-used))
+      #f
+      (begin
+        (set! kernel-packs (+ kernel-packs 1))
+        (set! kernel-packed-static-vec new-vec)
+        (set! kernel-packed-static-head 0)
+        (set! kernel-packed-static-used new-used)
+        #t))
+    #f))
+
 ; Movers are already in the native buffer: the kernel wrote them, and the
 ; caller refreshed its mover list from that same buffer. Repack only when
 ; the count changed (a chunk added or dropped a mover).

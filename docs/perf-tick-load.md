@@ -179,6 +179,39 @@ ms, pump p50 2 / p99 12 ms, 0.67 ms/step p50, core CPU 15.4%, thirds
 pump 2 / 2 / 2 ms, state 20.0 / 20.0 / 19.8 Hz, gap p99 63.2 / 60.8 /
 63.7 ms, drift 1.00 / 0.99 / 0.90. All gate checks are true.
 
+## #171: chunk install no longer repacks the prefix in the pump
+
+`PTRACE` (`LUMEN_KERNEL_TRACE=1`, one line per pump over 6 ms) showed the
+chunk-install ticks: tick 16 and tick 41 ran 30 ms, with `packs` moving
+1 -> 2 and 2 -> 3 while `used` moved 18 -> 36 -> 54. `live-append` builds
+a new vector, so the next `kernel-step-live` missed the static cache and
+repacked every static row inside the pump.
+
+`kernel-live-append-static!` now packs only the appended rows at the old
+`used` offset, in the install slice, and adopts the new vector in the
+cache. The next pump hits the cache. On the same loaded host the two
+install ticks fell from 30 ms to 11 ms.
+
+`PTRACE` is the permanent per-spike trace: tick, pump ms, x, packs,
+snapshots, fallbacks, live steps and the live `head`/`used`/`cap`,
+mover, slab and gap counts.
+
+VM paired A/B while `dev:2` kept compiling Aura (load1 5.6-15.4; no idle
+window; both sides `taskset -c 12,13`, alternating after/before/before/
+after, 120 s each, kernel on):
+
+| run | load1 | pump p50 | p95 | p99 | max | CPU |
+| --- | --- | --- | --- | --- | --- | --- |
+| after-1 | 8.04 -> 5.60 | 2 | 14 | 27 | 67 | 26.5% |
+| before-1 | 5.60 -> 14.06 | 4 | 24 | 53 | 145 | 37.2% |
+| before-2 | 15.21 -> 13.65 | 8 | 44 | 78 | 200 | 55.5% |
+| after-2 | 13.65 -> 15.39 | 8 | 31 | 55 | 156 | 49.8% |
+
+The after side is lower on both adjacent pairs (27 vs 53 and 55 vs 78
+p99), but these are same-load paired numbers, not the <=3 ms idle
+conclusion; the quiet 600 s line and the box run are still to be
+measured. `LUMEN_KERNEL_TRACE` is off in these four runs.
+
 ## #146: incremental kernel slots
 
 The steady step no longer repacks the road or rebuilds every mover:
