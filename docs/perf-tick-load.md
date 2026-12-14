@@ -179,6 +179,34 @@ ms, pump p50 2 / p99 12 ms, 0.67 ms/step p50, core CPU 15.4%, thirds
 pump 2 / 2 / 2 ms, state 20.0 / 20.0 / 19.8 Hz, gap p99 63.2 / 60.8 /
 63.7 ms, drift 1.00 / 0.99 / 0.90. All gate checks are true.
 
+## #173: sub-millisecond send profile
+
+`monotonic-ms` cannot show a 0.5 ms p99. `lib/timing.aura` now calls
+`clock_gettime(CLOCK_MONOTONIC)` through std/ffi and returns microseconds
+(ms * 1000 when the ffi grant is absent, so boot still works). The IDLE
+trace and every phase use it.
+
+`LUMEN_SEND_TRACE=1` splits the send window into `send-chunks`,
+`send-rules`, `send-notes`, `send-style`, `send-state` and `send-flush`.
+At 20 Hz, 30 s: `send-state` p50/p95/p99 0.277/0.354/0.465 ms,
+chunks/rules/notes/style/flush each p99 < 0.3 ms; the spans themselves
+add ~7 clock calls and are off by default.
+
+Two steady-path copies were removed: `emit-chunks` returns before walking
+the chunk list when `sent-id` already equals `next-id`, and `send` adopts
+the line instead of `string-append`-ing it into an empty batch buffer.
+A direct JSON string for the compact state was tried and reverted: paired
+120 s runs were slower (send mean 0.586/1.269 vs 0.439/0.577 ms), because
+the repeated string-append costs more than the hash/list plus
+`json-encode`.
+
+60 s tick-load, load1 1.74 -> 2.45, kernel on, no send sub-trace: send
+p50 0.368, p95 0.475, p99 0.902, mean 0.395 ms. p99 still misses 0.5 ms:
+about 1% of ticks carry a 4-9 ms send pause while pump/input/road on that
+tick are normal. That is an allocation/GC pause in the Aura runtime, not
+the 98 B state encode; tracked with aura#5965. The box run decides the
+0.5 ms line.
+
 ## #171: chunk install no longer repacks the prefix in the pump
 
 `PTRACE` (`LUMEN_KERNEL_TRACE=1`, one line per pump over 6 ms) showed the

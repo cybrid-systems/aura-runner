@@ -94,6 +94,7 @@
 (load-fast!)
 (require "lib/paramtable")
 (require "lib/kernel" all:)
+(require "lib/timing")
 (require "lib/proto")
 ; Load the shared kernel before set-code, so its FFI handle is made in
 ; the file environment, not in a flat evaluated closure.
@@ -2481,7 +2482,11 @@
 (define (send c v)
   (let ((line (string-append (json-encode v) "\n")))
     (if out-batch
-      (set! out-buf (string-append out-buf line))
+      ; The steady tick sends the state first into an empty buffer. Adopt
+      ; the line instead of copying it into "" (#173).
+      (if (= (string-length out-buf) 0)
+        (set! out-buf line)
+        (set! out-buf (string-append out-buf line)))
       (tcp-send c line))))
 
 (define (send-begin!)
@@ -2654,7 +2659,7 @@
 ; now mark rules-dirty. Fields the tests pin (g, magnet, seed, ahead)
 ; stay. This removes about half the steady JSON and its parse/encode
 ; churn without changing any reported value.
-(define (round2 n) (/ (floor (+ (* (exact->inexact n) 100.0) 0.5)) 100.0))
+(define (round2 n) (/ (floor (+ (* n 100.0) 0.5)) 100.0))
 (define (state-compact-msg)
   (hash "op" "state" "s"
         (list (round2 (player-x player))
@@ -2788,6 +2793,9 @@
 ; all? resends every chunk still on the server. A reconnect cannot
 ; rebuild the road from the browser's pruned list alone.
 (define (emit-chunks c all?)
+  (if (and (not all?) (>= sent-id next-id))
+    (set! sent-id next-id)
+    (begin
   (let loop ((cs chunks))
     (if (null? cs)
       #t
@@ -2796,7 +2804,7 @@
           (send c (chunk-msg (car cs)))
           #f)
         (loop (cdr cs)))))
-  (set! sent-id next-id))
+  (set! sent-id next-id))))
 
 (define (send-new-chunks c)
   (emit-chunks c #f))
@@ -8606,18 +8614,22 @@
               (and (string? v) (string=? v "all"))))
       (set! idle-trace-ready #t)
       idle-trace-all)))
+(define idle-t0-us 0)
 (define (idle-mark!)
-  (set! idle-t0 (monotonic-ms)))
+  (set! idle-t0 (monotonic-ms))
+  (set! idle-t0-us (now-us)))
 (define (idle-trace!)
   (if (not (env-on? "LUMEN_IDLE_TRACE"))
     #f
-    (let ((ms (- (monotonic-ms) idle-t0)))
+    (let ((ms (/ (- (now-us) idle-t0-us) 1000.0)))
       (if (or (> ms 12.0) (idle-trace-mode))
         (begin
           (display "IDLE phase=")
           (display idle-phase)
           (display " ms=")
-          (display (floor ms))
+          ; Keep sub-millisecond resolution: #173's send p99 target is
+          ; 0.5 ms, and a floored integer cannot show it.
+          (display (/ (floor (+ (* ms 1000.0) 0.5)) 1000.0))
           (display " kind=")
           (display idle-kind)
           (display " tick=")
@@ -8632,6 +8644,12 @@
   (idle-trace!)
   (set! idle-phase name)
   (idle-mark!))
+; #173 needs the send window split without changing the default phase
+; names the gate reads.
+(define (send-span! name)
+  (if (env-on? "LUMEN_SEND_TRACE")
+    (idle-span! name)
+    #f))
 (define (on-tick c msg)
   (note-tick-time!)
   (set! idle-kind "tick")
@@ -8730,7 +8748,9 @@
     (let ((send-err
             (try
               (begin
+                (send-span! "send-chunks")
                 (send-new-chunks c)
+                (send-span! "send-rules")
                 (if rules-dirty
                   (send-rules! c)
                   #f)
@@ -8738,6 +8758,7 @@
                 ; state, so a note sent after it can sit unread when the
                 ; deadline lands on that tick. A level's tune trial waits
                 ; until no chat is holding the slot.
+                (send-span! "send-notes")
                 (if tick-built #f (maybe-tune!))
                 ; Gate follow-ups run between ticks (idle-step!), never
                 ; after a state send. Their KEEP/ROLLBACK note rides the
@@ -8748,12 +8769,15 @@
                 (if rules-dirty
                   (send-rules! c)
                   #f)
+                (send-span! "send-style")
                 (send-style! c)
                 (law-send-offer! c)
+                (send-span! "send-state")
                 (send c (state-msg ev))
                 (set! idle-state-at (monotonic-ms))
                 #f)
               (catch (e) e))))
+      (send-span! "send-flush")
       (send-flush! c)
       (if send-err
         (begin (send c (hash "op" "err" "why" "drop")) #f)

@@ -1,0 +1,35 @@
+; Monotonic microsecond clock for the sub-millisecond profile targets
+; (#173 send p99 <= 0.5 ms, #174 state-stall attribution). Aura exposes
+; monotonic-ms only; clock_gettime(CLOCK_MONOTONIC) through std/ffi gives
+; the same clock at microsecond resolution. A deployment without the ffi
+; grant falls back to monotonic-ms * 1000, so this never fails a boot.
+(define timing-tried #f)
+(define timing-clock #f)
+(define timing-ts #f)
+(define timing-sec #f)
+(define timing-nsec #f)
+
+(define (timing-boot!)
+  (if timing-tried
+    timing-clock
+    (begin
+      (set! timing-tried #t)
+      (try
+        (begin
+          (require "std/ffi" all:)
+        (let* ((lib (c-load "libc.so.6"))
+               (fn (c-func lib "clock_gettime" "(Int Opaque) -> Int"))
+               (ts (c-alloc 16)))
+          (set! timing-clock fn)
+          (set! timing-ts ts)
+          (set! timing-sec (c-view ts 0 1 "i64"))
+          (set! timing-nsec (c-view ts 8 1 "i64"))))
+        (catch (e) #f))
+      timing-clock)))
+
+(define (now-us)
+  (if (and (timing-boot!)
+           (= (try (timing-clock 1 timing-ts) (catch (e) -1)) 0))
+    (+ (* (c-view-ref timing-sec 0) 1000000)
+       (floor (/ (c-view-ref timing-nsec 0) 1000)))
+    (* (monotonic-ms) 1000)))
