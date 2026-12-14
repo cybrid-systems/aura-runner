@@ -5545,7 +5545,9 @@
     (let ((phase (hash-ref pals-job "phase" "")))
       (or (string=? phase "check") (string=? phase "tell-wait")))))
 (define (pals-step!)
-  (if (not pals-job)
+  (if (not work-on)
+    #f
+    (if (not pals-job)
     (if (null? pals-queue)
       #f
       (begin
@@ -5566,7 +5568,7 @@
          ; hundreds of milliseconds. It is worker work while the worker
          ; is alive, and waits for it rather than stalling the tick.
          (if work-on (pals-bind!) #f))
-        (else (pals-check!))))))
+        (else (pals-check!)))))))
 
 (define (consider-pals! text say . rest)
   (let ((incoming (one-line (if (string? text) text ""))))
@@ -8296,7 +8298,7 @@
                  (set! tune-job #f))))))))))
 
 (define (maybe-tune!)
-  (if (and tune-due (not tune-job) (not pals-job) (null? pals-queue)
+  (if (and work-on tune-due (not tune-job) (not pals-job) (null? pals-queue)
            (not gate-tick) (not (llm-posting?)) (not trial-open))
     (try (tune-arm!) (catch (e) (set! tune-due #f)))
     #f))
@@ -8307,7 +8309,7 @@
 ; maybe-tune! does. A thunk that raises is dropped, not retried. The
 ; gate already stepped the venue and kept the run.
 (define (maybe-gate-followup!)
-  (if (or gate-tick (null? gate-followups) (llm-posting?) (chat-open?) trial-open
+  (if (or (not work-on) gate-tick (null? gate-followups) (llm-posting?) (chat-open?) trial-open
           pals-job (pair? pals-queue))
       #f
       (let ((job (car gate-followups)))
@@ -8770,15 +8772,19 @@
         (law-apply-safe! c)
         (advance-pace!)
         (flush-tick-effects!)
-        (if (pair? scene-queue)
-          (scene-step!)
-          (if (pair? motif-queue)
-            (motif-step!)
-            (if (pair? edsl-queue)
-              (edsl-step!)
-              (if (and (or pals-job (pair? pals-queue)) (pals-tick-safe?))
-                (pals-step!)
-                #f))))
+        ; Worker down: evolution waits. Its trials, layouts and rebinds
+        ; are the slices that used to run inline in the core (#172).
+        (if work-on
+          (if (pair? scene-queue)
+            (scene-step!)
+            (if (pair? motif-queue)
+              (motif-step!)
+              (if (pair? edsl-queue)
+                (edsl-step!)
+                (if (and (or pals-job (pair? pals-queue)) (pals-tick-safe?))
+                  (pals-step!)
+                  #f))))
+          #f)
         (archive-flush!)))
     (idle-trace!)
     #t))
@@ -8789,6 +8795,11 @@
 ; The order is the same one the tick used, so a phrase, a deck, or a
 ; dream that is already walking still goes first.
 (define (tick-tail!)
+  ; Worker down: no evolution slice in the core. The queue keeps its work
+  ; and the next worker start resumes it (#172).
+  (if (not work-on)
+    #f
+    (begin
   ; The archive write is not a verdict. Do it after the snapshot, and do
   ; not also walk a friend or a tune on that same gap. A sealed dream's
   ; rebind goes before a friend step, so a pal cannot sit between the
@@ -8837,7 +8848,7 @@
           ((maybe-model!) (set! idle-phase "model"))
           (else (set! idle-phase "guests") (maybe-guests!)))))))
   (idle-trace!)
-  (evo-note-from! t0)))
+  (evo-note-from! t0)))))
 
 (define (on-cards c msg)
   (let ((act (hash-ref msg "action" "equip")))

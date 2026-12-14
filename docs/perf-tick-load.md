@@ -212,6 +212,31 @@ p99), but these are same-load paired numbers, not the <=3 ms idle
 conclusion; the quiet 600 s line and the box run are still to be
 measured. `LUMEN_KERNEL_TRACE` is off in these four runs.
 
+## #172: evolution pauses while the worker is down
+
+Worker exit used to stop only the bind: tune, gate follow-ups, pals trial
+and the tick-tail evolution steps still ran in the core, and the old
+120 s measurement carried the tree-walker pump and the chunk-install
+repack with them. `work-on` now gates `maybe-tune!`,
+`maybe-gate-followup!`, `pals-step!`, `tick-tail!` and the on-tick
+evolution tail. The queues keep their work; the next worker start
+resumes it. Physics, state send and road stay live.
+
+Worker kill (`--kill-worker-at 10`, 20 Hz, 120 s) paired 6.67-12.17
+load1, `taskset -c 12,13`, after/before/before/after:
+
+| run | load1 | idle >8 ms | gap max | gap p99 | CPU |
+| --- | --- | --- | --- | --- | --- |
+| after-1 | 6.67 -> 7.59 | 166 | 162.1 | 64.3 | 21.5% |
+| before-1 | 7.94 -> 9.48 | 508 | 296.2 | 74.1 | 31.0% |
+| before-2 | 9.48 -> 9.47 | 162 | 176.9 | 64.3 | 24.0% |
+| after-2 | 9.47 -> 12.17 | 545 | 271.2 | 77.1 | 33.1% |
+
+The paired result is not stable: after wins one pair and loses the
+other because the worker restarts after 1 s and the load moves with it.
+The <=8 ms/0 slices and gap max <=150 ms acceptance has to be decided
+on the quiet box; the 300 s kill run is queued for the next idle window.
+
 ## #146: incremental kernel slots
 
 The steady step no longer repacks the road or rebuilds every mover:
