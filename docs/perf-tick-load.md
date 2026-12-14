@@ -207,6 +207,27 @@ stats showed `gc-pause-max-us` at most 27 ms, so GC alone does not
 explain the 300-450 ms untraced gaps; `recv_ms` and `busy_ms` separate a
 late page tick from a stalled core on the next box run.
 
+## #181: trace probes cost nothing by default
+
+#173/#174 added `now-us` clock calls on the tick path even when tracing
+was off: `idle-mark!` once per phase, `idle-trace!` once per phase plus
+GAP accumulation, `gap-trace!` once per tick, one after each state send,
+and twice per 1 ms `recv-wait` timeout. On the VM that raised core CPU
+about 8 points (36-39% vs 17% baseline) and doubled >100 ms gaps.
+
+`main` now reads `LUMEN_IDLE_TRACE`, `LUMEN_GAP_TRACE` and
+`LUMEN_SEND_TRACE` once (`trace-init!`) and selects plain or traced
+implementations of `idle-span!`, `idle-mark!`, `idle-trace!` and
+`recv-wait` once (`trace-select!`). The default path has no clock call
+and no trace condition; enabling any trace env keeps the #173/#174
+sub-millisecond IDLE/GAP output.
+
+VM 配对测(pin 56edca00b,taskset 2,3,每版 2 次交替,load1 1.9-4.5):
+默认配置(`LUMEN_IDLE_TRACE=0`,tick-load 临时副本)下 `545fb49` 18.99/18.93%,
+修复后 15.24/14.87%(该两次 drain 多 2 s,按 span 归一后约 16.3/15.9%);
+开启 trace 的配对里 `545fb49` 19.50/18.99%,修复后 18.50/18.43%。
+默认关闭 trace 后 core CPU 回到/低于基线量级,box 空闲 300 s A/B 复测见 issue #181。
+
 ## #173: sub-millisecond send profile
 
 `monotonic-ms` cannot show a 0.5 ms p99. `lib/timing.aura` now calls

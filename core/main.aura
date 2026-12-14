@@ -8615,64 +8615,77 @@
       (set! idle-trace-ready #t)
       idle-trace-all)))
 (define idle-t0-us 0)
-; State-gap attribution (#174): sum the traced slices between two state
-; sends and print one GAP line when the gap exceeds 100 ms. A gap far
-; larger than slice-us is time outside the traced phases (socket/read,
-; scheduler, GC), not an untraced slice.
+; Trace flags are read once in main. Default (all false) keeps the tick
+; path free of c-load clock calls and getenv; the #174 GAP accounting
+; used to call now-us in idle-mark!/idle-trace!/gap-trace! and twice per
+; recv timeout even when tracing was off, raising core CPU about 8
+; points and doubling >100 ms gaps (#181).
+(define trace-any #f)
+(define trace-idle #f)
+(define trace-gap #f)
+(define trace-send #f)
+(define (trace-init!)
+  (let ((i (env-on? "LUMEN_IDLE_TRACE"))
+        (g (env-on? "LUMEN_GAP_TRACE"))
+        (s (env-on? "LUMEN_SEND_TRACE")))
+    (set! trace-idle i)
+    (set! trace-gap (or i g))
+    (set! trace-send s)
+    (set! trace-any (or i g s)))
+  #t)
 (define state-sent-us 0)
 (define gap-slice-us 0)
 (define gap-recv-us 0)
 (define gap-max-us 0)
 (define gap-max-phase "")
-(define gap-trace-mode -1)
-(define (gap-trace-on?)
-  (if (>= gap-trace-mode 0) (= gap-trace-mode 1)
-    (begin
-      (set! gap-trace-mode
-            (if (or (env-on? "LUMEN_GAP_TRACE")
-                    (env-on? "LUMEN_IDLE_TRACE")) 1 0))
-      (= gap-trace-mode 1))))
 (define (gap-trace! tick)
-  (let ((now (now-us)))
-    (if (and (gap-trace-on?) (> gap-slice-us 0) (> state-sent-us 0)
-             (> (- now state-sent-us) 100000))
-      (let* ((gap (- now state-sent-us))
-             (gc (try (stats:get "gc-stats") (catch (e) "")))
-             (gp (try (stats:get "query:gc-pause-stats") (catch (e) #f))))
-        (display "GAP tick=")(display tick)
-        (display " ms=")(display (/ gap 1000.0))
-        (display " slice_ms=")(display (/ gap-slice-us 1000.0))
-        (display " unattr_ms=")(display (/ (- gap gap-slice-us) 1000.0))
-        (display " recv_ms=")(display (/ gap-recv-us 1000.0))
-        (display " busy_ms=")(display (/ (- gap gap-slice-us gap-recv-us) 1000.0))
-        (display " max_ms=")(display (/ gap-max-us 1000.0))
-        (display " max_phase=")(display gap-max-phase)
-        (display " work=")(display (if work-on 1 0))
-        (display " gc=")(display gc)
-        (display " gcpause=")
-        (display (if (hash? gp)
-                   (list (hash-ref gp "gc-pause-count" -1)
-                         (hash-ref gp "gc-pause-total-us" -1)
-                         (hash-ref gp "gc-pause-max-us" -1))
-                   "none"))
-        (newline))
-      #f)
-    (set! state-sent-us now)
-    (set! gap-slice-us 0)
-    (set! gap-recv-us 0)
-    (set! gap-max-us 0)
-    (set! gap-max-phase "")))
-(define (idle-mark!)
+  (if (not trace-gap)
+    #f
+    (let ((now (now-us)))
+      (if (and (> gap-slice-us 0) (> state-sent-us 0)
+               (> (- now state-sent-us) 100000))
+        (let* ((gap (- now state-sent-us))
+               (gc (try (stats:get "gc-stats") (catch (e) "")))
+               (gp (try (stats:get "query:gc-pause-stats") (catch (e) #f))))
+          (display "GAP tick=")(display tick)
+          (display " ms=")(display (/ gap 1000.0))
+          (display " slice_ms=")(display (/ gap-slice-us 1000.0))
+          (display " unattr_ms=")(display (/ (- gap gap-slice-us) 1000.0))
+          (display " recv_ms=")(display (/ gap-recv-us 1000.0))
+          (display " busy_ms=")(display (/ (- gap gap-slice-us gap-recv-us) 1000.0))
+          (display " max_ms=")(display (/ gap-max-us 1000.0))
+          (display " max_phase=")(display gap-max-phase)
+          (display " work=")(display (if work-on 1 0))
+          (display " gc=")(display gc)
+          (display " gcpause=")
+          (display (if (hash? gp)
+                     (list (hash-ref gp "gc-pause-count" -1)
+                           (hash-ref gp "gc-pause-total-us" -1)
+                           (hash-ref gp "gc-pause-max-us" -1))
+                     "none"))
+          (newline))
+        #f)
+      (set! state-sent-us now)
+      (set! gap-slice-us 0)
+      (set! gap-recv-us 0)
+      (set! gap-max-us 0)
+      (set! gap-max-phase ""))))
+(define (idle-mark-plain!)
+  (set! idle-t0 (monotonic-ms)))
+(define (idle-mark-traced!)
   (set! idle-t0 (monotonic-ms))
   (set! idle-t0-us (now-us)))
-(define (idle-trace!)
+(define (idle-trace-traced!)
   (let* ((us (max 0 (- (now-us) idle-t0-us)))
          (ms (/ us 1000.0)))
-    (set! gap-slice-us (+ gap-slice-us us))
-    (if (> us gap-max-us)
-      (begin (set! gap-max-us us) (set! gap-max-phase idle-phase))
+    (if trace-gap
+      (begin
+        (set! gap-slice-us (+ gap-slice-us us))
+        (if (> us gap-max-us)
+          (begin (set! gap-max-us us) (set! gap-max-phase idle-phase))
+          #f))
       #f)
-    (if (not (env-on? "LUMEN_IDLE_TRACE"))
+    (if (not trace-idle)
       #f
       (if (or (> ms 12.0) (idle-trace-mode))
         (begin
@@ -8690,16 +8703,18 @@
                      -1))
           (newline))
         #f))))
-(define (idle-span! name)
-  (idle-trace!)
+(define (idle-trace-plain!) #f)
+(define (idle-span-plain! name)
   (set! idle-phase name)
-  (idle-mark!))
-; #173 needs the send window split without changing the default phase
-; names the gate reads.
-(define (send-span! name)
-  (if (env-on? "LUMEN_SEND_TRACE")
-    (idle-span! name)
-    #f))
+  (set! idle-t0 (monotonic-ms)))
+(define (idle-span-traced! name)
+  (idle-trace-traced!)
+  (set! idle-phase name)
+  (set! idle-t0 (monotonic-ms))
+  (set! idle-t0-us (now-us)))
+(define (idle-mark!) (idle-mark-plain!))
+(define (idle-trace!) (idle-trace-plain!))
+(define (idle-span! name) (idle-span-plain! name))
 (define (on-tick c msg)
   (note-tick-time!)
   (set! idle-kind "tick")
@@ -8797,40 +8812,46 @@
     (send-begin!)
     (let ((send-err
             (try
-              (begin
-                (send-span! "send-chunks")
-                (send-new-chunks c)
-                (send-span! "send-rules")
-                (if rules-dirty
-                  (send-rules! c)
+              (if trace-send
+                (begin
+                  (idle-span! "send-chunks")
+                  (send-new-chunks c)
+                  (idle-span! "send-rules")
+                  (if rules-dirty (send-rules! c) #f)
+                  (idle-span! "send-notes")
+                  (if tick-built #f (maybe-tune!))
+                  (flush-notes! c)
+                  (if rules-dirty (send-rules! c) #f)
+                  (idle-span! "send-style")
+                  (send-style! c)
+                  (law-send-offer! c)
+                  (if trace-gap (gap-trace! idle-tick-n) #f)
+                  (idle-span! "send-state")
+                  (send c (state-msg ev))
+                  (if trace-gap (set! state-sent-us (now-us)) #f)
+                  (set! idle-state-at (monotonic-ms))
                   #f)
-                ; Decisions go out before state. The rebind check stops at
-                ; state, so a note sent after it can sit unread when the
-                ; deadline lands on that tick. A level's tune trial waits
-                ; until no chat is holding the slot.
-                (send-span! "send-notes")
-                (if tick-built #f (maybe-tune!))
-                ; Gate follow-ups run between ticks (idle-step!), never
-                ; after a state send. Their KEEP/ROLLBACK note rides the
-                ; next tick's flush.
-                (flush-notes! c)
-                ; A trial that landed after the first rules send still has
-                ; to reach the page on this tick, picture and all.
-                (if rules-dirty
-                  (send-rules! c)
-                  #f)
-                (send-span! "send-style")
-                (send-style! c)
-                (law-send-offer! c)
-                (gap-trace! idle-tick-n)
-                (send-span! "send-state")
-                (send c (state-msg ev))
-                (set! state-sent-us (now-us))
-                (set! idle-state-at (monotonic-ms))
-                #f)
+                (begin
+                  ; Decisions go out before state. The rebind check stops
+                  ; at state, so a note sent after it can sit unread when
+                  ; the deadline lands on that tick. A level's tune trial
+                  ; waits until no chat is holding the slot.
+                  (send-new-chunks c)
+                  (if rules-dirty (send-rules! c) #f)
+                  (if tick-built #f (maybe-tune!))
+                  (flush-notes! c)
+                  (if rules-dirty (send-rules! c) #f)
+                  (send-style! c)
+                  (law-send-offer! c)
+                  (if trace-gap (gap-trace! idle-tick-n) #f)
+                  (send c (state-msg ev))
+                  (if trace-gap (set! state-sent-us (now-us)) #f)
+                  (set! idle-state-at (monotonic-ms))
+                  #f))
               (catch (e) e))))
-      (send-span! "send-flush")
-      (send-flush! c)
+      (if trace-send
+        (begin (idle-span! "send-flush") (send-flush! c))
+        (send-flush! c))
       (if send-err
         (begin (send c (hash "op" "err" "why" "drop")) #f)
         #f)
@@ -9849,7 +9870,7 @@
 ; reset-run!. tcp-recv-timeout names the deadline 'timeout. Wait through
 ; it. Only a closed peer ends the read. A timeout is also the idle window:
 ; one follow-up slice runs, then the read resumes.
-(define (recv-wait c)
+(define (recv-wait-traced c)
   (let loop ()
     (let* ((r0 (now-us))
            (got (tcp-recv-timeout c 8192 1))
@@ -9859,6 +9880,14 @@
         ((eq? got 'timeout) (idle-step!) (loop))
         ((and (string? got) (> (string-length got) 0)) got)
         (else #f)))))
+(define (recv-wait-plain c)
+  (let loop ()
+    (let ((got (tcp-recv-timeout c 8192 1)))
+      (cond
+        ((eq? got 'timeout) (idle-step!) (loop))
+        ((and (string? got) (> (string-length got) 0)) got)
+        (else #f)))))
+(define (recv-wait c) (recv-wait-plain c))
 
 (define (read-msg c)
   (let ((have (take-line)))
@@ -10233,7 +10262,14 @@
   (or (> (string-length (env-str "LLM_API_KEY")) 0)
       (provider-ready? (choose-provider))))
 
+(define (trace-select!)
+  (set! idle-mark! (if trace-any idle-mark-traced! idle-mark-plain!))
+  (set! idle-trace! (if trace-any idle-trace-traced! idle-trace-plain!))
+  (set! idle-span! (if trace-any idle-span-traced! idle-span-plain!))
+  (set! recv-wait (if trace-gap recv-wait-traced recv-wait-plain)))
 (define (main)
+  (trace-init!)
+  (trace-select!)
   ; Before set-code. The publish densify stops every fiber spawned later.
   (if (llm-configured?) (arm-llm-workers!) #f)
   (set-code (read-file "core/hot.aura"))
