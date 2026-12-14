@@ -32,6 +32,8 @@ jobs:
         run: aura --quiet --preset dev scripts/play-review.aura
       - name: Core boots and answers ticks with the sandbox on
         run: bash scripts/check-boot.sh
+      - name: Off-process worker parses core sources and prints work-ready
+        run: bash scripts/check-worker.sh
 
   frontend:
     runs-on: ubuntu-latest
@@ -118,6 +120,7 @@ jobs:
           node --check scripts/check-sky.mjs
           bash -n scripts/aura-path.sh
           bash -n scripts/check-boot.sh
+          bash -n scripts/check-worker.sh
           node --check web/ready.mjs
           node --check scripts/check-ready.mjs
           node --check web/i18n.mjs

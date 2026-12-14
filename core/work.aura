@@ -58,7 +58,7 @@
                            (cond
                              ((or complete (>= k 48)) #t)
                              ((not (player-alive? pp)) #f)
-                             (else (loop k pp ss))))))))
+                             (else (loop k pp ss)))))))))
         (hash "id" one "ok" (if done #t #f)
               "geom" geom "budget" budget "margin" margin)))))
 
