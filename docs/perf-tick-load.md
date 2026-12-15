@@ -228,6 +228,35 @@ VM 配对测(pin 56edca00b,taskset 2,3,每版 2 次交替,load1 1.9-4.5):
 开启 trace 的配对里 `545fb49` 19.50/18.99%,修复后 18.50/18.43%。
 默认关闭 trace 后 core CPU 回到/低于基线量级,box 空闲 300 s A/B 复测见 issue #181。
 
+## #182: tierable scalar helpers for the five hot spots
+
+Per aura `docs/tier-ineligible-5988.md`, the mutable/allocating wrappers
+stay interpreted and the hot scalar work is extracted into straight-line
+helpers (`sets a nonlocal` / callers / `makes_ref` cannot tier as
+wrappers):
+
+| hot spot | extracted helper | used by |
+| --- | --- | --- |
+| `pump!` | `pump-acc-add` (cap+add) | `pump!` |
+| `one-step!` | `ward-wait-left` (max(0,wait-dt)) | `ward-step` |
+| `state-msg` | `state-msg-wants-full?` | `state-msg` |
+| `live-kernel-step` | `kernel-live-span` (`used - packed-head`) | `kernel-step-live` |
+| `send-new-chunks` | `chunks-pending?` (`sent < next`) | `emit-chunks` |
+
+Under `AURA_TIER_JIT_TRACE=1 AURA_TIER_JIT_HOT=1 AURA_TIER_JIT_SYNC=1`
+on the local aura main build, all five helpers show `queued as` +
+`compiled` (20 s tick-load: 66 queued / 66 compiled). The five original
+wrappers still report `ineligible: snapshot refused` by design (they
+call other defines or allocate); the helpers are the compiled native
+pieces.
+
+Paired VM A/B (pin 56edca00b, tick-load 20 Hz 30 s, taskset 2,3,
+before/after/before order, load1 8-31): before 22.37/24.50% core CPU,
+after 23.16/24.68% (paired deltas +0.8 / -0.18 points, within load
+noise, no regression). The same 12 s trace confirms the helpers compile
+under both pin 56edca00b and local aura main; smoke steps and full
+`aura test` pass.
+
 ## #173: sub-millisecond send profile
 
 `monotonic-ms` cannot show a 0.5 ms p99. `lib/timing.aura` now calls

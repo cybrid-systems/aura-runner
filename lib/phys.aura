@@ -1795,6 +1795,9 @@
 ; A ready ward takes one solid bump. A gap recovery is not a ward.
 ; Returns (ready left held). held is #t only when this call spent it.
 ; A bump on the step the wait hits zero was not ready, so it counts.
+; Pure scalar helpers for the once-per-step ward arithmetic (#182).
+(define (ward-wait-left wait dt)
+  (if (> (- wait dt) 0.0) (- wait dt) 0.0))
 (define (ward-step ready left ev dt)
   (let ((on (equal? ready #t))
         (wait (if (and (number? left) (> left 0.0)) left 0.0))
@@ -1803,5 +1806,5 @@
       (list #f WARD-WAIT #t)
       (if on
         (list #t 0.0 #f)
-        (let ((left2 (max 0.0 (- wait t))))
+        (let ((left2 (ward-wait-left wait t)))
           (list (<= left2 0.0) left2 #f))))))

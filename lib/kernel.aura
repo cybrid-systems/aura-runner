@@ -711,6 +711,8 @@
 ; changed, pack the mover tail only when its count changed, step, and
 ; report which rows moved. Returns
 ; (list player event statics-count row-count), or #f for the Aura path.
+; Pure scalar pieces of the live kernel span calculation (#182).
+(define (kernel-live-span used packed-head) (- used packed-head))
 (define (kernel-step-live p vec head used movers rules dt held . rest)
   (if (not (kernel-boot!))
     #f
@@ -721,7 +723,7 @@
         (if (or (not (kern-pack-player! p))
                 (not (kern-pack-statics-vec! vec head used)))
           (begin (set! kernel-why "pack") #f)
-          (let* ((ns (- used kernel-packed-static-head))
+          (let* ((ns (kernel-live-span used kernel-packed-static-head))
                  (n (+ ns nm)))
             (if (or (< ns 0) (> n KERNEL-CAP)
                     (not (kern-pack-movers! movers ns nm)))

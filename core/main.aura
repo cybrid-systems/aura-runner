@@ -2645,11 +2645,15 @@
 ; cybrid-systems/aura #5274 exits from.
 (define state-full #t)
 (define compact-state #f)
+; Tierable scalar helper: message selection itself stays interpreted
+; because it returns/allocates a hash (#182, aura docs/tier-ineligible-5988).
+(define (state-msg-wants-full? full)
+  (if full #t #f))
 (define (state-msg ev)
   (wave-note!)
   (let ((full state-full))
     (set! state-full #f)
-    (if full
+    (if (state-msg-wants-full? full)
       (state-full-msg ev)
       (state-slim-msg ev))))
 
@@ -2792,8 +2796,11 @@
 
 ; all? resends every chunk still on the server. A reconnect cannot
 ; rebuild the road from the browser's pruned list alone.
+; Tierable scalar helper: chunk JSON/list construction remains in the
+; interpreted emit wrapper (#182, aura docs/tier-ineligible-5988).
+(define (chunks-pending? sent next) (< sent next))
 (define (emit-chunks c all?)
-  (if (and (not all?) (>= sent-id next-id))
+  (if (and (not all?) (not (chunks-pending? sent-id next-id)))
     (set! sent-id next-id)
     (begin
   (let loop ((cs chunks))
@@ -2945,6 +2952,10 @@
         (if (<= run-hearts 0) (begin-over!) #f))
       #f)))
 
+; Pure scalar piece of the pump loop; the mutable accumulator and the
+; physics call stay in the interpreted wrapper (#182).
+(define (pump-acc-add acc add cap)
+  (+ acc (if (> add cap) cap add)))
 (define (pump! dt-ms)
   ; A settled run stays where it is: no score, no camera, no new gate.
   (if run-over
@@ -2953,7 +2964,7 @@
   ; a tenth of a second so one slow frame cannot skip the road.
   (let ((cap (if (> (tick-force-ms) 0.0) 3.0 0.1))
         (limit (if (> (tick-force-ms) 0.0) 180 3)))
-    (set! acc (+ acc (min cap (/ (exact->inexact dt-ms) 1000.0))))
+    (set! acc (pump-acc-add acc (/ (exact->inexact dt-ms) 1000.0) cap))
     (let loop ((n 0) (ev "ok"))
       (if (or (< acc PHYS-DT) (>= n limit))
         ev
