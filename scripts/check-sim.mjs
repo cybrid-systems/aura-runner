@@ -10,7 +10,9 @@ import { COMBO_HEART, HEART_IFRAME, HEARTS_MAX, heartsBlank, heartsHit, heartsRe
 import { gateLine, raceGate, raceRead } from "../web/race.mjs";
 
 if (process.env.LUMEN_SIM_KERNEL === "1") {
-  const wasm = fs.readFileSync(new URL("../web/lumen_kernel.wasm", import.meta.url));
+  const built = new URL("../out/kernel/lumen_kernel.wasm", import.meta.url);
+  const fallback = new URL("../web/lumen_kernel.wasm", import.meta.url);
+  const wasm = fs.readFileSync(fs.existsSync(built) ? built : fallback);
   const { instance } = await WebAssembly.instantiate(wasm, {});
   const kernel = createKernelFromInstance(instance);
   if (!kernel) {

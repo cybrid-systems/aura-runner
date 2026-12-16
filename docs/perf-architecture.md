@@ -10,7 +10,8 @@
   规则/EDSL 全在 Aura。`lib/paramtable.aura` 把已解析的 recipe 编成
   紧凑表；`lib/proto.aura` 把 props 编成原型表。
 - **确定性内核 = 肌肉**：`kernel/lumen_kernel.c` 一份源码构建
-  `out/kernel/<arch>/liblumen_kernel.so` 与 `web/lumen_kernel.wasm`。
+  `out/kernel/<arch>/liblumen_kernel.so` 与 `out/kernel/lumen_kernel.wasm`
+  （无编译器的回退是已提交的 `web/lumen_kernel.wasm`）。
   只做道路/车道/跳跃/碰撞/移动物/轨迹/力场/跟随/槽位/PRNG。
 - **WebGL2 = 皮肤**：一整场景一次 `drawArraysInstanced`；静态景物按
   chunk 缓存实例行；环境 uniform 按 1.6 s 定时补间。

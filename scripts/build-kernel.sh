@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # Build the shared deterministic kernel from the one C source:
 #   out/kernel/<arch>/liblumen_kernel.so   server std/ffi
-#   web/lumen_kernel.wasm                  browser, same source
+#   out/kernel/lumen_kernel.wasm           browser, same source
+# The checked-in web/lumen_kernel.wasm is the no-compiler fallback; a
+# local build never rewrites a tracked file, so ./run.sh stays clean.
 # No compiler is not an error: the game falls back to lib/phys.aura and
 # web/sim.mjs, and the checks still run the Aura/JS path.
 set -euo pipefail
@@ -40,8 +42,8 @@ if [[ -n "$CC_BIN" ]]; then
 fi
 if [[ -n "$CLANG_BIN" ]]; then
   "$CLANG_BIN" --target=wasm32 "${FLAGS[@]}" -nostdlib -DLUMEN_FREESTANDING \
-    -Wl,--no-entry -Wl,--export-all kernel/lumen_kernel.c -o web/lumen_kernel.wasm.tmp
-  mv web/lumen_kernel.wasm.tmp web/lumen_kernel.wasm
+    -Wl,--no-entry -Wl,--export-all kernel/lumen_kernel.c -o "$OUT/lumen_kernel.wasm.tmp"
+  mv "$OUT/lumen_kernel.wasm.tmp" "$OUT/lumen_kernel.wasm"
   built_wasm=1
   # The other Linux arch is a freestanding .so, so no sysroot is needed.
   case "$ARCH" in
@@ -80,8 +82,8 @@ fi
       echo "${a}_so_sha256=$(sha256sum "$OUT/$a/liblumen_kernel.so" | awk '{print $1}')"
     fi
   done
-  if [[ -f web/lumen_kernel.wasm ]]; then
-    echo "wasm_sha256=$(sha256sum web/lumen_kernel.wasm | awk '{print $1}')"
+  if [[ -f "$OUT/lumen_kernel.wasm" ]]; then
+    echo "wasm_sha256=$(sha256sum "$OUT/lumen_kernel.wasm" | awk '{print $1}')"
   fi
 } > "$OUT/BUILD-INFO"
 
@@ -95,5 +97,5 @@ if [[ $built_so -eq 1 ]]; then
   echo "kernel: $SLOT/liblumen_kernel.so" >&2
 fi
 if [[ $built_wasm -eq 1 ]]; then
-  echo "kernel: web/lumen_kernel.wasm" >&2
+  echo "kernel: $OUT/lumen_kernel.wasm" >&2
 fi

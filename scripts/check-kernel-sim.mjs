@@ -1,4 +1,4 @@
-// Differential gate: web/sim.mjs JavaScript twin vs web/lumen_kernel.wasm.
+// Differential gate: web/sim.mjs JavaScript twin vs the kernel wasm.
 // Random roads (ground, gap, hurdle, gate, coin, flyer, popper, rival)
 // and a fixed input schedule. Every player slot and every piece field
 // must match bit for bit on every step. A mismatch prints the scene and
@@ -8,7 +8,9 @@ import fs from "node:fs";
 import { createKernelFromInstance } from "../web/kernel.mjs";
 import { DT, makePlayer, pressJump, pressLane, pressSlide, rulesOf, step, useKernel } from "../web/sim.mjs";
 
-const wasm = fs.readFileSync(new URL("../web/lumen_kernel.wasm", import.meta.url));
+const built = new URL("../out/kernel/lumen_kernel.wasm", import.meta.url);
+const fallback = new URL("../web/lumen_kernel.wasm", import.meta.url);
+const wasm = fs.readFileSync(fs.existsSync(built) ? built : fallback);
 const { instance } = await WebAssembly.instantiate(wasm, {});
 const kernel = createKernelFromInstance(instance);
 if (!kernel) {

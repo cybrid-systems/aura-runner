@@ -571,6 +571,15 @@ const server = http.createServer((req, res) => {
     return;
   }
   if (rel === "/") rel = "/index.html";
+  // A local build stays under out/ (gitignored). Use it when present and
+  // fall back to the checked-in wasm when there is no compiler.
+  if (rel === "/lumen_kernel.wasm") {
+    const built = path.join(root, "out", "kernel", "lumen_kernel.wasm");
+    if (fs.existsSync(built)) {
+      sendFile(res, built);
+      return;
+    }
+  }
   const file = path.join(web, path.normalize(rel));
   if (!file.startsWith(web)) {
     res.writeHead(403);

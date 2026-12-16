@@ -1,6 +1,7 @@
 // Browser loader for the shared deterministic kernel. The same C source
-// builds web/lumen_kernel.wasm and the server .so. The page only sends
-// numbers; no theme or gameplay lives here.
+// builds out/kernel/lumen_kernel.wasm and the server .so; the bridge
+// serves it ahead of the checked-in web/lumen_kernel.wasm fallback. The
+// page only sends numbers; no theme or gameplay lives here.
 //
 // A missing file, a wrong ABI, or a failed instantiation returns null and
 // web/sim.mjs keeps its JavaScript twin. The loader never throws into the

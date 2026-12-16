@@ -26,13 +26,13 @@ function run(cmd, args, env = {}) {
 
 const build = run("bash", ["scripts/build-kernel.sh"]);
 const hasSo = fs.existsSync(path.join(outDir, "liblumen_kernel.so"));
-const hasWasm = fs.existsSync(path.join(root, "web", "lumen_kernel.wasm"));
+const hasWasm = fs.existsSync(path.join(outDir, "lumen_kernel.wasm"));
 if (!hasSo || !hasWasm) {
   console.log(`SKIP kernel: compiler or wasm clang missing (so=${hasSo} wasm=${hasWasm})`);
   process.exit(0);
 }
 
-const wasmBytes = fs.readFileSync(path.join(root, "web", "lumen_kernel.wasm"));
+const wasmBytes = fs.readFileSync(path.join(outDir, "lumen_kernel.wasm"));
 const { instance } = await WebAssembly.instantiate(wasmBytes, {});
 const e = instance.exports;
 if (e.lumen_abi_version() !== 1) throw new Error("wasm ABI is not 1");

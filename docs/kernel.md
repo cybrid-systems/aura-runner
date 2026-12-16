@@ -3,7 +3,11 @@
 `kernel/lumen_kernel.c` is one C source. It builds into
 
 - `out/kernel/liblumen_kernel.so` (server, `std/ffi`), and
-- `web/lumen_kernel.wasm` (browser, fixed memory, no imports).
+- `out/kernel/lumen_kernel.wasm` (browser, fixed memory, no imports).
+
+`web/lumen_kernel.wasm` is the checked-in fallback for a checkout without
+a wasm compiler; the bridge serves the `out/` build when it exists, and
+`scripts/build-kernel.sh` never writes a tracked file.
 
 `scripts/build-kernel.sh` builds both with `-ffp-contract=off -fno-fast-math`
 so a multiply-add is never fused on one target and not the other. It also
