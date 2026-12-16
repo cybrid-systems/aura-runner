@@ -9991,6 +9991,7 @@
   (let ((key (env-str "LLM_API_KEY")))
     (if (or (> (string-length key) 0) (provider-ready? llm-provider))
       (begin
+        (require "std/llm" all:)
         (set! llm-on #t)
         ; The page proxies when it owns the socket. http-post sends the
         ; same JSON. llm:chat writes its request hash before the POST,
@@ -10280,11 +10281,6 @@
 (define (main)
   (trace-init!)
   (trace-select!)
-  ; Load std/llm before any fiber starts. require installs the deferred
-  ; http-* primitives; adding them reallocates Aura's primitive slot
-  ; vector while a running fiber still holds a PrimFn pointer from it,
-  ; which crashed the boot at 96. With no key it stays unloaded.
-  (if (llm-configured?) (require "std/llm" all:) #f)
   ; Before set-code. The publish densify stops every fiber spawned later.
   (if (llm-configured?) (arm-llm-workers!) #f)
   (set-code (read-file "core/hot.aura"))
