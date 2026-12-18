@@ -6616,6 +6616,9 @@
 ; frame per spin and, once the reply was late, filled the arena.
 (define llm-waiters (hash))
 (define llm-pending (list))
+; Shared across fibers so workers see client disconnect even across fiber
+; overlays without relying on top-level set! propagation (#199).
+(define conn-state (hash "live" #t))
 (define conn #f)
 (define thing-staged #f)
 (define thing-live #f)
@@ -6721,6 +6724,22 @@
                 (loop (cdr xs) keep))
               (loop (cdr xs) (cons row keep)))))))))
 
+(define (proxy-cancel-all! why)
+  (let loop ((xs llm-pending))
+    (if (null? xs)
+      (set! llm-pending (list))
+      (let* ((row (car xs))
+             (id (car row)))
+        (if (hash-ref llm-waiters id #f)
+          (begin
+            (if (hash-ref llm-replies id #f)
+              #f
+              (hash-set! llm-replies id
+                         (hash "ok" #f "error" why "content" "")))
+            (proxy-wake! id))
+          #f)
+        (loop (cdr xs))))))
+
 (define (proxy-take id)
   (let ((r (hash-ref llm-replies id #f)))
     (hash-set! llm-replies id #f)
@@ -6779,17 +6798,33 @@
     id))
 
 (define (proxy-wait! id slot)
-  (let ((ch (wake-at slot)))
-    (if ch
+  (let ((ch (wake-at slot))
+        (cap (+ (now-ms) (* (+ (if (number? llm-timeout-s) llm-timeout-s 15.0) 2.0) 1000.0))))
+    (if (or (not ch) (not (string? id)) (= (string-length id) 0))
+      (hash "ok" #f "error" "llm" "content" "")
       (begin
         ; channel:recv is the kernel wait and blocks the whole runtime
         ; until the LLM answers. Poll the wake channel instead and park
         ; this fiber for a millisecond; the tick keeps running (#5414).
+        ; Exit promptly on disconnect, cleared waiter, or local deadline so
+        ; a worker can never spin forever after the client leaves (#199).
         (let loop ()
-          (if (channel:try-recv ch)
-            (proxy-take id)
-            (begin (fiber:sleep 1) (loop)))))
-      (hash "ok" #f "error" "llm" "content" ""))))
+          (cond
+            ((channel:try-recv ch) (proxy-take id))
+            ((not (hash-ref llm-waiters id #f))
+             (begin (channel:try-recv ch) (proxy-take id)))
+            ((not (hash-ref conn-state "live" #t))
+             (begin
+               (hash-set! llm-waiters id #f)
+               (channel:try-recv ch)
+               (if (hash-ref llm-replies id #f)
+                 (proxy-take id)
+                 (hash "ok" #f "error" "disconnect" "content" ""))))
+            ((> (now-ms) cap)
+             (begin
+               (hash-set! llm-waiters id #f)
+               (proxy-take id)))
+            (else (begin (fiber:sleep 1) (loop)))))))))
 
 (define (proxy-ask model max-tokens temp timeout-s sys user slot)
   (proxy-wait! (proxy-post! model max-tokens temp timeout-s sys user slot) slot))
@@ -6835,9 +6870,11 @@
 
 (define (thing-work res gen i text role rules band t0 timeout-s ep slot posted ch)
   (begin
-    (let* ((ans (if (and (string? posted) (> (string-length posted) 0))
-                  (proxy-wait! posted slot)
-                  (thing-chat THING-SYS (thing-user text role i) (thing-variant-temp i) timeout-s ep slot)))
+    (let* ((ans (if (not (hash-ref conn-state "live" #t))
+                  (hash "ok" #f "error" "disconnect" "content" "")
+                  (if (and (string? posted) (> (string-length posted) 0))
+                    (proxy-wait! posted slot)
+                    (thing-chat THING-SYS (thing-user text role i) (thing-variant-temp i) timeout-s ep slot))))
            (got (thing-elapsed t0))
            (llm-ok (and (hash? ans) (hash-ref ans "ok" #f)))
            (content (if llm-ok (hash-ref ans "content" "") ""))
@@ -6924,8 +6961,10 @@
           (temp (list-ref job 4))
           (timeout-s (list-ref job 5))
           (t0 (list-ref job 6)))
-      (let ((ans (try (thing-chat sys user temp timeout-s (thing-endpoint) (cast-slot i))
-                      (catch (e) #f))))
+      (let ((ans (if (not (hash-ref conn-state "live" #t))
+                   (hash "ok" #f "error" "disconnect" "content" "")
+                   (try (thing-chat sys user temp timeout-s (thing-endpoint) (cast-slot i))
+                        (catch (e) #f)))))
         (let ((ok (and (hash? ans) (hash-ref ans "ok" #f)))
               (content (if (and (hash? ans) (string? (hash-ref ans "content" #f)))
                          (hash-ref ans "content")
@@ -9957,8 +9996,19 @@
 ; A thing fairness check on the worker process. The calling fiber parks
 ; on its job channel; the main fiber installs the reply. A worker error
 ; falls back to the sliced in-process gate.
+(define (work-cancel-waiters! why)
+  (let loop ((xs work-waiters))
+    (if (or (not (pair? xs)) (null? xs))
+      (set! work-waiters (list))
+      (begin
+        (try (channel:send (cdr (car xs))
+                           (hash "op" "work-reply" "kind" "thing"
+                                 "fair" #f "error" why))
+             (catch (e) #f))
+        (loop (cdr xs))))))
+
 (define (thing-fair-remote ch role size rules)
-  (if (not (and work-on conn ch))
+  (if (not (and work-on conn ch (hash-ref conn-state "live" #t)))
     (thing-fair role size rules)
     (let ((id (begin (set! work-ask-id (+ work-ask-id 1)) (number->string work-ask-id))))
       (set! work-waiters (cons (cons id ch) work-waiters))
@@ -9970,6 +10020,8 @@
             ((and (hash? msg) (hash? (hash-ref msg "fair" #f)))
              (hash-ref msg "fair"))
             ((hash? msg) (thing-fair role size rules))
+            ((not (hash-ref conn-state "live" #t))
+             (thing-fair role size rules))
             ((< (monotonic-ms) deadline)
              (begin (fiber:sleep 1) (loop deadline)))
             (else (thing-fair role size rules))))))))
@@ -10294,14 +10346,22 @@
             "\n"))))
     (catch (e) #f)))
 
+(define (on-disconnect!)
+  (set! conn #f)
+  (hash-set! conn-state "live" #f)
+  (proxy-cancel-all! "disconnect")
+  (work-cancel-waiters! "disconnect")
+  (explore-log-session!))
+
 (define (serve-client c)
   (set! buf "")
+  (hash-set! conn-state "live" #t)
   (let loop ()
     (let ((lines (take-batch c)))
       (if (not lines)
-        (begin (set! conn #f) (explore-log-session!))
+        (on-disconnect!)
         (if (string=? (dispatch-batch c lines) "bye")
-          (begin (set! conn #f) (explore-log-session!))
+          (on-disconnect!)
           (loop))))))
 
 (define (start-llm!)
@@ -10410,14 +10470,18 @@
 (define (call-llm! sys user slot posted)
   (let wait ()
     (if (and llm-slot (not (channel:try-recv llm-slot)))
-      (begin (try (fiber:yield) (catch (e) #f)) (wait))
+      (begin
+        (try (fiber:sleep 2) (catch (e) (try (fiber:yield) (catch (e2) #f))))
+        (wait))
       #t))
   ; A proxy wish already sent llm-ask on the tick fiber. This wait
-  ; must not send it again.
-  (let ((ans (try (if (and (string? posted) (> (string-length posted) 0))
-                    (proxy-wait! posted slot)
-                    (llm-reply sys user slot))
-                  (catch (e) #f))))
+  ; must not send it again. Skip work if the client already disconnected (#199).
+  (let ((ans (if (not (hash-ref conn-state "live" #t))
+               (hash "ok" #f "error" "disconnect" "content" "")
+               (try (if (and (string? posted) (> (string-length posted) 0))
+                      (proxy-wait! posted slot)
+                      (llm-reply sys user slot))
+                    (catch (e) #f)))))
     (if llm-slot (channel:send llm-slot #t) #f)
     (if (hash? ans) ans (hash "ok" #f "error" "llm" "content" ""))))
 

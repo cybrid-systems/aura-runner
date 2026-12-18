@@ -427,6 +427,83 @@ async function liveSession(mode, playS) {
   };
 }
 
+// In-flight llm-proxy + queued concurrent llm-worker disconnect regression (#199).
+// Ticks past motif-next (2500ms) and pals-next (5000ms) with llm-proxy ready and no
+// llm-reply, then drops the socket and asserts post-disconnect CPU falls back to idle
+// and a subsequent client can still reconnect cleanly.
+async function liveLlmDisconnectSession() {
+  const coreProc = spawn(BIN, ["--quiet", "--preset", "dev", "--grant", "network", "core/main.aura"], {
+    cwd: ROOT,
+    env: { ...process.env, AURA_RUNNER_PORT: String(LIVE_PORT), LLM_API_KEY: "dummy-disconnect-check" },
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  let boot = "";
+  coreProc.stdout.on("data", (d) => (boot += d));
+  coreProc.stderr.on("data", (d) => (boot += d));
+  const t0 = Date.now();
+  while (!boot.includes("PORT ") && Date.now() - t0 < 40000 && coreProc.exitCode === null) await sleep(100);
+  if (!boot.includes("PORT ")) { killAll([coreProc]); throw new Error("llm-disconnect core boot failed: " + boot.slice(-300)); }
+
+  const sock = net.createConnection({ host: "127.0.0.1", port: LIVE_PORT });
+  await new Promise((res, rej) => { sock.once("connect", res); sock.once("error", rej); });
+  let states = 0;
+  let llmAsks = 0;
+  let buf = "";
+  sock.on("data", (chunk) => {
+    buf += chunk.toString("utf8");
+    let idx;
+    while ((idx = buf.indexOf(String.fromCharCode(10))) >= 0) {
+      const line = buf.slice(0, idx).trim();
+      buf = buf.slice(idx + 1);
+      if (!line) continue;
+      try {
+        const m = JSON.parse(line);
+        if (m.op === "state") states++;
+        if (m.op === "llm-ask") llmAsks++;
+      } catch {}
+    }
+  });
+  const send = (s, obj) => s.write(JSON.stringify(obj) + String.fromCharCode(10));
+  send(sock, { op: "llm-proxy", ready: true });
+  send(sock, { op: "hello", seed: 42, evolver: 1 });
+  await sleep(200);
+  const pid = auraCorePids()[0] || coreProc.pid;
+  for (let i = 0; i < 140; i++) {
+    send(sock, { op: "tick", jump: i % 15 === 0 ? 1 : 0, slide: 0, lane: 0 });
+    await sleep(56);
+  }
+  sock.destroy();
+  const post = await cpuSeries(pid, 6);
+
+  // Verify a second client can reconnect cleanly after cancelling in-flight waiters.
+  let reconnectStates = 0;
+  const sock2 = net.createConnection({ host: "127.0.0.1", port: LIVE_PORT });
+  await new Promise((res, rej) => { sock2.once("connect", res); sock2.once("error", rej); });
+  let buf2 = "";
+  sock2.on("data", (chunk) => {
+    buf2 += chunk.toString("utf8");
+    let idx;
+    while ((idx = buf2.indexOf(String.fromCharCode(10))) >= 0) {
+      const line = buf2.slice(0, idx).trim();
+      buf2 = buf2.slice(idx + 1);
+      if (!line) continue;
+      try { if (JSON.parse(line).op === "state") reconnectStates++; } catch {}
+    }
+  });
+  send(sock2, { op: "hello", seed: 43, evolver: 0 });
+  await sleep(150);
+  for (let i = 0; i < 5; i++) {
+    send(sock2, { op: "tick", jump: 0, slide: 0, lane: 0 });
+    await sleep(50);
+  }
+  send(sock2, { op: "bye" });
+  await sleep(100);
+  sock2.destroy();
+  killAll([coreProc]);
+  await sleep(300);
+  return { states, llmAsks, post, reconnectStates };
+}
+
 const live = [];
 if (process.env.EXPLORE_SKIP_LIVE !== "1") {
   live.push(await liveSession("evolver", 8));
@@ -459,6 +536,23 @@ for (const s of live) {
   // After disconnect the core must be idle: the last 3 s (past a 3 s settle) below 25% CPU.
   const tail = s.post.slice(-3);
   if (!tail.length || tail.some((v) => v > 25)) failures.push("live-" + s.mode + " post-disconnect cpu " + JSON.stringify(s.post));
+}
+
+if (process.env.EXPLORE_SKIP_LIVE !== "1") {
+  const llmDisc = await liveLlmDisconnectSession();
+  console.log(
+    "live-llm-disconnect states=" + llmDisc.states +
+    " llm_asks=" + llmDisc.llmAsks +
+    " reconnect_states=" + llmDisc.reconnectStates +
+    " post_disconnect_cpu%=" + JSON.stringify(llmDisc.post)
+  );
+  if (llmDisc.states < 100) failures.push("live-llm-disconnect states " + llmDisc.states);
+  if (llmDisc.llmAsks < 1) failures.push("live-llm-disconnect no llm-ask triggered");
+  if (llmDisc.reconnectStates < 3) failures.push("live-llm-disconnect reconnect states " + llmDisc.reconnectStates);
+  const tail = llmDisc.post.slice(-3);
+  if (!tail.length || tail.some((v) => v > 15)) {
+    failures.push("live-llm-disconnect post-disconnect cpu " + JSON.stringify(llmDisc.post));
+  }
 }
 
 if (failures.length) {
