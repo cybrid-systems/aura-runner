@@ -1416,18 +1416,70 @@
 
 ; speak? is the child asking 换一个. A quiet clear stays silent when
 ; there is nothing to offer yet, or the cap is already spent.
+
+; Background rehearsal pool refill (#193). Offloads batch recombination
+; and real quality scoring to core/work.aura with strict backpressure
+; (at most one batch in flight; pauses automatically when pool is full).
+(define explore-remote #f)
+(define explore-remote-at 0.0)
+(define explore-seed-seq 1)
+
+(define (explore-refill!)
+  (if (or (not evolver-on)
+          daily-on
+          (not work-on)
+          explore-remote
+          (not (archive-ready? world-archive))
+          (not (explore-need?)))
+    #f
+    (let* ((forms (archive-forms-from-map world-archive))
+           (want (min 4 (explore-room))))
+      (if (or (< (length forms) 2) (<= want 0))
+        #f
+        (let ((id (work-ask "explore"
+                            (hash "forms" forms
+                                  "count" want
+                                  "seed" (+ seed level-n explore-seed-seq)))))
+          (if (string? id)
+            (begin
+              (set! explore-seed-seq (+ explore-seed-seq 1))
+              (set! explore-remote id)
+              (set! explore-remote-at (monotonic-ms))
+              #t)
+            #f))))))
+
+(define (explore-adopt-reply msg)
+  (let ((id (hash-ref msg "id" "")))
+    (if (and (string? explore-remote) (string=? id explore-remote))
+      (begin
+        (set! explore-remote #f)
+        (set! explore-remote-at 0.0)
+        (let ((rows (hash-ref msg "rows" (list))))
+          (if (pair? rows) (explore-ingest! rows "work") 0))
+        #t)
+      #f)))
+
+(define (explore-expire! now)
+  (if (and (string? explore-remote) (> (- now explore-remote-at) 5000.0))
+    (begin
+      (set! explore-remote #f)
+      (set! explore-remote-at 0.0)
+      #t)
+    #f))
+
 (define (archive-offer! speak?)
   (load-slow!)
   (archive-load!)
   (if (or biome-pin
-          (>= archive-offers 4)
+          (>= archive-offers ARCHIVE-OFFER-CAP)
           (not (archive-ready? world-archive)))
     (if speak?
       (begin
         (note! "ROLLBACK" "cap" "biome" (world-stay) "world")
         #f)
       #f)
-    (let ((child (archive-child world-archive)))
+    (let* ((pooled (try (explore-take-form!) (catch (e) #f)))
+           (child (if (string? pooled) pooled (archive-child world-archive))))
       (if (not (string? child))
         (if speak?
           (begin
@@ -1582,6 +1634,7 @@
 ; onto this path.
 (define archive-visit-remote #f)
 (define (archive-visit-after! lv)
+  (try (explore-refill!) (catch (e) #f))
   (if (> archive-wait 0)
     (begin
       (set! archive-wait (- archive-wait 1))
@@ -1611,6 +1664,7 @@
         #t)
       #f)))
 (define (archive-visit-expire! now)
+  (explore-expire! now)
   (if (and (hash? archive-visit-remote)
            (> (- now (hash-ref archive-visit-remote "at" 0.0)) 5000.0))
     (let ((job archive-visit-remote))
@@ -2438,6 +2492,8 @@
   (set! sky-shift 0)
   (pin-biome! #f)
   (set! archive-offers 0)
+  (try (explore-reset!) (catch (e) #f))
+  (set! explore-remote #f)
   ; A reset during an open gate review drops that offer's ticket.
   (if (ticket-open?) (ticket-discard!) #f)
   (set! archive-wait 0)
@@ -9694,6 +9750,8 @@
   (set! dream-remote #f)
   (set! dream-walk-remote #f)
   (set! archive-visit-remote #f)
+  (set! explore-remote #f)
+  (set! explore-remote-at 0.0)
   (set! grade-remote #f)
   (set! dress-remote #f)
   (set! pals-tell-remote #f)
@@ -9724,6 +9782,7 @@
        ((string=? kind "dress") (dress-adopt-reply msg))
        ((string=? kind "pals-tell") (pals-tell-adopt-reply msg))
        ((string=? kind "dream-walk") (dream-walk-adopt-reply msg))
+       ((string=? kind "explore") (explore-adopt-reply msg))
        ((string=? kind "archive")
        (set! archive-pending #f)
        (let ((a (hash-ref msg "archive" #f)))
@@ -10391,6 +10450,7 @@
   ; Linear archive tickets (#187). Loaded before the port opens so the
   ; first offer does not compile it inside an idle window.
   (require "lib/ticket")
+  (require "lib/explore")
   ; First calls of reset, a chunk, and a roster check compile on the
   ; hello and the first guest. Do them before the port opens.
   (try (begin

@@ -1,11 +1,17 @@
-; Kept worlds sit on a style × band map. A clear, or the child saying
-; 换一个, may recombine two of them into one new biome. The result still
-; has to pass edsl-gate. Nothing here runs on a clock.
+; Kept worlds sit on a style × band map with real quality scores.
+; A clear, or the child saying 换一个, may recombine two of them into
+; one new biome. The result still has to pass edsl-gate.
 (require "std/qd" all:)
 (require "std/evo-core" all:)
 (require "lib/edsl")
 
 (define archive-text (hash))
+(define archive-recent (list))
+(define ARCHIVE-RECENT-CAP 6)
+
+(define (archive-reset-recent!)
+  (set! archive-recent (list))
+  #t)
 
 (define (archive-blank)
   (qd:map-elites
@@ -21,15 +27,163 @@
     ((string=? recipe "mix") 4.0)
     (else 0.0)))
 
+(define (archive-clamp x lo hi)
+  (let ((v (exact->inexact (if (number? x) x 0.0))))
+    (cond
+      ((< v lo) lo)
+      ((> v hi) hi)
+      (else v))))
+
+(define (archive-abs x)
+  (let ((v (exact->inexact (if (number? x) x 0.0))))
+    (if (< v 0.0) (- 0.0 v) v)))
+
+(define (archive-rgb-luma xs)
+  (if (and (pair? xs) (pair? (cdr xs)) (pair? (cdr (cdr xs))))
+    (edsl-luma (car xs) (car (cdr xs)) (car (cdr (cdr xs))))
+    0.5))
+
+(define (archive-rgb-chroma xs)
+  (if (and (pair? xs) (pair? (cdr xs)) (pair? (cdr (cdr xs))))
+    (let* ((r (exact->inexact (car xs)))
+           (g (exact->inexact (car (cdr xs))))
+           (b (exact->inexact (car (cdr (cdr xs)))))
+           (hi (max r (max g b)))
+           (lo (min r (min g b))))
+      (- hi lo))
+    0.0))
+
+(define (archive-rgb-dist a b)
+  (if (and (pair? a) (pair? (cdr a)) (pair? (cdr (cdr a)))
+           (pair? b) (pair? (cdr b)) (pair? (cdr (cdr b))))
+    (/ (+ (archive-abs (- (car a) (car b)))
+          (archive-abs (- (car (cdr a)) (car (cdr (cdr b)))))
+          (archive-abs (- (car (cdr (cdr a))) (car (cdr (cdr b))))))
+       3.0)
+    0.5))
+
+(define (archive-sky-horizon sky)
+  (if (and (pair? sky) (pair? (cdr sky)) (pair? (cdr (cdr sky)))
+           (pair? (cdr (cdr (cdr sky))))
+           (pair? (cdr (cdr (cdr (cdr sky)))))
+           (pair? (cdr (cdr (cdr (cdr (cdr sky)))))))
+    (cdr (cdr (cdr sky)))
+    sky))
+
+; Visual readability & contrast score in [0, 1].
+(define (archive-contrast-score found)
+  (let* ((rd (hash-ref found "road" (list 0.4 0.4 0.4)))
+         (gd (hash-ref found "ground" (list 0.2 0.5 0.2)))
+         (cb (hash-ref found "curb" (list 0.8 0.8 0.8)))
+         (sk (hash-ref found "sky" (list 0.4 0.6 0.9 0.8 0.9 1.0)))
+         (hz (archive-sky-horizon sk))
+         (d-rg (archive-abs (- (archive-rgb-luma rd) (archive-rgb-luma gd))))
+         (d-rc (archive-abs (- (archive-rgb-luma rd) (archive-rgb-luma cb))))
+         (d-sh (archive-abs (- (archive-rgb-luma sk) (archive-rgb-luma hz))))
+         (s-rg (archive-clamp (/ d-rg 0.30) 0.0 1.0))
+         (s-rc (archive-clamp (/ d-rc 0.28) 0.0 1.0))
+         (s-sh (archive-clamp (/ d-sh 0.22) 0.0 1.0)))
+    (+ (* 0.48 s-rg) (* 0.32 s-rc) (* 0.20 s-sh))))
+
+; Color harmony & atmospheric depth score in [0, 1].
+(define (archive-harmony-score found)
+  (let* ((sk (hash-ref found "sky" (list 0.4 0.6 0.9 0.8 0.9 1.0)))
+         (gd (hash-ref found "ground" (list 0.2 0.5 0.2)))
+         (lt (exact->inexact (hash-ref found "light" 0.8)))
+         (md (exact->inexact (hash-ref found "mood" 0.5)))
+         (c-sky (archive-rgb-chroma sk))
+         (c-gnd (archive-rgb-chroma gd))
+         ; Sweet spot chroma ~0.25-0.65, light ~0.55-0.95
+         (s-sky (- 1.0 (archive-clamp (/ (archive-abs (- c-sky 0.42)) 0.55) 0.0 1.0)))
+         (s-gnd (- 1.0 (archive-clamp (/ (archive-abs (- c-gnd 0.32)) 0.50) 0.0 1.0)))
+         (s-lt (- 1.0 (archive-clamp (/ (archive-abs (- lt 0.78)) 0.45) 0.0 1.0)))
+         (s-md (- 1.0 (archive-clamp (/ (archive-abs (- md 0.58)) 0.60) 0.0 1.0))))
+    (+ (* 0.35 s-sky) (* 0.25 s-gnd) (* 0.25 s-lt) (* 0.15 s-md))))
+
+; Budget & prop/particle readability micro-eval in [0, 1].
+(define (archive-budget-score found)
+  (let* ((cost (exact->inexact (hash-ref found "cost" 40.0)))
+         (ratio (/ cost EDSL-BUDGET))
+         (props (hash-ref found "props" (list)))
+         (nprops (if (pair? props) (length props) 0))
+         (pamt (exact->inexact (hash-ref found "pamt" 0.16)))
+         (pk (hash-ref found "particles" "none"))
+         (s-cost (- 1.0 (archive-clamp (/ (archive-abs (- ratio 0.48)) 0.52) 0.0 1.0)))
+         (s-prop (archive-clamp (/ (exact->inexact nprops) 3.0) 0.15 1.0))
+         (s-part (if (string=? pk "none")
+                   0.45
+                   (- 1.0 (archive-clamp (/ (archive-abs (- pamt 0.22)) 0.40) 0.0 1.0)))))
+    (+ (* 0.45 s-cost) (* 0.35 s-prop) (* 0.20 s-part))))
+
+; Feature distance between two checked biome specs in [0, 1].
+(define (archive-spec-distance a b)
+  (let* ((d-sky (archive-rgb-dist (hash-ref a "sky" (list 0.5 0.5 0.5))
+                                  (hash-ref b "sky" (list 0.5 0.5 0.5))))
+         (d-gnd (archive-rgb-dist (hash-ref a "ground" (list 0.5 0.5 0.5))
+                                  (hash-ref b "ground" (list 0.5 0.5 0.5))))
+         (d-surf (if (string=? (hash-ref a "surface" "") (hash-ref b "surface" "")) 0.0 1.0))
+         (d-body (if (string=? (hash-ref a "body" "") (hash-ref b "body" "")) 0.0 1.0))
+         (d-part (if (string=? (hash-ref a "particles" "") (hash-ref b "particles" "")) 0.0 1.0))
+         (d-mood (archive-abs (- (exact->inexact (hash-ref a "mood" 0.5))
+                                 (exact->inexact (hash-ref b "mood" 0.5))))))
+    (archive-clamp (+ (* 0.28 d-sky) (* 0.22 d-gnd) (* 0.18 d-surf)
+                      (* 0.10 d-body) (* 0.12 d-part) (* 0.10 d-mood))
+                   0.0 1.0)))
+
+; Minimum distance to recent worlds (novelty in [0, 1]; 0.85 when no history).
+(define (archive-novelty-score found recent)
+  (if (or (not (pair? recent)) (null? recent))
+    0.85
+    (let loop ((xs recent) (best 1.0))
+      (if (or (not (pair? xs)) (null? xs))
+        (archive-clamp best 0.0 1.0)
+        (let ((d (archive-spec-distance found (car xs))))
+          (loop (cdr xs) (if (< d best) d best)))))))
+
+; Composite real quality score in [0.05, 0.99] for a checked biome hash.
+(define (archive-quality found . rest)
+  (if (or (not (hash? found)) (not (hash-ref found "ok" #f)))
+    0.0
+    (let* ((recent (if (pair? rest) (car rest) archive-recent))
+           (c (archive-contrast-score found))
+           (h (archive-harmony-score found))
+           (b (archive-budget-score found))
+           (n (archive-novelty-score found recent))
+           (raw (+ (* 0.34 c) (* 0.24 h) (* 0.20 b) (* 0.22 n))))
+      (archive-clamp raw 0.05 0.99))))
+
+(define (archive-quality-of form . rest)
+  (let ((found (if (string? form) (edsl-check form) #f)))
+    (if (and (hash? found) (hash-ref found "ok" #f))
+      (archive-quality found (if (pair? rest) (car rest) archive-recent))
+      0.0)))
+
+(define (archive-take-n xs n)
+  (let loop ((ys xs) (k n) (acc (list)))
+    (if (or (<= k 0) (not (pair? ys)) (null? ys))
+      (reverse acc)
+      (loop (cdr ys) (- k 1) (cons (car ys) acc)))))
+
+(define (archive-note-recent! form)
+  (let ((found (if (hash? form) form (if (string? form) (edsl-check form) #f))))
+    (if (and (hash? found) (hash-ref found "ok" #f))
+      (begin
+        (set! archive-recent
+          (archive-take-n (cons found archive-recent) ARCHIVE-RECENT-CAP))
+        #t)
+      #f)))
+
 (define (archive-keep! m form band)
   (let ((found (if (string? form) (edsl-check form) #f)))
     (if (or (not (hash? found)) (not (hash-ref found "ok" #f)) (not (hash? m)))
       #f
-      (let ((id (hash-ref found "id" "")))
+      (let* ((id (hash-ref found "id" ""))
+             (score (archive-quality found archive-recent)))
         (hash-set! archive-text id form)
+        (archive-note-recent! found)
         (qd:insert! m
                     (evo:candidate form (hash "id" id "target" "biome-form" "genome" form))
-                    1.0
+                    score
                     (list (archive-style (hash-ref found "recipe" "garden"))
                           (exact->inexact (if (number? band) band 0))))))))
 
@@ -112,6 +266,35 @@
       " (props" (archive-props (hash-ref b "props")) ")"
       " (recipe mix))")))
 
+; Seeded recombination + light atmospheric mutation for multi-candidate search.
+(define (archive-cross-seeded fa fb seed)
+  (let* ((s (if (number? seed) (floor (exact->inexact seed)) 0))
+         (flip (= (modulo (+ s (string-length (hash-ref fa "id" "a"))) 2) 1))
+         (sky (if flip fb fa))
+         (place (if flip fa fb))
+         (widx (modulo (+ (archive-salt fa fb) s) (length archive-weathers)))
+         (kind (list-ref archive-weathers widx))
+         (base-pamt (exact->inexact (hash-ref place "pamt" 0.16)))
+         (pamt (archive-clamp (+ base-pamt (* (- (modulo s 5) 2) 0.02)) 0.08 0.42))
+         (base-lt (exact->inexact (hash-ref sky "light" 0.8)))
+         (lt (archive-clamp (+ base-lt (* (- (modulo s 3) 1) 0.04)) 0.55 0.96))
+         (base-md (exact->inexact (hash-ref sky "mood" 0.5)))
+         (md (archive-clamp (+ base-md (* (- (modulo (+ s 1) 3) 1) 0.05)) 0.18 0.92)))
+    (string-append
+      "(biome grown (label Grown)"
+      " (sky" (archive-nums (hash-ref sky "sky")) ")"
+      " (fog" (archive-nums (hash-ref place "fog")) ")"
+      " (body " (hash-ref sky "body" "sun") ")"
+      " (road" (archive-nums (hash-ref place "road")) ")"
+      " (curb" (archive-nums (hash-ref place "curb")) ")"
+      " (ground" (archive-nums (hash-ref place "ground")) ")"
+      " (surface " (hash-ref place "surface" "grass") ")"
+      " (light " (edsl-2 lt) ")"
+      " (mood " (edsl-2 md) ")"
+      " (particles " kind " " (edsl-2 pamt) ")"
+      " (props" (archive-props (hash-ref place "props")) ")"
+      " (recipe mix))")))
+
 ; Two elites use the first two, which is what a young archive holds.
 ; A longer map picks another pair so a later child is not that same cross.
 (define *archive-pair-step* 0)
@@ -134,6 +317,73 @@
   (let ((picked (archive-pair-at elites *archive-pair-step*)))
     (set! *archive-pair-step* (+ *archive-pair-step* 1))
     picked))
+
+(define (archive-sort-desc rows)
+  (let insert-all ((xs rows) (acc (list)))
+    (if (or (not (pair? xs)) (null? xs))
+      acc
+      (let* ((item (car xs))
+             (sc (hash-ref item "score" 0.0)))
+        (let place ((ys acc) (head (list)))
+          (if (or (not (pair? ys)) (null? ys)
+                  (>= sc (hash-ref (car ys) "score" 0.0)))
+            (insert-all (cdr xs) (append (reverse head) (cons item ys)))
+            (place (cdr ys) (cons (car ys) head))))))))
+
+(define (archive-forms-from-map m)
+  (let ((elites (if (hash? m) (qd:elites m) (list))))
+    (let loop ((xs elites) (out (list)))
+      (if (or (not (pair? xs)) (null? xs))
+        (reverse out)
+        (let* ((e (car xs))
+               (id (hash-ref e "id" ""))
+               (txt (hash-ref archive-text id (hash-ref e "genome" #f))))
+          (loop (cdr xs) (if (string? txt) (cons txt out) out)))))))
+
+; Batch recombine & score from a list of parent biome forms.
+; Returns scored candidate hashes sorted descending by real quality score.
+(define (archive-batch-forms forms count seed . rest)
+  (let* ((recent (if (pair? rest) (car rest) archive-recent))
+         (n (if (pair? forms) (length forms) 0))
+         (limit (max 1 (min 16 (if (number? count) (floor (exact->inexact count)) 4))))
+         (s0 (if (number? seed) (floor (exact->inexact seed)) 0)))
+    (if (< n 2)
+      (list)
+      (let loop ((k 0) (seen (list)) (out (list)))
+        (if (>= k limit)
+          (archive-sort-desc out)
+          (let* ((i (modulo (+ s0 k) n))
+                 (stride (+ 1 (modulo (+ (quotient (+ s0 k) n) k) (max 1 (- n 1)))))
+                 (j (modulo (+ i stride) n))
+                 (j2 (if (= i j) (modulo (+ i 1) n) j))
+                 (a (list-ref forms i))
+                 (b (list-ref forms j2)))
+            (if (or (not (string? a)) (not (string? b)) (string=? a b))
+              (loop (+ k 1) seen out)
+              (let ((fa (edsl-check a)) (fb (edsl-check b)))
+                (if (or (not (hash-ref fa "ok" #f)) (not (hash-ref fb "ok" #f)))
+                  (loop (+ k 1) seen out)
+                  (let* ((cand (let ((c0 (archive-cross-seeded fa fb (+ s0 (* k 7)))))
+                                 (if (archive-fresh? c0 a b)
+                                   c0
+                                   (let ((c1 (archive-rich fa fb)))
+                                     (if (archive-fresh? c1 a b)
+                                       c1
+                                       (let ((c2 (archive-emit fa fb)))
+                                         (if (archive-fresh? c2 a b) c2 #f)))))))
+                         (fc (if (string? cand) (edsl-check cand) #f)))
+                    (if (and (string? cand) (hash? fc) (hash-ref fc "ok" #f)
+                             (not (member cand seen)))
+                      (let ((sc (archive-quality fc recent))
+                            (nov (archive-novelty-score fc recent))
+                            (con (archive-contrast-score fc)))
+                        (loop (+ k 1)
+                              (cons cand seen)
+                              (cons (hash "form" cand "score" sc
+                                          "novelty" nov "contrast" con
+                                          "id" (hash-ref fc "id" "grown"))
+                                    out)))
+                      (loop (+ k 1) seen out))))))))))))
 
 (define (archive-child m)
   (let ((elites (if (hash? m) (qd:elites m) (list))))

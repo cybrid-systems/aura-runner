@@ -244,6 +244,19 @@
     (reply (hash "op" "work-reply" "kind" "pals-tell" "id" id "ok" #t
                  "ms" (- (monotonic-ms) t0)))))
 
+
+(define (explore-do msg)
+  (require "lib/archive")
+  (let* ((t0 (monotonic-ms))
+         (id (hash-ref msg "id" ""))
+         (forms0 (hash-ref msg "forms" (list)))
+         (forms (if (pair? forms0) forms0 (list)))
+         (count (hash-ref msg "count" 4))
+         (seed (hash-ref msg "seed" 0))
+         (rows (try (archive-batch-forms forms count seed) (catch (e) (list)))))
+    (reply (hash "op" "work-reply" "kind" "explore" "id" id
+                 "ok" #t "rows" rows "ms" (- (monotonic-ms) t0)))))
+
 (define (gate-do msg)
   (let* ((t0 (monotonic-ms))
          (form (hash-ref msg "form" ""))
@@ -281,6 +294,7 @@
           ((string=? kind "law") (law-do msg))
           ((string=? kind "thing") (thing-do msg))
           ((string=? kind "archive") (archive-do msg))
+          ((string=? kind "explore") (explore-do msg))
           ((string=? kind "world") (world-do msg))
           ((string=? kind "gate") (gate-do msg))
           ((string=? kind "roster") (roster-do msg))

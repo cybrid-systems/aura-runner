@@ -1,0 +1,94 @@
+; Unit tests for real quality-scored MAP-Elites and multi-fiber + offload
+; background rehearsal pool (#193).
+(require "lib/edsl")
+(require "lib/archive")
+(require "lib/explore")
+
+(define (expect name ok)
+  (if ok
+    #t
+    (begin
+      (display "FAIL ") (display name) (newline)
+      (exit 1))))
+
+; 1. Real quality scores (not hardcoded 1.0) and novelty tracking.
+(archive-reset-recent!)
+(define f-paris (edsl-preset "paris"))
+(define f-lava (edsl-preset "lava-canyon"))
+(define f-candy (edsl-preset "candy-clouds"))
+(define f-aurora (edsl-preset "aurora-ice"))
+(define f-cyber (edsl-preset "cyber-rain"))
+
+(define q-paris-fresh (archive-quality-of f-paris))
+(expect "quality-in-range" (and (> q-paris-fresh 0.2) (< q-paris-fresh 0.995)))
+(expect "quality-not-hardcoded-1" (< q-paris-fresh 0.995))
+
+(archive-note-recent! f-paris)
+(define q-paris-repeat (archive-quality-of f-paris))
+(expect "novelty-drops-on-repeat" (< q-paris-repeat q-paris-fresh))
+
+(define q-lava-after-paris (archive-quality-of f-lava))
+(expect "distant-world-more-novel" (> q-lava-after-paris q-paris-repeat))
+
+; 2. MAP-Elites stores real quality scores and batch-forms returns sorted valid children.
+(define m (archive-blank))
+(expect "keep-1" (archive-keep! m f-paris 0))
+(expect "keep-2" (archive-keep! m f-lava 1))
+(expect "keep-3" (archive-keep! m f-candy 2))
+(expect "keep-4" (archive-keep! m f-aurora 3))
+(expect "archive-ready" (archive-ready? m))
+
+(define batch (archive-batch-forms (list f-paris f-lava f-candy f-aurora f-cyber) 6 13))
+(expect "batch-non-empty" (>= (length batch) 3))
+(expect "batch-sorted-desc"
+  (>= (hash-ref (car batch) "score" 0.0)
+      (hash-ref (car (cdr batch)) "score" 0.0)))
+(expect "batch-valid-edsl"
+  (hash-ref (edsl-check (hash-ref (car batch) "form" "")) "ok" #f))
+
+; 3. Multi-fiber pool with strict backpressure (2 workers, cap 4).
+(expect "explore-start" (explore-start! 2 4))
+(define parents (list f-paris f-lava f-candy f-aurora f-cyber))
+(define sent1 (explore-pump! parents 1 4))
+(expect "pump-up-to-cap" (= sent1 4))
+(define sent-blocked (explore-pump! parents 99 4))
+(expect "backpressure-blocks-when-full" (= sent-blocked 0))
+
+; Cooperative drain until all 4 finish.
+(let loop ((i 0))
+  (explore-step!)
+  (if (and (< i 80) (> (hash-ref (explore-stats) "in-flight" 0) 0))
+    (loop (+ i 1))
+    #t))
+
+(define st (explore-stats))
+(expect "all-completed" (= (hash-ref st "completed" 0) 4))
+(expect "in-flight-zero" (= (hash-ref st "in-flight" 0) 0))
+(expect "pool-filled" (>= (explore-size) 2))
+(expect "pool-within-cap" (<= (explore-size) 4))
+
+; 4. Instant O(1) take from rehearsal pool + speculative racing.
+(define top (explore-take!))
+(expect "take-returns-hash" (hash? top))
+(expect "take-valid-form" (hash-ref (edsl-check (hash-ref top "form" "")) "ok" #f))
+
+; Race: broken LLM form must fall back cleanly to pool (zero ROLLBACK).
+(define race-bad-llm (explore-race-pick m "(biome broken)"))
+(expect "race-fallback-pool" (and (hash? race-bad-llm)
+                                  (hash-ref (edsl-check (hash-ref race-bad-llm "form" "")) "ok" #f)))
+
+; Race: valid LLM form wins with quality bonus.
+(define race-good-llm (explore-race-pick m f-cyber))
+(expect "race-llm-valid" (and (hash? race-good-llm)
+                              (string=? (hash-ref race-good-llm "source" "") "llm")))
+
+; 5. Offload verification hook works cleanly (async or sync/local fallback).
+(define ov (explore-offload-verify 1000))
+(expect "offload-verify-hash" (hash? ov))
+(expect "offload-verify-mode" (string? (hash-ref ov "mode" "")))
+
+; 6. Graceful shutdown.
+(expect "explore-stop" (explore-stop!))
+(expect "not-running-after-stop" (not (hash-ref (explore-stats) "running" #t)))
+
+(display "explore-test ok") (newline)

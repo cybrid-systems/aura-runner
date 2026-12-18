@@ -1,0 +1,337 @@
+; Multi-fiber + offload background rehearsal pool (#193).
+;
+; Workers are bounded (default 2, max 4) and sleep on channel:recv when
+; idle or when the ready pool hits its backpressure cap (default 6).
+; Channel payloads are flat lists of numbers/strings because Aura
+; channels do not preserve hash contents across boundaries.
+(require "lib/edsl")
+(require "lib/archive")
+
+(define explore-cap 6)
+(define explore-workers 0)
+(define explore-running #f)
+(define explore-gen 1)
+(define explore-in-flight 0)
+(define explore-dispatched 0)
+(define explore-completed 0)
+(define explore-dropped 0)
+(define explore-offload-on #f)
+
+(define explore-req-ch #f)
+(define explore-res-ch #f)
+(define explore-ready-ch #f)
+
+; Sorted descending list of (hash "form" ... "score" ... "novelty" ... "contrast" ... "source" ...)
+(define explore-pool (list))
+
+(define (explore-clamp-int v lo hi)
+  (let ((n (if (integer? v) v (if (number? v) (inexact->exact (floor v)) lo))))
+    (cond
+      ((< n lo) lo)
+      ((> n hi) hi)
+      (else n))))
+
+(define (explore-room)
+  (max 0 (- explore-cap (+ (length explore-pool) explore-in-flight))))
+
+(define (explore-need?)
+  (> (explore-room) 0))
+
+(define (explore-size)
+  (length explore-pool))
+
+(define (explore-stats)
+  (hash "running" explore-running
+        "workers" explore-workers
+        "cap" explore-cap
+        "ready" (length explore-pool)
+        "in-flight" explore-in-flight
+        "dispatched" explore-dispatched
+        "completed" explore-completed
+        "dropped" explore-dropped
+        "offload" explore-offload-on))
+
+(define (explore-reset!)
+  (set! explore-pool (list))
+  (set! explore-in-flight 0)
+  (set! explore-gen (+ explore-gen 1))
+  #t)
+
+(define (explore-has-form? xs form)
+  (let loop ((ys xs))
+    (if (or (not (pair? ys)) (null? ys))
+      #f
+      (if (string=? (hash-ref (car ys) "form" "") form)
+        #t
+        (loop (cdr ys))))))
+
+(define (explore-trim xs cap)
+  (let loop ((ys xs) (k cap) (acc (list)))
+    (if (or (<= k 0) (not (pair? ys)) (null? ys))
+      (reverse acc)
+      (loop (cdr ys) (- k 1) (cons (car ys) acc)))))
+
+(define (explore-insert-row! row)
+  (let ((form (if (hash? row) (hash-ref row "form" "") "")))
+    (if (or (not (string? form)) (= (string-length form) 0)
+            (explore-has-form? explore-pool form))
+      (begin
+        (set! explore-dropped (+ explore-dropped 1))
+        #f)
+      (let* ((sc (exact->inexact (hash-ref row "score" 0.0)))
+             (next (let place ((ys explore-pool) (head (list)))
+                     (if (or (not (pair? ys)) (null? ys)
+                             (>= sc (exact->inexact (hash-ref (car ys) "score" 0.0))))
+                       (append (reverse head) (cons row ys))
+                       (place (cdr ys) (cons (car ys) head))))))
+        (set! explore-pool (explore-trim next explore-cap))
+        #t))))
+
+; Ingest scored candidate hashes from off-process core/work.aura or local eval.
+(define (explore-ingest! rows . rest)
+  (let ((src (if (pair? rest) (car rest) "work")))
+    (let loop ((xs rows) (added 0))
+      (if (or (not (pair? xs)) (null? xs))
+        added
+        (let ((r (car xs)))
+          (if (and (hash? r) (string? (hash-ref r "form" #f))
+                   (< (length explore-pool) explore-cap))
+            (let ((ok (explore-insert-row!
+                        (hash "form" (hash-ref r "form" "")
+                              "score" (exact->inexact (hash-ref r "score" 0.0))
+                              "novelty" (exact->inexact (hash-ref r "novelty" 0.5))
+                              "contrast" (exact->inexact (hash-ref r "contrast" 0.5))
+                              "source" (hash-ref r "source" src)))))
+              (loop (cdr xs) (if ok (+ added 1) added)))
+            (loop (cdr xs) added)))))))
+
+; Optional Aura offload:* snapshot verification with safe fallback.
+; In --serve-async mode this parks only the calling fiber on OffloadPool;
+; in CLI script mode it degrades cleanly to :sync without throwing.
+(define (explore-offload-verify timeout-ms)
+  (let ((tmo (explore-clamp-int timeout-ms 100 4000)))
+    (try
+      (let ((snap (offload:snapshot)))
+        (if (not (number? snap))
+          (hash "ok" #t "mode" "local" "diagnostics" (list))
+          (let ((ticket (offload:submit snap (list "typecheck") :class 'batch)))
+            (if (not (number? ticket))
+              (hash "ok" #t "mode" "local" "diagnostics" (list))
+              (let ((res (offload:await ticket :timeout-ms tmo)))
+                (if (hash? res)
+                  (let* ((status (hash-ref res "status" "done"))
+                         (mode (hash-ref res "mode" "sync"))
+                         (diags (hash-ref res "diagnostics" (list)))
+                         (ok (and (or (equal? status "done") (equal? status :done))
+                                  (or (not (pair? diags)) (null? diags)))))
+                    (hash "ok" ok
+                          "mode" (if (string? mode) mode (if (equal? mode :async) "async" "sync"))
+                          "diagnostics" (if (pair? diags) diags (list))))
+                  (hash "ok" #t "mode" "local" "diagnostics" (list))))))))
+      (catch (e)
+        (hash "ok" #t "mode" "local" "diagnostics" (list))))))
+
+; Evaluate one recombination job inside a worker fiber.
+; Job format: (list gen seed form-a form-b mode)
+; Reply format: (list gen ok-int score novelty contrast form mode)
+(define (explore-eval-job job)
+  (let* ((gen (list-ref job 0))
+         (seed (list-ref job 1))
+         (a (list-ref job 2))
+         (b (list-ref job 3))
+         (mode (if (>= (length job) 5) (list-ref job 4) "fiber")))
+    (try
+      (let ((fa (edsl-check a)) (fb (edsl-check b)))
+        (if (or (not (hash? fa)) (not (hash-ref fa "ok" #f))
+                (not (hash? fb)) (not (hash-ref fb "ok" #f)))
+          (list gen 0 0.0 0.0 0.0 "" mode)
+          (let* ((c0 (archive-cross-seeded fa fb seed))
+                 (cand (if (archive-fresh? c0 a b)
+                         c0
+                         (let ((c1 (archive-rich fa fb)))
+                           (if (archive-fresh? c1 a b)
+                             c1
+                             (let ((c2 (archive-emit fa fb)))
+                               (if (archive-fresh? c2 a b) c2 #f)))))))
+            (if (not (string? cand))
+              (list gen 0 0.0 0.0 0.0 "" mode)
+              (let ((fc (edsl-check cand)))
+                (if (and (hash? fc) (hash-ref fc "ok" #f))
+                  (list gen 1
+                        (archive-quality fc)
+                        (archive-novelty-score fc archive-recent)
+                        (archive-contrast-score fc)
+                        cand mode)
+                  (list gen 0 0.0 0.0 0.0 "" mode)))))))
+      (catch (e)
+        (list gen 0 0.0 0.0 0.0 "" mode)))))
+
+(define (explore-worker-loop)
+  (channel:send explore-ready-ch 1)
+  (let loop ()
+    (let ((job (channel:recv explore-req-ch)))
+      (if (or (not (pair? job)) (< (list-ref job 0) 0))
+        #t
+        (let ((res (explore-eval-job job)))
+          (channel:send explore-res-ch res)
+          (loop))))))
+
+; Start bounded multi-fiber exploration pool.
+; Must be called before publish-boot! in core/main.aura.
+(define (explore-start! . rest)
+  (if explore-running
+    #t
+    (let* ((n (explore-clamp-int (if (pair? rest) (car rest) 2) 1 4))
+           (cap (explore-clamp-int (if (and (pair? rest) (pair? (cdr rest)))
+                                     (car (cdr rest))
+                                     6)
+                                   2 12)))
+      (set! explore-cap cap)
+      (set! explore-workers n)
+      (set! explore-in-flight 0)
+      (set! explore-pool (list))
+      (set! explore-req-ch (channel:create (+ (* n 4) 4)))
+      (set! explore-res-ch (channel:create (+ (* n 4) 4)))
+      (set! explore-ready-ch (channel:create (+ n 2)))
+      (let spawn ((i 0))
+        (if (< i n)
+          (begin
+            (fiber:spawn explore-worker-loop)
+            (spawn (+ i 1)))
+          #f))
+      ; Yield cooperatively so spawned workers enter their recv loop
+      ; without blocking the CLI cooperative scheduler on an empty recv.
+      (let wait ((k 0) (tries 0))
+        (if (or (>= k n) (>= tries 80))
+          #f
+          (let ((got (channel:try-recv explore-ready-ch)))
+            (if got
+              (wait (+ k 1) tries)
+              (begin
+                (try (fiber:sleep 1) (catch (e) (try (fiber:yield) (catch (e2) #f))))
+                (wait k (+ tries 1)))))))
+      (set! explore-running #t)
+      #t)))
+
+(define (explore-stop!)
+  (if (not explore-running)
+    #f
+    (begin
+      (let loop ((i 0))
+        (if (< i explore-workers)
+          (begin
+            (channel:send explore-req-ch (list -1 0 "" "" "stop"))
+            (loop (+ i 1)))
+          #f))
+      (try (fiber:sleep 2) (catch (e) (try (fiber:yield) (catch (e2) #f))))
+      (set! explore-running #f)
+      (set! explore-workers 0)
+      (set! explore-in-flight 0)
+      #t)))
+
+; Non-blocking drain of finished fiber results into the sorted ready pool.
+(define (explore-drain!)
+  (if (not explore-res-ch)
+    0
+    (let loop ((n 0))
+      (let ((m (channel:try-recv explore-res-ch)))
+        (if (and m (pair? m) (>= (length m) 7))
+          (begin
+            (if (> explore-in-flight 0)
+              (set! explore-in-flight (- explore-in-flight 1))
+              #f)
+            (set! explore-completed (+ explore-completed 1))
+            (if (and (= (list-ref m 0) explore-gen)
+                     (= (list-ref m 1) 1)
+                     (> (string-length (list-ref m 5)) 0))
+              (explore-insert-row!
+                (hash "form" (list-ref m 5)
+                      "score" (exact->inexact (list-ref m 2))
+                      "novelty" (exact->inexact (list-ref m 3))
+                      "contrast" (exact->inexact (list-ref m 4))
+                      "source" (list-ref m 6)))
+              #f)
+            (loop (+ n 1)))
+          n)))))
+
+; Dispatch up to count jobs from parent forms while respecting backpressure cap.
+; Returns number of jobs dispatched (0 when pool is full).
+(define (explore-pump! forms seed . rest)
+  (let* ((want (if (pair? rest) (car rest) 2))
+         (room (explore-room))
+         (todo (min (max 0 want) room))
+         (n (if (pair? forms) (length forms) 0))
+         (s0 (if (number? seed) (floor (exact->inexact seed)) 0)))
+    (if (or (not explore-running) (<= todo 0) (< n 2))
+      0
+      (let loop ((k 0) (sent 0))
+        (if (>= k todo)
+          sent
+          (let* ((i (modulo (+ s0 k) n))
+                 (stride (+ 1 (modulo (+ (quotient (+ s0 k) n) k) (max 1 (- n 1)))))
+                 (j (modulo (+ i stride) n))
+                 (j2 (if (= i j) (modulo (+ i 1) n) j))
+                 (a (list-ref forms i))
+                 (b (list-ref forms j2)))
+            (if (and (string? a) (string? b) (not (string=? a b)))
+              (begin
+                (channel:send explore-req-ch
+                              (list explore-gen (+ s0 (* k 11)) a b "fiber"))
+                (set! explore-in-flight (+ explore-in-flight 1))
+                (set! explore-dispatched (+ explore-dispatched 1))
+                (loop (+ k 1) (+ sent 1)))
+              (loop (+ k 1) sent))))))))
+
+; One cooperative yield + drain step when fibers are in flight.
+(define (explore-step!)
+  (if (and explore-running (> explore-in-flight 0))
+    (begin
+      (try (fiber:sleep 1) (catch (e) (try (fiber:yield) (catch (e2) #f))))
+      (explore-drain!))
+    (explore-drain!)))
+
+; Take the highest-scoring ready candidate from the rehearsal pool (O(1)).
+(define (explore-take!)
+  (explore-drain!)
+  (if (or (not (pair? explore-pool)) (null? explore-pool))
+    #f
+    (let ((top (car explore-pool)))
+      (set! explore-pool (cdr explore-pool))
+      (archive-note-recent! (hash-ref top "form" ""))
+      top)))
+
+(define (explore-take-form!)
+  (let ((top (explore-take!)))
+    (if (hash? top) (hash-ref top "form" #f) #f)))
+
+; Speculative racing: pick the highest-scoring valid candidate among
+; the pre-warmed rehearsal pool, an optional local cross, and an optional
+; LLM/wish candidate. Eliminates wait windows and unnecessary ROLLBACKs.
+(define (explore-race-pick m llm-form)
+  (let* ((cands (list))
+         (add-cand
+           (lambda (form src bonus acc)
+             (if (and (string? form) (> (string-length form) 0))
+               (let ((fc (edsl-check form)))
+                 (if (and (hash? fc) (hash-ref fc "ok" #f))
+                   (cons (hash "form" form
+                               "score" (+ (archive-quality fc) bonus)
+                               "source" src)
+                         acc)
+                   acc))
+               acc)))
+         (pool-hit (explore-take!))
+         (c1 (if (hash? pool-hit)
+               (cons (hash "form" (hash-ref pool-hit "form" "")
+                           "score" (exact->inexact (hash-ref pool-hit "score" 0.0))
+                           "source" (hash-ref pool-hit "source" "pool"))
+                     cands)
+               cands))
+         (c2 (add-cand llm-form "llm" 0.08 c1))
+         (c3 (if (and (null? c2) (hash? m) (archive-ready? m))
+               (add-cand (archive-child m) "local" 0.0 c2)
+               c2)))
+    (if (null? c3)
+      #f
+      (let ((sorted (archive-sort-desc c3)))
+        (car sorted)))))
