@@ -1,7 +1,8 @@
 import { contrastInk, paintGrade, toLinear, toSrgb } from "./grade.mjs";
 import { skyAt } from "./sky.mjs";
 import { dressView } from "./dress.mjs";
-import { acceptHeroSpec, drawHero3D, resolveHeroLook } from "./hero.mjs";
+import { acceptHeroSpec, drawHero3D, heroPoseSnapshot, resolveHeroLook } from "./hero.mjs";
+import { classifyLanding } from "./cue.mjs";
 import { protoFor } from "./prototypes.mjs";
 
 // The smallest city face is three cubes. Medium and High add one contact
@@ -2704,6 +2705,13 @@ export function createRenderer(canvas, hooks) {
   let prevLx = 0;
   let lean = 0;
   let land = 0;
+  let landDip = 0.1;
+  let nearArcLife = 0;
+  let nearArcSide = 0;
+  let slideMarkT = 0;
+  const PRINT_MAX = 16;
+  const prints = new Float32Array(PRINT_MAX * 9);
+  let printHead = 0;
   let pulse = 0;
   let prevSpeed = 5;
   let prevG = 32;
@@ -2818,6 +2826,33 @@ export function createRenderer(canvas, hooks) {
   }
 
   // tint 0 keeps the garden mix. 1 blossom, 2 apple, 3 star, 4 gem.
+  function printLimit() {
+    if (activeProfile.tier === "low") return 0;
+    return activeProfile.tier === "medium" ? 8 : PRINT_MAX;
+  }
+  function addPrint(x, y, z, psi, sx, sz, maxLife, kind) {
+    const cap = printLimit();
+    if (cap <= 0) return;
+    const slot = (printHead % cap) * 9;
+    printHead = (printHead + 1) % cap;
+    prints[slot] = x;
+    prints[slot + 1] = y;
+    prints[slot + 2] = z;
+    prints[slot + 3] = psi;
+    prints[slot + 4] = sx;
+    prints[slot + 5] = sz;
+    prints[slot + 6] = maxLife;
+    prints[slot + 7] = maxLife;
+    prints[slot + 8] = kind;
+  }
+  function printLook(surface, kind) {
+    const s = typeof surface === "string" ? surface : "";
+    if (s === "ice") return { rgb: [0.76, 0.94, 1.0], emit: kind ? 0.32 : 0.22, rough: 0.25 };
+    if (s === "lava") return { rgb: [1.0, 0.44, 0.16], emit: kind ? 0.72 : 0.55, rough: 0.35 };
+    if (s === "sand" || s === "dust") return { rgb: [0.58, 0.44, 0.28], emit: 0.0, rough: 0.92 };
+    if (s === "wood" || s === "plank") return { rgb: [0.34, 0.23, 0.14], emit: 0.0, rough: 0.85 };
+    return { rgb: [0.22, 0.26, 0.20], emit: 0.0, rough: 0.88 };
+  }
   function burst(x, y, z, rgb, count, lift, tint = 0, psi = 0) {
     const slots = sparkLimit();
     let left = count;
@@ -3328,8 +3363,14 @@ export function createRenderer(canvas, hooks) {
     const roadPieces = st.pieces;
     const floorDraw = roadHeight(drawS, roadPieces);
     const rel = py - floorDraw;
-    const justLanded = rel <= 0.02 && prevY > 0.18;
-    if (justLanded) land = 1;
+    const justLanded = (rel <= 0.02 && prevY > 0.18) || (Number(st.landImpact) > 0 && rel <= 0.08);
+    const landInfo = justLanded
+      ? classifyLanding(st.landTier === "heavy" ? 13 : st.landTier === "light" ? 4.5 : (Number(st.landImpact) > 0 ? Number(st.landImpact) * 13 : 8.5))
+      : null;
+    if (justLanded && landInfo) {
+      land = Math.max(land, landInfo.intensity);
+      landDip = landInfo.camDip;
+    }
     prevY = rel;
     const lxDelta = px - prevLx;
     prevLx = px;
@@ -3435,7 +3476,7 @@ export function createRenderer(canvas, hooks) {
       camLook = approachExp(camLook, floorLook, followHK, frameDt);
     }
     const floaty = Math.max(0, (32 - grav) * 0.03);
-    const wantY = CAM_EYE_Y + floaty * 0.45 + (rel > 0.4 ? 0.1 : 0) - land * 0.1;
+    const wantY = CAM_EYE_Y + floaty * 0.45 + (rel > 0.4 ? 0.1 : 0) - land * landDip;
     camY = approachExp(camY, wantY, reduced ? 0 : PRESENT.camYK, frameDt);
     const zoomed = zoomPunch(zoomState, frameDt, st.reduced ? null : st.zoom, {
       reduced: !!st.reduced,
@@ -4870,7 +4911,11 @@ export function createRenderer(canvas, hooks) {
       }
     }
     if (st.event === "spring") burst(rx, py + 0.4, rz, pal.spring, 8, 0.08, 0, heading);
-    if (st.near) burst(rx + ax.tx * 0.4, py + 0.7, rz + ax.tz * 0.4, pal.sun, 6, 0.02, 0, heading);
+    if (st.near) {
+      burst(rx + ax.tx * 0.4, py + 0.7, rz + ax.tz * 0.4, pal.sun, 6, 0.02, 0, heading);
+      nearArcLife = 0.22;
+      nearArcSide = Number.isFinite(st.nearSide) ? st.nearSide : 0;
+    }
     if (st.duel === "pass" || st.duel === "ahead") {
       const passed = st.duel === "pass";
       burst(rx + ax.tx * (passed ? 1.1 : -0.4), py + 0.8, rz + ax.tz * (passed ? 1.1 : -0.4),
@@ -4881,16 +4926,23 @@ export function createRenderer(canvas, hooks) {
     if (land > 0.85) burst(rx, floorDraw + 0.15, rz, pal.path, 4, 0.01, 0, heading);
     if (st.reject) burst(rx + ax.tx * 2, 1.6, rz + ax.tz * 2, pal.flower, 10, 0.06, 0, heading);
     if (!reduced && alive && rel <= 0.06) {
-      if (justLanded) puffDust(rx, floorDraw + 0.06, rz, heading, 5, 0.7);
-      else if (speed >= 8) {
-        dustStep++;
-        const every = speed >= 12 ? 3 : 6;
-        if (dustStep >= every) {
-          dustStep = 0;
-          const side = Math.sin((st.time || 0) * 9) > 0 ? 0.14 : -0.14;
-          const foot = sample(drawS, px + side);
-          puffDust(foot.x, floorDraw + 0.05, foot.z, foot.psi, 1, 0.32);
+      if (justLanded && landInfo) {
+        puffDust(rx, floorDraw + 0.06, rz, heading, landInfo.dust, landInfo.dustScale);
+        addPrint(rx, floorDraw + 0.025, rz, heading, 0.26 * (0.7 + landInfo.intensity * 0.5), 0.32 * (0.7 + landInfo.intensity * 0.5), 0.7, 0);
+      } else if (st.slide > 0) {
+        slideMarkT += frameDt;
+        const interval = st.downhill ? 0.042 : 0.068;
+        if (slideMarkT >= interval) {
+          slideMarkT = 0;
+          puffDust(rx, floorDraw + 0.04, rz, heading, st.downhill ? 2 : 1, st.downhill ? 0.38 : 0.26);
+          addPrint(rx, floorDraw + 0.022, rz, heading, 0.24, st.downhill ? 0.62 : 0.46, 0.72, 1);
         }
+      } else {
+        slideMarkT = 0;
+      }
+      if (st.slideEnd) {
+        puffDust(rx, floorDraw + 0.05, rz, heading, 2, 0.36);
+        addPrint(rx, floorDraw + 0.024, rz, heading, 0.28, 0.58, 0.78, 1);
       }
     }
 
@@ -4976,7 +5028,16 @@ export function createRenderer(canvas, hooks) {
           spin,
           vy: portal ? (portal.phase === "falling" ? -7 : portal.phase === "emerge" ? -1.5 : 0) : (st.vy || 0),
           portalPhase: portal ? portal.phase : "",
+          landImpact: Number(st.landImpact) || 0,
+          slideEnd: !!st.slideEnd,
         });
+        const hPose = heroPoseSnapshot();
+        if (!reduced && alive && rel <= 0.06 && !sliding && hPose && hPose.footStrike) {
+          const fSpot = spot(0.06, hPose.footStrike.lat);
+          puffDust(fSpot.x, floorDraw + 0.05, fSpot.z, fSpot.psi, 1, 0.30);
+          addPrint(fSpot.x, floorDraw + 0.024, fSpot.z, fSpot.psi, 0.16, 0.28, 0.65, 0);
+          if (typeof st.onFootStrike === "function") st.onFootStrike(hPose.footStrike);
+        }
       }
       if (!portal || pScale > 0.5) drawGear(spot, heroY, leanLat, sliding, st.time || 0, reduced, st.gear || 1, st.ward == null ? 1 : st.ward, pal, reduced ? 0 : stride, !dressed && !hasEdslCloak && heroLook.style === "lumen");
       // Two pale bodies beside the runner while a fork is on screen.
@@ -5072,6 +5133,31 @@ export function createRenderer(canvas, hooks) {
       const puff = 0.1 + (0.4 - life) * 0.28;
       push(dust[o], Math.max(0.08, dust[o + 1]), dust[o + 2], puff, puff * 0.55, puff, 1, [0.92, 0.78, 0.52], 0.8, 0.14);
       dustN++;
+    }
+    const pCap = printLimit();
+    if (pCap > 0 && !reduced) {
+      for (let i = 0; i < pCap && n < MAX - 8; i++) {
+        const o = i * 9;
+        const life = prints[o + 6];
+        if (life <= 0) continue;
+        prints[o + 6] = life - frameDt;
+        if (prints[o + 6] <= 0) continue;
+        const k = Math.max(0.08, prints[o + 6] / Math.max(0.01, prints[o + 7]));
+        const look = printLook(pal.surface, prints[o + 8]);
+        push(prints[o], prints[o + 1], prints[o + 2], prints[o + 4] * (0.65 + 0.35 * k), 0.018, prints[o + 5] * (0.65 + 0.35 * k), 0, look.rgb, look.rough, look.emit * k, prints[o + 3]);
+      }
+    }
+    if (nearArcLife > 0) {
+      nearArcLife = Math.max(0, nearArcLife - frameDt);
+      if (!reduced && alive && nearArcLife > 0 && n < MAX - 6) {
+        const arcK = nearArcLife / 0.22;
+        const sideSign = nearArcSide < 0 ? -1 : 1;
+        for (let a = 0; a < 3; a++) {
+          const ang = (a - 1) * 0.55;
+          const arcAt = sample(drawS + Math.sin(ang) * 0.42, px + sideSign * (0.58 + Math.cos(ang) * 0.14));
+          push(arcAt.x, py + 0.52 + a * 0.16, arcAt.z, 0.08 * arcK + 0.03, 0.26 * arcK + 0.06, 0.22 * arcK + 0.05, 1, [1.0, 0.94, 0.55], 0.1, 0.95 * arcK, arcAt.psi);
+        }
+      }
     }
     if (activeProfile.tier === "high" && !reduced && n < MAX - 8) {
       if (st.event === "coin") {

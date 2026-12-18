@@ -20,7 +20,7 @@ import {
   freshPlaylist, hzFor, layersFor, liftKey, offerKeep, offerRollback, rolesAt, stepTime, tempoFor,
 } from "./music.mjs";
 import {
-  ACTION_DUCK, SFX_BLOCK_S, actionWhen, comboRatio, comboStep, decorateWhen, hearBus, percentile,
+  ACTION_DUCK, SFX_BLOCK_S, actionWhen, classifyLanding, comboRatio, comboStep, decorateWhen, hearBus, lanePan, nearPan, percentile, surfaceProfile,
 } from "./cue.mjs";
 
 export const SESSION_VOICE = Object.freeze({
@@ -54,6 +54,7 @@ export function createAudio() {
   const sfxLagMs = [];
   let userVolume = DEFAULT_VOLUME;
   let master = null;
+  let noiseBuf = null;
   let song = null;
   let bed = "wait";
   let fileTried = false;
@@ -456,6 +457,65 @@ export function createAudio() {
     if (sfxLagMs.length > 120) sfxLagMs.shift();
   }
 
+  function ensureNoise() {
+    if (!ctx) return null;
+    if (noiseBuf) return noiseBuf;
+    const len = Math.max(1, Math.floor(ctx.sampleRate * 0.32));
+    const buf = ctx.createBuffer(1, len, ctx.sampleRate);
+    const ch = buf.getChannelData(0);
+    let seed = 0x13579bdf;
+    for (let i = 0; i < len; i++) {
+      seed = (seed * 1664525 + 1013904223) >>> 0;
+      ch[i] = (seed / 0x7fffffff) - 1;
+    }
+    noiseBuf = buf;
+    return noiseBuf;
+  }
+
+  function connectPan(node, pan, endPan, dur, t) {
+    if (!ctx || typeof ctx.createStereoPanner !== "function" || (!pan && !endPan)) {
+      node.connect(master);
+      return;
+    }
+    const p = ctx.createStereoPanner();
+    const p0 = Math.max(-0.85, Math.min(0.85, Number(pan) || 0));
+    p.pan.setValueAtTime(p0, t);
+    if (endPan !== undefined && endPan !== null && Number.isFinite(endPan) && Math.abs(endPan - p0) > 0.01) {
+      const p1 = Math.max(-0.85, Math.min(0.85, Number(endPan)));
+      p.pan.linearRampToValueAtTime(p1, t + Math.max(0.03, dur));
+    }
+    node.connect(p);
+    p.connect(master);
+  }
+
+  function noiseBurst(opt) {
+    if (hear !== "all" || !ctx) return;
+    const buf = ensureNoise();
+    if (!buf) return;
+    const now = ctx.currentTime;
+    const t = actionWhen(now);
+    const dur = Math.max(0.025, Math.min(0.30, Number(opt && opt.dur) || 0.08));
+    const srcNode = ctx.createBufferSource();
+    srcNode.buffer = buf;
+    const flt = ctx.createBiquadFilter();
+    flt.type = (opt && opt.filter) || "bandpass";
+    const f0 = Math.max(80, Math.min(8000, Number(opt && opt.freq) || 1000));
+    flt.frequency.setValueAtTime(f0, t);
+    if (opt && Number.isFinite(opt.freqEnd) && opt.freqEnd > 60) {
+      flt.frequency.exponentialRampToValueAtTime(Math.max(80, Math.min(8000, opt.freqEnd)), t + dur);
+    }
+    flt.Q.setValueAtTime(Math.max(0.4, Math.min(12, Number(opt && opt.Q) || 1.4)), t);
+    const g = ctx.createGain();
+    const peak = Math.max(0.01, Math.min(0.45, Number(opt && opt.gain) || 0.16));
+    g.gain.setValueAtTime(peak, t);
+    g.gain.exponentialRampToValueAtTime(0.001, t + dur);
+    srcNode.connect(flt);
+    flt.connect(g);
+    connectPan(g, opt && opt.pan, opt && opt.endPan, dur, t);
+    srcNode.start(t);
+    srcNode.stop(t + dur + 0.02);
+  }
+
   function tone(freq, dur, type, gain, opt) {
     const voice = !!(opt && opt.duck === "voice");
     if (hear === "mute" || (hear !== "all" && !voice) || !ctx) return;
@@ -466,17 +526,38 @@ export function createAudio() {
     const g = ctx.createGain();
     o.type = type;
     o.frequency.setValueAtTime(freq, t);
+    if (opt && Number.isFinite(opt.freqEnd) && opt.freqEnd > 30) {
+      o.frequency.exponentialRampToValueAtTime(opt.freqEnd, t + dur);
+    }
     g.gain.setValueAtTime(gain, t);
     g.gain.exponentialRampToValueAtTime(0.001, t + dur);
     o.connect(g);
-    g.connect(master);
+    connectPan(g, opt && opt.pan, opt && opt.endPan, dur, t);
     o.start(t);
     o.stop(t + dur + 0.02);
     duck(opt && opt.duck === "voice" ? 0.84 : ACTION_DUCK);
   }
 
-  function jump() { tone(520, 0.12, "triangle", 0.5); }
-  function slide() { tone(180, 0.14, "sine", 0.35); }
+  function jump(opt) {
+    const pan = opt && Number.isFinite(opt.pan) ? opt.pan : 0;
+    const prof = surfaceProfile(opt && opt.surface);
+    tone(480, 0.12, "triangle", 0.44, { pan, freqEnd: 660 });
+    noiseBurst({ filter: prof.filter, freq: prof.freq * 1.15, Q: prof.Q, gain: prof.noiseGain * 0.48, dur: 0.055, pan });
+  }
+  function slide(opt) {
+    const pan = opt && Number.isFinite(opt.pan) ? opt.pan : 0;
+    const prof = surfaceProfile(opt && opt.surface);
+    const dur = opt && opt.downhill ? 0.22 : 0.16;
+    tone(Math.max(90, prof.bodyFreq * 0.95), dur, "sine", 0.26, { pan, freqEnd: Math.max(70, prof.bodyFreq * 0.65) });
+    noiseBurst({ filter: prof.filter, freq: prof.slideFreq, freqEnd: prof.slideFreq * 0.65, Q: Math.max(0.8, prof.Q * 0.9), gain: prof.noiseGain * 0.9, dur, pan });
+  }
+  function footstep(opt) {
+    const pan = opt && Number.isFinite(opt.pan) ? opt.pan : 0;
+    const prof = surfaceProfile(opt && opt.surface);
+    const speedK = Math.max(0.7, Math.min(1.3, Number(opt && opt.speed) ? opt.speed / 10 : 1));
+    noiseBurst({ filter: prof.filter, freq: prof.freq * speedK, Q: prof.Q, gain: prof.noiseGain * 0.36, dur: prof.decay * 0.62, pan });
+    tone(prof.bodyFreq * speedK, 0.038, "sine", 0.085, { pan });
+  }
   function coin() { tone(880, 0.08, "sine", 0.4); tone(1320, 0.12, "sine", 0.25); }
   function playCount(n, rows, fallback) {
     const count = n === undefined || n === null
@@ -551,12 +632,20 @@ export function createAudio() {
   function spring() { tone(420, 0.16, "triangle", 0.4); }
   function die() { tone(392, 0.18, "sine", 0.28); tone(330, 0.28, "sine", 0.22); }
   function keep() { tone(523, 0.1, "triangle", 0.3); tone(659, 0.14, "triangle", 0.25); }
-  function land() { tone(140, 0.07, "sine", 0.3); }
-  function near(n) {
-    playCount(n, [
-      [740, 0.06, "sine", 0.22],
-      [980, 0.08, "triangle", 0.12],
-    ], 2);
+  function land(opt) {
+    const info = opt && opt.tier ? opt : classifyLanding(opt && opt.impactVy != null ? opt.impactVy : 8);
+    const prof = surfaceProfile(opt && opt.surface);
+    const pan = opt && Number.isFinite(opt.pan) ? opt.pan : 0;
+    const gMul = Number.isFinite(info.audioGain) ? info.audioGain : 0.85;
+    const pMul = Number.isFinite(info.pitchMul) ? info.pitchMul : 1.0;
+    tone(prof.bodyFreq * pMul, Math.max(0.06, prof.decay * 0.95), "sine", Math.min(0.45, 0.28 * gMul), { pan, freqEnd: Math.max(55, prof.bodyFreq * pMul * 0.62) });
+    noiseBurst({ filter: prof.filter, freq: prof.freq * (0.85 + 0.3 * (info.intensity || 0.5)), Q: prof.Q, gain: Math.min(0.36, prof.noiseGain * gMul), dur: prof.decay * (0.85 + 0.35 * (info.intensity || 0.5)), pan });
+  }
+  function near(n, opt) {
+    const sweep = opt && (opt.lane != null || opt.side != null) ? nearPan(opt.lane ?? 1, opt.side ?? 0) : { startPan: 0, endPan: 0 };
+    const count = n === undefined || n === null ? 2 : Math.max(1, Math.min(2, n | 0));
+    tone(740, 0.085, "sine", 0.22, { pan: sweep.startPan, endPan: sweep.endPan, freqEnd: 1120 });
+    if (count >= 2) tone(980, 0.10, "triangle", 0.14, { pan: sweep.startPan, endPan: sweep.endPan, freqEnd: 1480 });
   }
   function pop() { tone(180, 0.09, "sine", 0.4); tone(520, 0.12, "triangle", 0.28); }
   function portalFall() {
@@ -949,7 +1038,7 @@ export function createAudio() {
   publish();
 
   return {
-    unlock, jump, slide, coin, pickup, cheer, rise, nice, spring, die, keep, land, near, pop, ward, portalFall, portalEmerge,
+    unlock, jump, slide, step: footstep, coin, pickup, cheer, rise, nice, spring, die, keep, land, near, pop, ward, portalFall, portalEmerge,
     music, setMuted, setHear, setVolume, follow, tuneKeep, tuneRollback, tuneHear: tuneKeep, resetTune, skip,
     get muted() { return muted; },
     get hear() { return hear; },

@@ -423,14 +423,31 @@ function rollV(v, r) { const c = Math.cos(r), s = Math.sin(r); return V(v.x * c 
 function yawV(v, a) { const c = Math.cos(a), s = Math.sin(a); return V(v.x * c + v.z * s, v.y, -v.x * s + v.z * c); }
 
 // ---- 轻量级跨帧物理状态（每帧只推进一次，3D/2D 共用） ----
+// 检测 FK 步态左右脚进入支撑相（脚跟触地瞬间）
+export function detectFootStrike(prevPhase, curPhase) {
+  if (!Number.isFinite(prevPhase) || !Number.isFinite(curPhase) || curPhase <= prevPhase) return null;
+  const inv2Pi = 1 / (Math.PI * 2);
+  const p0 = prevPhase * inv2Pi;
+  const p1 = curPhase * inv2Pi;
+  if (Math.floor(p1) > Math.floor(p0)) {
+    return { foot: "L", side: -1, lat: -HIP_HALF };
+  }
+  if (Math.floor(p1 + 0.5) > Math.floor(p0 + 0.5)) {
+    return { foot: "R", side: 1, lat: HIP_HALF };
+  }
+  return null;
+}
+
 const phys = {
   t: null, land: 0, landV: 0, wasAir: false, airT: 0, lastAirVy: 0,
+  wasSliding: false, slideRebound: 0, prevPhase: null,
   haloA: 0, haloW: 0, orbitA: 0, orbitW: 0,
   chains: new Map(), wingPhase: 0, lastPose: null,
 };
 
 function resetPhys() {
   phys.land = 0; phys.landV = 0; phys.wasAir = false; phys.airT = 0; phys.lastAirVy = 0;
+  phys.wasSliding = false; phys.slideRebound = 0; phys.prevPhase = null;
   phys.chains.clear();
 }
 
@@ -441,16 +458,27 @@ function stepPhys(inp) {
   dt = clampN(dt, 0, 0.05);
   phys.t = t;
   const air = !!inp.air;
+  const sliding = !!inp.sliding;
   const vy = fin(inp.vy, 0);
   if (air) { phys.airT += dt; phys.lastAirVy = vy; }
-  if (phys.wasAir && !air && !inp.sliding) {
+  const extImpact = fin(inp.landImpact, 0);
+  if (extImpact > 0 && !air && !sliding) {
+    phys.land = Math.max(phys.land, clampN(extImpact, 0.25, 1));
+    phys.landV = 0;
+  } else if (phys.wasAir && !air && !sliding) {
     // 落地冲击：下坠越快，屈膝屈髋缓冲越深。
     const impact = clampN(Math.abs(Math.min(0, phys.lastAirVy)) / 9, 0.35, 1);
     phys.land = Math.max(phys.land, impact);
     phys.landV = 0;
   }
+  if ((phys.wasSliding && !sliding && !air) || (inp.slideEnd && !air)) {
+    phys.slideRebound = 1;
+  }
+  phys.slideRebound *= Math.exp(-12 * dt);
+  if (phys.slideRebound < 0.005) phys.slideRebound = 0;
   if (!air) phys.airT = 0;
   phys.wasAir = air;
+  phys.wasSliding = sliding;
   // 弹簧-阻尼弹性恢复（半隐式，跨刷新率稳定）。
   const steps = Math.max(1, Math.ceil(dt / (1 / 120)));
   const h = dt / steps;
@@ -537,16 +565,27 @@ export function buildHeroPose(input = {}) {
   const vy = fin(inp.vy, 0);
   const leanLat = clampN(fin(inp.leanLat, 0), -0.4, 0.4);
   const grade = clampN(fin(inp.posture, 0), -0.2, 0.2);
-  const dt = inp.noStep ? 0 : stepPhys({ time, air, vy, sliding, reduced });
+  const landImpact = fin(inp.landImpact, 0);
+  const slideEnd = !!inp.slideEnd;
+  const dt = inp.noStep ? 0 : stepPhys({ time, air, vy, sliding, reduced, landImpact, slideEnd });
 
   const speedK = clampN((speed - 4) / 12, 0, 1.2);
   const freq = 9.2 + speed * 0.35;
   const phase = reduced ? 0.9 : time * freq;
   const amp = 0.72 + 0.28 * speedK;
 
+  let footStrike = null;
+  if (!inp.noStep) {
+    if (!air && !sliding && !reduced && speed > 0.5 && phys.prevPhase != null) {
+      footStrike = detectFootStrike(phys.prevPhase, phase);
+    }
+    phys.prevPhase = phase;
+  }
+
   const land = phys.land;
+  const slideRebound = phys.slideRebound;
   const pose = {
-    dt, phase, speed, air, sliding, reduced, land,
+    dt, phase, speed, air, sliding, reduced, land, slideRebound, footStrike,
     leanFwd: 0, bank: 0, headRoll: 0, pelvisYaw: 0, chestYaw: 0,
     pelvisRoll: 0, bob: 0, compression: land,
     legs: [], arms: [], mode: sliding ? "slide" : air ? "air" : "run",
@@ -611,6 +650,9 @@ export function buildHeroPose(input = {}) {
       cL = { ...cL, knee: cL.knee + 0.75 * land, hip: cL.hip + 0.25 * land };
       cR = { ...cR, knee: cR.knee + 0.75 * land, hip: cR.hip + 0.25 * land };
       leanFwd += 0.18 * land;
+    }
+    if (slideRebound > 0.01 && !reduced) {
+      leanFwd += 0.26 * slideRebound;
     }
   }
   if (sliding) { cL.knee = Math.min(cL.knee, KNEE_MAX); cR.knee = Math.min(cR.knee, KNEE_MAX); }
@@ -824,6 +866,8 @@ export function drawHero3D(push, ctx) {
     vy: portalFall ? -7 : ctx.vy,
     leanLat: ctx.leanLat,
     posture: ctx.posture,
+    landImpact: ctx.landImpact,
+    slideEnd: ctx.slideEnd,
   });
   const dt = Math.max(pose.dt, 0);
   const reduced = !!ctx.reduced;

@@ -65,3 +65,60 @@ export function percentile(values, q) {
   const i = Math.min(copy.length - 1, Math.max(0, Math.floor(q * (copy.length - 1))));
   return copy[i];
 }
+
+// 按地面材质的程序化音效参数（噪声滤波 + 共振体音色）
+export const SURFACE_AUDIO = Object.freeze({
+  ice:   Object.freeze({ filter: "highpass", freq: 2600, Q: 2.2, noiseGain: 0.20, bodyFreq: 310, decay: 0.065, slideFreq: 3200 }),
+  sand:  Object.freeze({ filter: "lowpass",  freq: 520,  Q: 0.8, noiseGain: 0.26, bodyFreq: 115, decay: 0.11,  slideFreq: 680 }),
+  dust:  Object.freeze({ filter: "lowpass",  freq: 580,  Q: 0.9, noiseGain: 0.24, bodyFreq: 125, decay: 0.10,  slideFreq: 740 }),
+  lava:  Object.freeze({ filter: "lowpass",  freq: 280,  Q: 1.6, noiseGain: 0.28, bodyFreq: 92,  decay: 0.13,  slideFreq: 380 }),
+  wood:  Object.freeze({ filter: "bandpass", freq: 420,  Q: 4.5, noiseGain: 0.18, bodyFreq: 210, decay: 0.085, slideFreq: 860 }),
+  plank: Object.freeze({ filter: "bandpass", freq: 440,  Q: 4.2, noiseGain: 0.18, bodyFreq: 215, decay: 0.085, slideFreq: 880 }),
+  grass: Object.freeze({ filter: "bandpass", freq: 960,  Q: 1.1, noiseGain: 0.17, bodyFreq: 145, decay: 0.08,  slideFreq: 1250 }),
+  stone: Object.freeze({ filter: "bandpass", freq: 1450, Q: 1.8, noiseGain: 0.19, bodyFreq: 175, decay: 0.07,  slideFreq: 1650 }),
+  reef:  Object.freeze({ filter: "bandpass", freq: 720,  Q: 1.5, noiseGain: 0.21, bodyFreq: 155, decay: 0.095, slideFreq: 980 }),
+});
+
+export function surfaceProfile(surface) {
+  const key = typeof surface === "string" ? surface.trim().toLowerCase() : "";
+  return SURFACE_AUDIO[key] || SURFACE_AUDIO.stone;
+}
+
+// 车道（0 左 / 1 中 / 2 右）或横向坐标映射到立体声声像 [-0.85, 0.85]
+export function lanePan(laneOrX, isLane = true) {
+  const v = Number(laneOrX);
+  if (!Number.isFinite(v)) return 0;
+  const raw = isLane ? (v - 1) * 0.45 : (v / 1.8) * 0.45;
+  return Math.max(-0.85, Math.min(0.85, raw));
+}
+
+// 擦边音从障碍所在一侧扫向角色车道
+export function nearPan(playerLane, obstacleSide) {
+  const base = lanePan(playerLane, true);
+  const side = Number.isFinite(obstacleSide) ? Math.sign(obstacleSide) : 0;
+  const startPan = Math.max(-0.85, Math.min(0.85, base + side * 0.55));
+  return { startPan, endPan: base };
+}
+
+// 轻 / 中 / 重三档落地分级（按落地瞬间竖直冲击速度 m/s）
+export function classifyLanding(impactVy) {
+  const v = Math.abs(Number(impactVy) || 0);
+  if (v < 6.5) {
+    return { tier: "light", intensity: 0.35, camDip: 0.04, spring: 0.35, dust: 2, dustScale: 0.45, audioGain: 0.55, pitchMul: 1.18 };
+  }
+  if (v < 11.0) {
+    return { tier: "medium", intensity: 0.68, camDip: 0.10, spring: 0.68, dust: 5, dustScale: 0.72, audioGain: 0.85, pitchMul: 1.0 };
+  }
+  return { tier: "heavy", intensity: 1.0, camDip: 0.18, spring: 1.0, dust: 8, dustScale: 1.05, audioGain: 1.15, pitchMul: 0.82 };
+}
+
+// 擦边 2-3 帧视觉微慢动作参数（不影响固定步长物理确定性）
+export const NEAR_SLOW_S = 0.048;
+export const NEAR_SLOW_SCALE = 0.55;
+
+// 下坡滑铲惯性加成（坡度越陡，滑铲延展和低尘越多）
+export function downhillSlideBonus(grade) {
+  const g = Number(grade);
+  if (!Number.isFinite(g) || g >= -0.015) return 0;
+  return Math.max(0, Math.min(0.35, (-g - 0.015) * 2.2));
+}

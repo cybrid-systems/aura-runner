@@ -1,6 +1,6 @@
 import { DT, bodyLane, clearVarJump, makePlayer, praiseClear, pressJump, pressLane, pressSlide, rulesOf, step, useKernel } from "./sim.mjs";
 import { loadKernel } from "./kernel.mjs";
-import { gradeForPace, invalidateRoadIndex, paceOnGrade, roadHeight } from "./road.mjs";
+import { gradeForPace, invalidateRoadIndex, paceOnGrade, roadGrade, roadHeight } from "./road.mjs";
 import { cancelPortal, createPortalState, portalBanner, portalMessage, portalVisual, startPortal, stepPortal } from "./portal.mjs";
 import { DEFAULT_HERO_FORM, formatHeroEdsl, heroStyleLabel, isHeroStyle, parseHeroEdsl, readHeroStyle, resolveHeroLook, writeHeroStyle } from "./hero.mjs";
 import { applyParamTable } from "./paramtable.mjs";
@@ -27,7 +27,7 @@ import { validThing } from "./thing.mjs";
 import { installThingHud } from "./thinghud.mjs";
 import { adoptDecision, loadWorld, paintWorld, saveWorld } from "./world.mjs";
 import { gapLine, overKeyAction, overKeyKind, overReady, overShows, restartPlan } from "./over.mjs";
-import { nextHear } from "./cue.mjs";
+import { classifyLanding, downhillSlideBonus, lanePan, NEAR_SLOW_S, NEAR_SLOW_SCALE, nextHear } from "./cue.mjs";
 import { pickLang, readyNeeded, readyStep, readyText } from "./ready.mjs";
 import { bannerLine, challengeText, cueText, feverLabel, gradeName, saidLine, zh } from "./i18n.mjs";
 import { mountTune } from "./tune.mjs";
@@ -451,6 +451,11 @@ let gradeTraumaAmt = 0;
 let gradeZoom = null;
 let gradeFlash = 0;
 let takeoffFrame = false;
+let landImpactFrame = 0;
+let landTierFrame = "";
+let slideEndFrame = false;
+let nearSideFrame = 0;
+let nearSlowLeft = 0;
 let flashAmt = 0;
 let flashStamps = [];
 let sendAcc = 0;
@@ -1127,6 +1132,11 @@ function resetLocal() {
   gradeZoom = null;
   gradeFlash = 0;
   takeoffFrame = false;
+  landImpactFrame = 0;
+  landTierFrame = "";
+  slideEndFrame = false;
+  nearSideFrame = 0;
+  nearSlowLeft = 0;
   flashAmt = 0;
   flashStamps = [];
   combo = 0;
@@ -2799,8 +2809,8 @@ function frame(now) {
     paintPortal(pvis);
     if (freezeLeft > 0) {
       freezeOwed += dt;
-      if (inp.jump) { heldInput.push({ kind: "jump", at: freezeOwed }); audio.jump(); }
-      if (inp.slide) { heldInput.push({ kind: "slide", at: freezeOwed }); audio.slide(); }
+      if (inp.jump) { heldInput.push({ kind: "jump", at: freezeOwed }); }
+      if (inp.slide) { heldInput.push({ kind: "slide", at: freezeOwed }); }
       for (let li = 0; li < laneEvents.length; li++) {
         heldInput.push({ kind: "lane", at: freezeOwed, lane: laneEvents[li].dir });
       }
@@ -2813,8 +2823,8 @@ function frame(now) {
     } else if (pvis.freezeSim) {
       acc = 0;
     } else {
-      if (inp.jump) { pressJump(player, rules["jump-buffer"]); jumpQ = 1; audio.jump(); }
-      if (inp.slide) { pressSlide(player, rules["slide-buffer"]); slideQ = 1; audio.slide(); latency.markSim("slide", now); }
+      if (inp.jump) { pressJump(player, rules["jump-buffer"]); jumpQ = 1; }
+      if (inp.slide) { pressSlide(player, rules["slide-buffer"]); slideQ = 1; latency.markSim("slide", now); }
       for (let li = 0; li < laneEvents.length; li++) {
         pressLane(player, laneEvents[li].dir);
         laneQ = laneEvents[li].dir;
@@ -2843,6 +2853,9 @@ function frame(now) {
       }
       const before = player[2];
       const wasY = player[1];
+      const preVy = player[2];
+      const wasSlide = player[3] > 0;
+      const curSurface = (biomeSpec && biomeSpec.surface) || "grass";
       const scoreBefore = player[6];
       hearts = heartsTick(hearts, DT);
       // Clamp inside the step, before the floor is sampled. Rewinding x
@@ -2878,9 +2891,19 @@ function frame(now) {
       } else if (!wasWard && wardReady) {
         showCue("Shield ready");
       }
+      const curPan = lanePan(bodyLane(player), true);
       if (before <= 0 && player[2] > 0) {
         latency.markSim("jump", now);
         takeoffFrame = true;
+        audio.jump({ surface: curSurface, pan: curPan });
+      }
+      if (!wasSlide && player[3] > 0) {
+        const gSlide = roadGrade(player[0], pieces);
+        const bonus = downhillSlideBonus(gSlide);
+        if (bonus > 0) player[3] += bonus;
+        audio.slide({ surface: curSurface, pan: curPan, downhill: bonus > 0 });
+      } else if (wasSlide && player[3] <= 0 && player[2] <= 0) {
+        slideEndFrame = true;
       }
       if (ev === "coin") {
         const riskTake = takeDaring(pieces);
@@ -2925,6 +2948,7 @@ function frame(now) {
         if (riskTake.n > 0) {
           paySkill(daring(grade, gradeBank, runMult), true);
           noteFlow("daring");
+          nearSlowLeft = Math.max(nearSlowLeft, NEAR_SLOW_S);
           showCue("Daring!");
         }
       }
@@ -2994,16 +3018,24 @@ function frame(now) {
           }
         }
       }
-      if (wasY > player[1] + 0.2 && player[2] === 0 && player[5] > 0) audio.land();
+      if (wasY > player[1] + 0.2 && player[2] === 0 && player[5] > 0) {
+        const lInfo = classifyLanding(preVy);
+        landImpactFrame = Math.max(landImpactFrame, lInfo.intensity);
+        landTierFrame = lInfo.tier;
+        audio.land({ ...lInfo, surface: curSurface, pan: curPan });
+      }
       if (hearPoppers(pieces)) audio.pop();
-      if (scanNear(now)) {
+      const nearHit = scanNear(now);
+      if (nearHit) {
         paySkill(nearMiss(grade, gradeBank, runMult), false);
         noteFlow("near");
         levelNear += 1;
         runNear += 1;
         nearSpark = true;
+        nearSideFrame = nearHit.side;
+        nearSlowLeft = Math.max(nearSlowLeft, NEAR_SLOW_S);
         noteGrade("near", now);
-        audio.near(gradeEvent("near").layers);
+        audio.near(gradeEvent("near").layers, { lane: bodyLane(player), side: nearHit.side });
       }
       const passes = scanOvertakes();
       for (let pass = 0; pass < passes; pass++) {
@@ -3068,7 +3100,9 @@ function frame(now) {
       biomeName = forced.id;
     }
   }
-  lerpScene(freezeLeft > 0 ? 0 : dt);
+  const visDt = freezeLeft > 0 ? 0 : (nearSlowLeft > 0 ? dt * NEAR_SLOW_SCALE : dt);
+  if (nearSlowLeft > 0) nearSlowLeft = Math.max(0, nearSlowLeft - dt);
+  lerpScene(visDt);
   publishProbe(now);
   followSnap.speed = rules.speed;
   followSnap.level = levelN;
@@ -3121,6 +3155,14 @@ function frame(now) {
       frameArgs.evo = evoCue;
       frameArgs.blink = 0;
       frameArgs.takeoff = takeoffFrame;
+      frameArgs.landImpact = landImpactFrame;
+      frameArgs.landTier = landTierFrame;
+      frameArgs.slideEnd = slideEndFrame;
+      frameArgs.nearSide = nearSideFrame;
+      frameArgs.downhill = player[3] > 0 && roadGrade(player[0], pieces) < -0.015;
+      frameArgs.onFootStrike = () => {
+        audio.step({ surface: (biomeSpec && biomeSpec.surface) || "grass", pan: lanePan(bodyLane(player), true), speed: rules.speed });
+      };
       frameArgs.pop = JUICE_ON.pop;
       frameArgs.scene = sceneView;
       frameArgs.stumble = stumble / 1500;
@@ -3161,6 +3203,10 @@ function frame(now) {
     }
     spark = "";
     nearSpark = false;
+    landImpactFrame = 0;
+    landTierFrame = "";
+    slideEndFrame = false;
+    nearSideFrame = 0;
     gradeTraumaAmt = 0;
     gradeZoom = null;
     if (window.__lumenForceNearCue && !window.__lumenForceNearCue.hold) window.__lumenForceNearCue = null;
@@ -3745,9 +3791,10 @@ function scanNear(nowMs) {
     nearSeen.add(key);
     if (nearSeen.size > 80) nearSeen.clear();
     void nowMs;
-    return true;
+    const pl = q.length > 5 && q[5] >= 0 ? q[5] : lane;
+    return { hit: true, side: pl - lane };
   }
-  return false;
+  return null;
 }
 
 function scanOvertakes() {
