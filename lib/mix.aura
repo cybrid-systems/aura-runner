@@ -241,3 +241,79 @@
     (if (> (string-length wx) 0)
       (string-append place " · " tone " · " wx)
       (string-append place " · " tone))))
+
+(define (mix-pool-valid pool)
+  (let loop ((xs pool) (acc (list)))
+    (if (or (not (pair? xs)) (null? xs))
+      (reverse acc)
+      (let ((chk (if (string? (car xs)) (edsl-check (car xs)) #f)))
+        (if (and (hash? chk) (hash-ref chk "ok" #f)
+                 (not (edsl-builtin? (hash-ref chk "id" ""))))
+          (loop (cdr xs) (cons chk acc))
+          (loop (cdr xs) acc))))))
+
+(define (mix-paint-id found id mood weather amt)
+  (let* ((t (mix-strength mood))
+         (sky (hash-ref found "sky"))
+         (fog (hash-ref found "fog"))
+         (want (mix-sky-target mood))
+         (zen (mix-lift (mix-lerp (mix-ref sky 0 0.5) (mix-ref want 0 0.5) t)
+                        (mix-lerp (mix-ref sky 1 0.5) (mix-ref want 1 0.5) t)
+                        (mix-lerp (mix-ref sky 2 0.5) (mix-ref want 2 0.5) t)))
+         (hor (mix-lift (mix-lerp (mix-ref sky 3 0.5) (mix-ref want 3 0.5) t)
+                        (mix-lerp (mix-ref sky 4 0.5) (mix-ref want 4 0.5) t)
+                        (mix-lerp (mix-ref sky 5 0.5) (mix-ref want 5 0.5) t)))
+         (fg (mix-fog-target mood)))
+    (edsl-emit id
+               (append zen hor)
+               (list (mix-ch (mix-lerp (mix-ref fog 0 0.5) (car fg) t))
+                     (mix-ch (mix-lerp (mix-ref fog 1 0.5) (car (cdr fg)) t))
+                     (mix-ch (mix-lerp (mix-ref fog 2 0.5) (car (cdr (cdr fg))) t))
+                     (mix-ref fog 3 0.16))
+               (mix-body mood (hash-ref found "body" "sun") id)
+               (hash-ref found "road")
+               (hash-ref found "curb")
+               (hash-ref found "ground")
+               (hash-ref found "surface" "grass")
+               (mix-light mood (hash-ref found "light" 0.8))
+               (mix-mood-num mood)
+               weather
+               amt
+               (hash-ref found "props")
+               "mix")))
+
+(define (mix-form-of-id found id mood weather)
+  (let ((full (mix-checked (mix-paint-id found id mood weather
+                                         (mix-amt weather (hash-ref found "pamt" 0.16))))))
+    (if (string? full)
+      full
+      (let ((soft (mix-checked (mix-paint-id found id mood weather (hash-ref found "pamt" 0.16)))))
+        (if (string? soft)
+          soft
+          (mix-checked (mix-paint-id found id mood (hash-ref found "particles" "sparkles")
+                                     (hash-ref found "pamt" 0.16))))))))
+
+; Mix from both the evolved pool and built-in plates deterministically.
+; When evolved worlds exist in pool, alternates evolved parents into the mix.
+(define (mix-step-pool seed level pool)
+  (let* ((evolved (if (pair? pool) (mix-pool-valid pool) (list)))
+         (n (mix-len evolved))
+         (lv (if (and (number? level) (>= level 1)) (floor level) 1))
+         (h (mix-hash seed lv)))
+    (if (and (> n 0) (= (modulo h 2) 1))
+      (let* ((parent (mix-nth evolved (modulo (+ h 3) n)))
+             (pick (mix-pick seed lv))
+             (mood (hash-ref pick "mood" "day"))
+             (weather (hash-ref pick "weather" "rain"))
+             (nid (string-append "evo-mix-" (biome-int (modulo h 9000))))
+             (form (mix-form-of-id parent nid mood weather)))
+        (if (string? form)
+          (let ((got (edsl-check form)))
+            (hash "plate" nid
+                  "mood" mood
+                  "weather" (hash-ref got "particles" weather)
+                  "body" (hash-ref got "body" "sun")
+                  "from-pool" #t
+                  "form" form))
+          (mix-step seed level)))
+      (mix-step seed level))))

@@ -1,0 +1,10 @@
+pin-hold-1 1
+pin-unlock-2 1
+pin-stay-off 1
+mix-pool-hits 1
+mix-pool-all-ok 1
+mix-pool-fallback 1
+arch-c1-ok 1
+arch-c2-ok 1
+arch-c3-ok 1
+arch-rotates 1

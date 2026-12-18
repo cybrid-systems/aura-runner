@@ -1,0 +1,56 @@
+; Regression tests for #184: biome-pin TTL unlock, pool-backed mix-step-pool, rotating archive pairs.
+(require "std/string" all:)
+(require "lib/biome")
+(require "lib/edsl")
+(require "lib/mix")
+(require "lib/archive")
+
+(define (bit x) (if x 1 0))
+(define (show k v) (display k) (display " ") (display v) (newline))
+
+; 1. biome-pin-step holds for BIOME-PIN-TTL clears, then auto-unlocks.
+(define s1 (biome-pin-step #t BIOME-PIN-TTL))
+(define s2 (biome-pin-step (hash-ref s1 "pin") (hash-ref s1 "left")))
+(define s3 (biome-pin-step (hash-ref s2 "pin") (hash-ref s2 "left")))
+(show "pin-hold-1" (bit (and (equal? (hash-ref s1 "pin") #t) (= (hash-ref s1 "left") 1))))
+(show "pin-unlock-2" (bit (and (equal? (hash-ref s2 "pin") #f) (= (hash-ref s2 "left") 0))))
+(show "pin-stay-off" (bit (and (equal? (hash-ref s3 "pin") #f) (= (hash-ref s3 "left") 0))))
+
+; 2. mix-step-pool draws from evolved worlds in pool and passes edsl-check.
+(define evo1 (edsl-evolve (edsl-boot) 13))
+(define evo2 (edsl-evolve (edsl-boot) 29))
+(define rich-pool (append (edsl-boot) (list evo1 evo2)))
+
+(define (count-from-pool seed from to pool)
+  (let loop ((lv from) (hits 0) (all-ok #t))
+    (if (> lv to)
+      (list hits all-ok)
+      (let* ((st (mix-step-pool seed lv pool))
+             (ok (and (hash? st)
+                      (string? (hash-ref st "form" #f))
+                      (hash-ref (edsl-check (hash-ref st "form")) "ok" #f))))
+        (loop (+ lv 1)
+              (if (equal? (hash-ref st "from-pool" #f) #t) (+ hits 1) hits)
+              (and all-ok ok))))))
+
+(define pool-res (count-from-pool 42 1 12 rich-pool))
+(show "mix-pool-hits" (bit (>= (car pool-res) 4)))
+(show "mix-pool-all-ok" (bit (car (cdr pool-res))))
+; Empty pool falls back cleanly to mix-step.
+(define empty-res (mix-step-pool 42 4 (list)))
+(define plain-res (mix-step 42 4))
+(show "mix-pool-fallback" (bit (string=? (hash-ref empty-res "form") (hash-ref plain-res "form"))))
+
+; 3. archive-pair rotates across distinct elite pairs when >= 3 elites exist.
+(define arch (archive-blank))
+(archive-keep! arch (edsl-preset "paris") 0)
+(archive-keep! arch evo1 1)
+(archive-keep! arch evo2 2)
+(archive-keep! arch (edsl-preset "lava-canyon") 3)
+(define c1 (archive-child arch))
+(define c2 (archive-child arch))
+(define c3 (archive-child arch))
+(show "arch-c1-ok" (bit (and (string? c1) (hash-ref (edsl-check c1) "ok" #f))))
+(show "arch-c2-ok" (bit (and (string? c2) (hash-ref (edsl-check c2) "ok" #f))))
+(show "arch-c3-ok" (bit (and (string? c3) (hash-ref (edsl-check c3) "ok" #f))))
+(show "arch-rotates" (bit (or (not (string=? c1 c2)) (not (string=? c2 c3)))))

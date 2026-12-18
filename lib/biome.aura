@@ -168,3 +168,15 @@
     (if (string=? lang "zh")
       (biome-say place lang)
       (string-append "A new world: " (biome-title place "en")))))
+
+; Explicit spoken place holds for this many level clears before unlocking
+; so the player enjoys their chosen world without freezing the whole run.
+(define BIOME-PIN-TTL 2)
+
+(define (biome-pin-step pinned left)
+  (if (not (equal? pinned #t))
+    (hash "pin" #f "left" 0)
+    (let ((n (if (number? left) (floor (exact->inexact left)) 0)))
+      (if (> n 1)
+        (hash "pin" #t "left" (- n 1))
+        (hash "pin" #f "left" 0)))))

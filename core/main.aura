@@ -1115,6 +1115,16 @@
 (define sky-shift 0)
 (define sky-on #f)
 (define biome-pin #f)
+(define biome-pin-left 0)
+(define ARCHIVE-OFFER-CAP 12)
+(define (pin-biome! on?)
+  (if (equal? on? #t)
+    (begin
+      (set! biome-pin #t)
+      (set! biome-pin-left BIOME-PIN-TTL))
+    (begin
+      (set! biome-pin #f)
+      (set! biome-pin-left 0))))
 ; Kept places, style by band. A clear may recombine two of them once the
 ; map has a pair. archive-wait skips that many clears after a keep.
 ; archive-offers caps how many children a run may try.
@@ -1199,7 +1209,7 @@
 (define (pin-builtin! name)
   (edsl-clear!)
   (set! biome-now name)
-  (set! biome-pin #t)
+  (pin-biome! #t)
   (set! edsl-enter? #f)
   (set! edsl-ready #f)
   (set! edsl-theme-now "")
@@ -1259,7 +1269,7 @@
         (set! edsl-spec (if (string=? (hash-ref found "recipe" "") "mix")
                           (edsl-pub found)
                           #f))
-        (set! biome-pin #t)
+        (pin-biome! #t)
         (set! edsl-enter? #f)
         (set! edsl-ready #f)
         (set! edsl-theme-now "")
@@ -1464,7 +1474,7 @@
   (mix-load!)
   (if (or biome-pin (pair? wish-hold))
     #f
-    (let ((step (try (mix-step seed (if (number? at) at level-n)) (catch (e) #f))))
+    (let ((step (try (mix-step-pool seed (if (number? at) at level-n) (if (pair? edsl-pool) edsl-pool (list))) (catch (e) #f))))
       (if (not (and (hash? step) (string? (hash-ref step "form" #f))))
         #f
         (begin
@@ -1531,8 +1541,8 @@
     (begin
       (set! archive-wait (- archive-wait 1))
       #f)
-    (if (= (modulo (biome-level lv) 3) 0)
-      (if (and (< archive-offers 4)
+    (if (= (modulo (biome-level lv) 2) 0)
+      (if (and (< archive-offers ARCHIVE-OFFER-CAP)
                (archive-ready? world-archive))
         (begin
           ; The offer's trial is the next window. A failed child then
@@ -1788,6 +1798,11 @@
     ; paints a combination of a place, a mood, and a weather, or
     ; recombines two kept worlds. The scene below follows how the run
     ; went. A dream is not started on a clock.
+    (if (and biome-pin (not (pair? wish-hold)))
+      (let ((st (biome-pin-step biome-pin biome-pin-left)))
+        (set! biome-pin (equal? (hash-ref st "pin" #f) #t))
+        (set! biome-pin-left (hash-ref st "left" 0)))
+      #f)
     (if (or biome-pin (pair? wish-hold))
       (begin
         (set! edsl-ready #f)
@@ -2376,7 +2391,9 @@
   (set! sun-x-now 0.74)
   (set! sun-y-now 0.78)
   (set! sky-shift 0)
-  (set! biome-pin #f)
+  (pin-biome! #f)
+  (set! archive-offers 0)
+  (set! archive-wait 0)
   (set! banner-id 0)
   (set! banner-kind "")
   (set! banner-text "")
@@ -5049,11 +5066,16 @@
      (let ((next (model-hero (floor run-ms) hero-now)))
        (if (hash? next) (roster-text pals-rows next) #f)))
     ((string=? domain "world")
-     (if biome-pin #f (model-world (+ seed (floor level-n)) edsl-pool)))
+     (cond
+       ((not biome-pin) (model-world (+ seed (floor level-n)) edsl-pool))
+       ((and (<= biome-pin-left 1) (string? edsl-form) (> (string-length edsl-form) 0))
+        (model-world (+ seed (floor level-n)) (list edsl-form)))
+       (else #f)))
     (else #f)))
 
 (define (model-install-world! form say)
-  (if (or biome-pin (not (string? form)) (= (string-length form) 0)
+  (if (or (and biome-pin (> biome-pin-left 1))
+          (not (string? form)) (= (string-length form) 0)
           (and (string? edsl-form) (string=? form edsl-form)))
     #f
     (if (and llm-slot (not (channel:try-recv llm-slot)))
@@ -5337,7 +5359,9 @@
           (set! model-i (+ model-i 1))
           (cond
             ((string=? arm "thing") (model-apply-thing!))
-            ((and (string=? arm "world") biome-pin) #f)
+            ((and (string=? arm "world") biome-pin
+                  (or (> biome-pin-left 1) (not (string? edsl-form)) (= (string-length edsl-form) 0)))
+             #f)
             ((and (string=? arm "obstacle") (not (cast-ready?))) #f)
             ((cast-ready?) (cast-start! arm))
             (else (if (string=? arm "world")
@@ -7575,7 +7599,7 @@
      (begin
        (edsl-clear!)
        (set! biome-now b)
-       (set! biome-pin pin?)
+       (pin-biome! pin?)
        #t))
     ((and (string? b) (> (string-length b) 0))
      (begin
@@ -7588,7 +7612,7 @@
              (begin
                (edsl-clear!)
                (set! biome-now b)
-               (set! biome-pin #t)
+               (pin-biome! #t)
                #t))))))
     (else #f)))
 
@@ -7673,7 +7697,7 @@
         "bend" bend-now "loot" loot-now
         "deck" deck-ids "laws" law-active "g-lock" g-lock "g-held" g-held "speed-lock" speed-lock
         "seed" seed "level" level-n "form" form "pace" pace "band" band
-        "mult" run-mult "biome" biome-now "mood" mood-now "edsl" edsl-form "pin" biome-pin
+        "mult" run-mult "biome" biome-now "mood" mood-now "edsl" edsl-form "pin" biome-pin "pin-left" biome-pin-left
         "chal-coins" chal-coins "chal-done" chal-done
         "banner-id" banner-id "banner-kind" banner-kind
         "banner-text" banner-text "banner-gain" banner-gain
@@ -7752,6 +7776,11 @@
       (edsl-clear!)))
   (set! mood-now (mood-known (hash-ref saved "mood" "day")))
   (set! biome-pin (equal? (hash-ref saved "pin" #f) #t))
+  (set! biome-pin-left
+        (if biome-pin
+          (let ((pl (hash-ref saved "pin-left" BIOME-PIN-TTL)))
+            (if (and (number? pl) (> pl 0)) (floor pl) BIOME-PIN-TTL))
+          0))
   (set! chal-coins (if (number? (hash-ref saved "chal-coins" 0)) (floor (hash-ref saved "chal-coins" 0)) 0))
   (set! chal-done (equal? (hash-ref saved "chal-done" #f) #t))
   (set! banner-id (if (number? (hash-ref saved "banner-id" 0)) (floor (hash-ref saved "banner-id" 0)) 0))
@@ -7955,7 +7984,7 @@
       (if (not (install-saved-spec! (hash-ref snap "spec" #f)))
         (let ((b (hash-ref snap "biome" "garden")))
           (if (not (install-biome-name! b #f))
-            (begin (edsl-clear!) (set! biome-now "garden") (set! biome-pin #f))
+            (begin (edsl-clear!) (set! biome-now "garden") (pin-biome! #f))
             #f))
         #f)
       (let ((m (hash-ref snap "mood" "")))

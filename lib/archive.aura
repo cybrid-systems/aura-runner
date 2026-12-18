@@ -114,17 +114,26 @@
 
 ; Two elites use the first two, which is what a young archive holds.
 ; A longer map picks another pair so a later child is not that same cross.
-(define (archive-pair elites)
+(define *archive-pair-step* 0)
+
+(define (archive-pair-at elites step)
   (let ((n (length elites)))
     (if (< n 2)
       #f
       (if (= n 2)
         (list (car elites) (car (cdr elites)))
-        (let* ((h (string-length (hash-ref (car elites) "id" "x")))
+        (let* ((h (+ (string-length (hash-ref (car elites) "id" "x"))
+                     (if (number? step) (floor (exact->inexact step)) 0)))
                (i (modulo h n))
-               (j (modulo (+ i 1 (modulo h 3)) n))
+               (stride (+ 1 (modulo (quotient h n) (- n 1))))
+               (j (modulo (+ i stride) n))
                (j2 (if (= i j) (modulo (+ i 1) n) j)))
           (list (list-ref elites i) (list-ref elites j2)))))))
+
+(define (archive-pair elites)
+  (let ((picked (archive-pair-at elites *archive-pair-step*)))
+    (set! *archive-pair-step* (+ *archive-pair-step* 1))
+    picked))
 
 (define (archive-child m)
   (let ((elites (if (hash? m) (qd:elites m) (list))))
