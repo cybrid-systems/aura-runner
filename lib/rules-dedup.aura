@@ -1,0 +1,25 @@
+; Deduplication state for full rules-msg sends (#190).
+; Keeps the last full encoded rules payload so repeated no-op / rollback
+; paths do not flood the wire with identical 2.7-3.5 KB JSON packets.
+; Thin updates bypass dedup and clear the cached full snapshot so the
+; next full rules send is never suppressed.
+
+(define (rules-dedup-blank)
+  (hash "last" "" "sent" 0 "skipped" 0))
+
+(define (rules-dedup-reset st)
+  (hash "last" ""
+        "sent" (hash-ref st "sent" 0)
+        "skipped" (hash-ref st "skipped" 0)))
+
+(define (rules-dedup-step st thin? encoded)
+  (let ((last (hash-ref st "last" ""))
+        (sent (hash-ref st "sent" 0))
+        (skipped (hash-ref st "skipped" 0)))
+    (if (and (not thin?) (string? encoded) (> (string-length encoded) 0) (string=? encoded last))
+      (hash "send" #f
+            "state" (hash "last" last "sent" sent "skipped" (+ skipped 1)))
+      (hash "send" #t
+            "state" (hash "last" (if thin? "" encoded)
+                          "sent" (+ sent 1)
+                          "skipped" skipped)))))

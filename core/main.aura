@@ -73,6 +73,7 @@
  (require "lib/resonance")
   (boot-note! 60 "正在读地方")
   (require "lib/biome")
+(require "lib/rules-dedup")
   (boot-note! 66 "正在读追逐")
   (require "lib/chase")
   (boot-note! 72 "正在读心")
@@ -2542,8 +2543,8 @@
 (define out-batch #f)
 (define out-buf "")
 
-(define (send c v)
-  (let ((line (string-append (json-encode v) "\n")))
+(define (send-raw! c encoded)
+  (let ((line (string-append encoded "\n")))
     (if out-batch
       ; The steady tick sends the state first into an empty buffer. Adopt
       ; the line instead of copying it into "" (#173).
@@ -2551,6 +2552,9 @@
         (set! out-buf line)
         (set! out-buf (string-append out-buf line)))
       (tcp-send c line))))
+
+(define (send c v)
+  (send-raw! c (json-encode v)))
 
 (define (send-begin!)
   (set! out-buf "")
@@ -2577,7 +2581,10 @@
           (send c (hash "op" "style" "bucket" b "primary" (style-primary style-st)))
           #t)))))
 
+(define rules-dedup-state (rules-dedup-blank))
+
 (define (send-welcome! c)
+  (set! rules-dedup-state (rules-dedup-reset rules-dedup-state))
   (let ((msg (try (welcome-msg) (catch (e) #f))))
     (send c (if (hash? msg)
               msg
@@ -2650,14 +2657,21 @@
         "props" props "sun-hide" sun-hide "shown" shown))
 
 (define (send-rules! c)
-  (let ((thin rules-thin))
-    (send c (if thin (rules-thin-msg) (rules-msg)))
+  (let* ((thin rules-thin)
+         (encoded (json-encode (if thin (rules-thin-msg) (rules-msg))))
+         (step (rules-dedup-step rules-dedup-state thin encoded)))
+    (set! rules-dedup-state (hash-ref step "state"))
     (set! rules-dirty #f)
     (set! rules-thin #f)
-    ; A full rules send is followed by a full state: the page keys its
-    ; look off that state. A thin thing update keeps the slim state, so
-    ; props/spec are not repeated on every wish.
-    (set! state-full (or state-full (not thin)))))
+    (if (hash-ref step "send" #t)
+      (begin
+        (send-raw! c encoded)
+        ; A full rules send is followed by a full state: the page keys its
+        ; look off that state. A thin thing update keeps the slim state, so
+        ; props/spec are not repeated on every wish.
+        (set! state-full (or state-full (not thin)))
+        #t)
+      #f)))
 
 (define (welcome-msg)
   (wave-note!)
@@ -5964,9 +5978,8 @@
           (note! "ROLLBACK" (if (and (hash? ans) (not wish-mine)) (hash-ref ans "error" "llm") "llm")
                  "scene" (wish-cue-or "The garden stayed" "llm")))
         (set! wish-mine #f)
-        (send c (rules-msg))
-        (set! rules-dirty #f)
-        (set! state-full #t)))))
+        (set! rules-thin #f)
+        (send-rules! c)))))
 
 ; A pal form and a hero form written next to each other are one phrase.
 ; Searching (pal before (hero used to drop the runner.
@@ -6006,9 +6019,8 @@
           (note! "ROLLBACK" (if (and (hash? ans) (not wish-mine)) (hash-ref ans "error" "llm") "llm")
                  "pals" (wish-cue-or "The friends stayed" "llm")))
         (set! wish-mine #f)
-        (send c (rules-msg))
-        (set! rules-dirty #f)
-        (set! state-full #t)))))
+        (set! rules-thin #f)
+        (send-rules! c)))))
 
 (define (take-motif! c msg)
   (let ((tok (hash-ref msg "token" -1)))
@@ -6033,9 +6045,8 @@
           (note! "ROLLBACK" (if (and (hash? ans) (not wish-mine)) (hash-ref ans "error" "llm") "llm")
                  "llm" (wish-cue-or "That shape drifted away" "llm")))
         (set! wish-mine #f)
-        (send c (rules-msg))
-        (set! rules-dirty #f)
-        (set! state-full #t)))))
+        (set! rules-thin #f)
+        (send-rules! c)))))
 
 ; Send on the caller. The worker is the only receiver, and we do not
 ; enqueue a second job while it is still inside llm:chat, so this does
@@ -6182,9 +6193,8 @@
                       #t)
                     (refine-miss theme hint fallback held enter "shape")))))))
           (refine-miss theme hint fallback held enter "llm"))
-        (send c (rules-msg))
-        (set! rules-dirty #f)
-        (set! state-full #t)))))
+        (set! rules-thin #f)
+        (send-rules! c)))))
 
 (define (ask-pals!)
   (if (or pals-working (not pals-req))
@@ -7475,8 +7485,8 @@
         (begin
           (let ((tint (edsl-tint text full)))
             (preview-show! (if (string? tint) tint full)))
-          (send c (rules-msg))
-          (set! rules-dirty #f)
+          (set! rules-thin #f)
+          (send-rules! c)
           (if (wish-commit! full)
             (begin
               (preview-drop!)
@@ -8120,6 +8130,7 @@
               (set! world-tree saved)
               (send c (hash "op" "err" "why" "rewind")))
             (begin
+              (set! rules-dedup-state (rules-dedup-reset rules-dedup-state))
               (send c (welcome-msg))
               (send-all-chunks c)
               (set! state-full #t)
@@ -9099,9 +9110,8 @@
         ; The cell is already the rule. Sending the state here keeps this
         ; message from sitting in front of the next tick's snapshot.
         (flush-notes! c)
-        (send c (rules-msg))
-        (set! rules-dirty #f)
-        (set! state-full #t)
+        (set! rules-thin #f)
+        (send-rules! c)
         (send c (state-msg "ok"))))))
 
 (define (on-propose c msg)
@@ -9114,9 +9124,8 @@
        (consider-scene! text (say-line text)))
       (else (consider-form! text (say-line text))))
     (flush-notes! c)
-    (send c (rules-msg))
-    (set! rules-dirty #f)
-    (set! state-full #t)
+    (set! rules-thin #f)
+    (send-rules! c)
     (send c (state-msg "ok"))
     (flush-tell!)))
 
@@ -9174,9 +9183,8 @@
         (set! llm-provider name)
         (note! "KEEP" name "provider" (provider-label name))
         (flush-notes! c)
-        (send c (rules-msg))
-        (set! rules-dirty #f)
-        (set! state-full #t)))))
+        (set! rules-thin #f)
+        (send-rules! c)))))
 
 (define (chat-url base)
   (let ((n (string-length base)))
@@ -9469,8 +9477,8 @@
              (set! dress-now text)
              (set! rules-dirty #t)
              (note! "KEEP" "fair" "dress" "造型留下了" "world")
-             (send c (rules-msg))
-             (set! rules-dirty #f)))
+             (set! rules-thin #f)
+             (send-rules! c)))
           (else
            (note! "ROLLBACK" (hash-ref gate "why" "shape") "dress" "造型没有换" "world")))))))
 
@@ -9488,8 +9496,8 @@
              (set! grade-now text)
              (set! rules-dirty #t)
              (note! "KEEP" "fair" "grade" "配色留下了" "world")
-             (send c (rules-msg))
-             (set! rules-dirty #f)))
+             (set! rules-thin #f)
+             (send-rules! c)))
           (else
            (note! "ROLLBACK" (hash-ref gate "why" "shape") "grade" "配色没有换" "world")))))))
 
