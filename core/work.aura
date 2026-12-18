@@ -245,6 +245,30 @@
                  "ms" (- (monotonic-ms) t0)))))
 
 
+
+(define (bundle-do msg)
+  (require "lib/bundle")
+  (require "lib/resonance")
+  (let* ((t0 (monotonic-ms))
+         (id (hash-ref msg "id" ""))
+         (mode (hash-ref msg "mode" "cross"))
+         (seed (hash-ref msg "seed" 0))
+         (res (cond
+                ((string=? mode "resonance")
+                 (try (resonance-evolve-bundle (hash-ref msg "active" (list))
+                                               (hash-ref msg "biome" "")
+                                               seed)
+                      (catch (e) #f)))
+                (else
+                 (try (bundle-cross (hash-ref msg "a" "")
+                                    (hash-ref msg "b" "")
+                                    seed)
+                      (catch (e) #f))))))
+    (reply (hash "op" "work-reply" "kind" "bundle" "id" id
+                 "ok" (if (and (hash? res) (hash-ref res "ok" #f)) #t #f)
+                 "bundle" (if (hash? res) res #f)
+                 "ms" (- (monotonic-ms) t0)))))
+
 (define (explore-do msg)
   (require "lib/archive")
   (let* ((t0 (monotonic-ms))
@@ -295,6 +319,7 @@
           ((string=? kind "thing") (thing-do msg))
           ((string=? kind "archive") (archive-do msg))
           ((string=? kind "explore") (explore-do msg))
+          ((string=? kind "bundle") (bundle-do msg))
           ((string=? kind "world") (world-do msg))
           ((string=? kind "gate") (gate-do msg))
           ((string=? kind "roster") (roster-do msg))

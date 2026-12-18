@@ -9,7 +9,7 @@
     #t
     (begin
       (display "FAIL ") (display name) (newline)
-      (exit 1))))
+      (error (string-append "FAIL " name)))))
 
 ; 1. Real quality scores (not hardcoded 1.0) and novelty tracking.
 (archive-reset-recent!)

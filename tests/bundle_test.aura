@@ -1,0 +1,74 @@
+; Unit tests for Joint World Genome (World Bundle) and Resonance Fusion (#194).
+(require "lib/edsl")
+(require "lib/bundle")
+(require "lib/resonance")
+(require "lib/ticket")
+
+(define (expect name ok)
+  (if ok
+    #t
+    (begin
+      (display "FAIL ") (display name) (newline)
+      (error (string-append "FAIL " name)))))
+
+; 1. Derive valid World Bundles from biomes.
+(define f-aurora (edsl-preset "aurora-ice"))
+(define f-cyber (edsl-preset "cyber-rain"))
+(define f-paris (edsl-preset "paris"))
+
+(define b1 (bundle-from-biome f-aurora 11))
+(define b2 (bundle-from-biome f-cyber 23))
+(expect "b1-valid" (bundle-valid? b1))
+(expect "b2-valid" (bundle-valid? b2))
+(expect "b1-score-range" (and (> (hash-ref b1 "score" 0.0) 0.25)
+                              (< (hash-ref b1 "score" 0.0) 1.0)))
+(expect "b1-has-all-tracks"
+  (and (> (string-length (hash-ref b1 "biome" "")) 20)
+       (> (string-length (hash-ref b1 "grade" "")) 10)
+       (> (string-length (hash-ref b1 "dress" "")) 10)
+       (> (string-length (hash-ref b1 "music" "")) 20)))
+
+; 2. Cross-breed two World Bundles into a new cohesive World Bundle.
+(define child (bundle-cross b1 b2 37))
+(expect "child-valid" (bundle-valid? child))
+(expect "child-fresh-biome" (and (not (string=? (hash-ref child "biome" "") f-aurora))
+                                 (not (string=? (hash-ref child "biome" "") f-cyber))))
+(define gchild (bundle-gate child))
+(expect "child-passes-gate" (hash-ref gchild "ok" #f))
+
+; 3. Resonance fusion produces real bounded physics + audiovisual specs.
+(define base-rules (hash "g" 32.0 "jump" 11.2 "speed" 8.0 "slide" 0.48
+                         "coyote" 0.12 "forgive" 0.12 "air" 0.0
+                         "magnet" 0.0 "pickup-pad" 0.10))
+(define active-cloud (list (hash "id" "feather.1.1" "ttl" 2)
+                           (hash "id" "cushion.1.1" "ttl" 2)))
+(define active-star (list (hash "id" "feather.1.1" "ttl" 2)
+                          (hash "id" "magnet.1.1" "ttl" 2)))
+
+(define f-cloud (resonance-fusion active-cloud))
+(expect "fusion-cloud-found" (and (hash? f-cloud)
+                                  (string=? (hash-ref f-cloud "id" "") "cloud-glide")))
+(define r-cloud (resonance-apply-rules base-rules f-cloud))
+(expect "fusion-air-boosted" (> (hash-ref r-cloud "air" 0.0) 0.0))
+(expect "fusion-air-bounded" (<= (hash-ref r-cloud "air" 0.0) 0.35))
+(expect "fusion-tag-set" (string=? (hash-ref r-cloud "resonance" "") "cloud-glide"))
+
+(define f-star (resonance-fusion active-star))
+(expect "fusion-star-found" (and (hash? f-star)
+                                 (string=? (hash-ref f-star "id" "") "star-magnet")))
+(define r-star (resonance-apply-rules base-rules f-star))
+(expect "fusion-magnet-boosted" (> (hash-ref r-star "magnet" 0.0) 0.2))
+
+; 4. Evolve fusion bundle and settle atomically via native Linear ticket.
+(define fb (resonance-evolve-bundle active-cloud f-paris 19))
+(expect "fusion-bundle-valid" (and (bundle-valid? fb)
+                                   (string=? (hash-ref fb "fusion-id" "") "cloud-glide")))
+(expect "ticket-stage" (resonance-ticket-stage! fb))
+(expect "ticket-open" (ticket-open?))
+(define settled (resonance-ticket-commit! "KEEP"))
+(expect "ticket-adopted" (and (pair? settled) (eq? (car settled) 'adopt)))
+(expect "ticket-one-shot" (not (ticket-open?)))
+(define double-settle (resonance-ticket-commit! "KEEP"))
+(expect "ticket-spent-on-second" (and (pair? double-settle) (eq? (car double-settle) 'spent)))
+
+(display "bundle-test ok") (newline)

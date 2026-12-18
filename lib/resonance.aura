@@ -88,3 +88,142 @@
 (define (resonance-primary active lang)
   (let ((t (resonance-titles active lang)))
     (if (pair? t) (car t) "")))
+
+; ── Real emergent fusion mechanics (#194) ──────────────────────
+; Maps active resonance tag combinations to bounded, fairness-safe
+; physics micro-tweaks and synchronized audiovisual surge parameters.
+(define resonance-fusions
+  (list
+    (hash "tags" (list "air" "slide" "gather")
+          "id" "rainbow-surge" "zh" "彩虹涌流" "en" "Rainbow Surge"
+          "mods" (hash "air" 0.08 "magnet" 0.25 "slide" 0.04)
+          "particles" "sparkles" "tempo-delta" 6 "mode" "mixolydian")
+    (hash "tags" (list "heavy" "slide" "steady")
+          "id" "earth-pulse" "zh" "大地脉动" "en" "Earth Pulse"
+          "mods" (hash "forgive" 0.03 "slide" 0.05 "coyote" 0.02)
+          "particles" "embers" "tempo-delta" 2 "mode" "dorian")
+    (hash "tags" (list "gather" "steady" "soft")
+          "id" "light-aura" "zh" "拾光结界" "en" "Light Aura"
+          "mods" (hash "magnet" 0.30 "forgive" 0.03 "pickup-pad" 0.04)
+          "particles" "fireflies" "tempo-delta" -2 "mode" "pentatonic")
+    (hash "tags" (list "air" "gather")
+          "id" "star-magnet" "zh" "星轨磁吸" "en" "Star Magnet"
+          "mods" (hash "air" 0.06 "magnet" 0.28 "pickup-pad" 0.03)
+          "particles" "stardust" "tempo-delta" 4 "mode" "mixolydian")
+    (hash "tags" (list "air" "soft")
+          "id" "cloud-glide" "zh" "云端滑翔" "en" "Cloud Glide"
+          "mods" (hash "air" 0.08 "coyote" 0.02 "forgive" 0.02)
+          "particles" "sparkles" "tempo-delta" -4 "mode" "pentatonic")
+    (hash "tags" (list "heavy" "steady")
+          "id" "titan-stride" "zh" "稳重步伐" "en" "Titan Stride"
+          "mods" (hash "forgive" 0.03 "coyote" 0.02)
+          "particles" "stardust" "tempo-delta" 0 "mode" "major")
+    (hash "tags" (list "slide" "soft")
+          "id" "velvet-slide" "zh" "柔滑加速" "en" "Velvet Slide"
+          "mods" (hash "slide" 0.05 "forgive" 0.02)
+          "particles" "snow" "tempo-delta" 2 "mode" "pentatonic")
+    (hash "tags" (list "slide" "gather")
+          "id" "trail-sweep" "zh" "疾风清道" "en" "Trail Sweep"
+          "mods" (hash "slide" 0.04 "magnet" 0.25)
+          "particles" "fireflies" "tempo-delta" 4 "mode" "major")
+    (hash "tags" (list "heavy" "air")
+          "id" "meteor-hop" "zh" "流星跃迁" "en" "Meteor Hop"
+          "mods" (hash "air" 0.07 "jump" 0.25)
+          "particles" "embers" "tempo-delta" 5 "mode" "dorian")
+    (hash "tags" (list "steady" "soft")
+          "id" "calm-flow" "zh" "舒缓心流" "en" "Calm Flow"
+          "mods" (hash "forgive" 0.03 "coyote" 0.02)
+          "particles" "fireflies" "tempo-delta" -4 "mode" "pentatonic")))
+
+(define (resonance-clamp x lo hi)
+  (let ((v (exact->inexact (if (number? x) x 0.0))))
+    (cond ((< v lo) lo) ((> v hi) hi) (else v))))
+
+; Return the highest-priority emergent fusion spec for active laws, or #f.
+(define (resonance-fusion active)
+  (let ((set (resonance-tag-set active)))
+    (let loop ((xs resonance-fusions))
+      (if (or (not (pair? xs)) (null? xs))
+        #f
+        (if (resonance-has-tags? set (hash-ref (car xs) "tags" (list)))
+          (car xs)
+          (loop (cdr xs)))))))
+
+; Apply bounded resonance fusion physics tweaks onto a rules hash without
+; violating fairness/physics safety ceilings.
+(define (resonance-apply-rules rules fusion)
+  (if (or (not (hash? rules)) (not (hash? fusion)))
+    rules
+    (let ((mods (hash-ref fusion "mods" #f)))
+      (if (not (hash? mods))
+        rules
+        (let* ((r0 (hash-set rules "resonance" (hash-ref fusion "id" "")))
+               (r1 (if (number? (hash-ref mods "air" #f))
+                     (hash-set r0 "air"
+                               (resonance-clamp (+ (hash-ref rules "air" 0.0)
+                                                   (hash-ref mods "air" 0.0))
+                                                0.0 0.35))
+                     r0))
+               (r2 (if (number? (hash-ref mods "magnet" #f))
+                     (hash-set r1 "magnet"
+                               (resonance-clamp (+ (hash-ref rules "magnet" 0.0)
+                                                   (hash-ref mods "magnet" 0.0))
+                                                0.0 1.80))
+                     r1))
+               (r3 (if (number? (hash-ref mods "slide" #f))
+                     (hash-set r2 "slide"
+                               (resonance-clamp (+ (hash-ref rules "slide" 0.48)
+                                                   (hash-ref mods "slide" 0.0))
+                                                0.32 0.72))
+                     r2))
+               (r4 (if (number? (hash-ref mods "forgive" #f))
+                     (hash-set r3 "forgive"
+                               (resonance-clamp (+ (hash-ref rules "forgive" 0.12)
+                                                   (hash-ref mods "forgive" 0.0))
+                                                0.08 0.24))
+                     r3))
+               (r5 (if (number? (hash-ref mods "coyote" #f))
+                     (hash-set r4 "coyote"
+                               (resonance-clamp (+ (hash-ref rules "coyote" 0.12)
+                                                   (hash-ref mods "coyote" 0.0))
+                                                0.08 0.22))
+                     r4))
+               (r6 (if (number? (hash-ref mods "pickup-pad" #f))
+                     (hash-set r5 "pickup-pad"
+                               (resonance-clamp (+ (hash-ref rules "pickup-pad" 0.10)
+                                                   (hash-ref mods "pickup-pad" 0.0))
+                                                0.05 0.24))
+                     r5))
+               (r7 (if (number? (hash-ref mods "jump" #f))
+                     (hash-set r6 "jump"
+                               (resonance-clamp (+ (hash-ref rules "jump" 11.2)
+                                                   (hash-ref mods "jump" 0.0))
+                                                9.5 13.0))
+                     r6)))
+          r7)))))
+
+; Evolve a gate-validated fusion World Bundle driven by active resonance + biome.
+(define (resonance-evolve-bundle active biome-form seed)
+  (let ((fusion (resonance-fusion active)))
+    (if (not (hash? fusion))
+      #f
+      (begin
+        (require "lib/bundle")
+        (let* ((base (bundle-from-biome biome-form seed)))
+          (if (not (bundle-valid? base))
+            #f
+            (hash-set (hash-set base "fusion" fusion)
+                      "fusion-id" (hash-ref fusion "id" ""))))))))
+
+; Stage and atomically settle a fusion bundle through native Linear ticket (#192/#194).
+(define (resonance-ticket-stage! bundle)
+  (require "lib/ticket")
+  (if (not (and (hash? bundle) (hash-ref bundle "ok" #f)))
+    #f
+    (begin
+      (if (ticket-open?) (ticket-discard!) #f)
+      (ticket-issue! bundle))))
+
+(define (resonance-ticket-commit! verdict-str)
+  (require "lib/ticket")
+  (ticket-settle! (hash "verdict" verdict-str)))

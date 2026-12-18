@@ -4320,7 +4320,9 @@
              (proof (law-proof-find id))
              (fair (and (hash? proof) (hash-ref proof "ok" #f) (not (law-force-rollback?))))
              (active (law-active-join law-active id))
-             (rules (law-active-compose (law-base-rules) active))
+             (rules0 (law-active-compose (law-base-rules) active))
+             (fusion (if daily-on #f (try (resonance-fusion active) (catch (e) #f))))
+             (rules (if (hash? fusion) (resonance-apply-rules rules0 fusion) rules0))
              (label (law-join (law-active-ids active)))
              (cand (evo:candidate label (hash "id" (string-append "l" (int-str level-n))
                                                 "target" "rule-gravity")))
@@ -9783,6 +9785,15 @@
        ((string=? kind "pals-tell") (pals-tell-adopt-reply msg))
        ((string=? kind "dream-walk") (dream-walk-adopt-reply msg))
        ((string=? kind "explore") (explore-adopt-reply msg))
+       ((string=? kind "bundle")
+        (let ((b (hash-ref msg "bundle" #f)))
+          (if (and (hash? b) (hash-ref b "ok" #f) (string? (hash-ref b "biome" #f)))
+            (explore-ingest! (list (hash "form" (hash-ref b "biome" "")
+                                         "score" (hash-ref b "score" 0.75)
+                                         "novelty" 0.85 "contrast" 0.80
+                                         "source" "bundle"))
+                             "bundle")
+            #f)))
        ((string=? kind "archive")
        (set! archive-pending #f)
        (let ((a (hash-ref msg "archive" #f)))
@@ -10451,6 +10462,7 @@
   ; first offer does not compile it inside an idle window.
   (require "lib/ticket")
   (require "lib/explore")
+  (require "lib/bundle")
   ; First calls of reset, a chunk, and a roster check compile on the
   ; hello and the first guest. Do them before the port opens.
   (try (begin
