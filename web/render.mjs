@@ -3464,20 +3464,23 @@ export function createRenderer(canvas, hooks) {
       eye[2] += right.rz * away * nudge;
       eye[1] += nudge * (whooshSide === 0 ? 0.7 : 0.28);
     }
-    drawFov = camFov - (hitStop > 0 ? (activeProfile.shake || 0.04) * (hitStop / JUICE.hitStop) * 1.4 : 0);
+    const portal = st.portal && st.portal.active ? st.portal : null;
+    drawFov = camFov - (hitStop > 0 ? (activeProfile.shake || 0.04) * (hitStop / JUICE.hitStop) * 1.4 : 0)
+      + (portal ? (portal.camFovDelta || 0) : 0);
     // Chest height, several metres ahead: a short downward gaze, not a
     // view onto the road. The eye is CAM_BACK behind, and a bend still
     // rebases only past 8 m. The look height is the road there, so an
     // uphill tips the view by that grade.
     const at = [
       basis.x + ox * 0.22 + Math.sin(psi) * lookAhead,
-      CAM_LOOK_Y + Math.max(0, rel) * 0.12 + floaty * 0.25 + camLook,
+      CAM_LOOK_Y + Math.max(0, rel) * 0.12 + floaty * 0.25 + camLook + (portal ? (portal.camPitch || 0) * 4.5 : 0),
       basis.z + oz * 0.22 + Math.cos(psi) * lookAhead,
     ];
     let gaze = at;
     let gazeUp = [0, 1, 0];
-    if (trauma > 0) {
-      const shaken = applyViewShake(eye, at, gazeUp, shakeAngles(trauma, st.time || 0, SHAKE.maxDeg));
+    const viewTrauma = Math.max(trauma, portal ? (portal.camShake || 0) : 0);
+    if (viewTrauma > 0) {
+      const shaken = applyViewShake(eye, at, gazeUp, shakeAngles(viewTrauma, st.time || 0, SHAKE.maxDeg));
       gaze = shaken.at;
       gazeUp = shaken.up;
     }
@@ -4907,16 +4910,25 @@ export function createRenderer(canvas, hooks) {
     const hero = st.hero || {};
     const heroPlan = hero.plan || "keeper";
     const dressed = !drawsKeeper(hero);
-    spin = feet.psi;
+    const pScale = portal ? Math.max(0.01, portal.heroScale || 1) : 1;
+    const heroY = py + (portal ? (portal.heroYOffset || 0) : 0);
+    spin = feet.psi + (portal ? (portal.heroSpin || 0) : 0);
     const blinkOff = !!(st.blink && Math.floor((st.time || 0) * 3) % 2 === 0);
-    if (alive) {
-      if (!wantShadow) {
+    if (portal && portal.beam > 0.02) {
+      const col = portal.accent || [0.48, 0.86, 1];
+      const beamSpot = spot(0, 0);
+      const bAmt = portal.beam;
+      push(beamSpot.x, floorDraw + 2.4, beamSpot.z, 0.65 * bAmt + 0.18, 4.8, 0.65 * bAmt + 0.18, 1, col, 0.1, 0.95);
+      push(beamSpot.x, floorDraw + 0.08, beamSpot.z, 1.8 * (1.2 - bAmt * 0.5), 0.08, 1.8 * (1.2 - bAmt * 0.5), 1, col, 0.1, 0.85);
+    }
+    if (alive && pScale > 0.03) {
+      if (!wantShadow && !portal) {
         const shadow = spot(0, 0);
         push(shadow.x, floorDraw + 0.02, shadow.z, sliding ? 0.95 : 0.62, 0.025, sliding ? 0.9 : 0.5, 0, [0.18, 0.12, 0.08], 1, 0);
       }
       if (!blinkOff) {
-      casting = wantShadow;
-      if ((st.g || 32) < 26) {
+      casting = wantShadow && !portal;
+      if ((st.g || 32) < 26 && !portal) {
         const glow = [0.78, 0.92, 1];
         const bob = reduced ? 0 : Math.sin((st.time || 0) * 3) * 0.02;
         const footL = spot(0.02, leanLat - 0.16);
@@ -4926,29 +4938,29 @@ export function createRenderer(canvas, hooks) {
       }
       if (dressed) {
         const at = spot(sliding ? 0.12 : 0, leanLat);
-        drawBody(heroPlan, at.x, py + (sliding ? -0.22 : 0), at.z, contrastInk(palRgb(hero), pal.path || [0.2, 0.4, 0.6], pal.sky, pal.fog), st.time || 0, reduced);
+        drawBody(heroPlan, at.x, heroY + (sliding ? -0.22 : 0), at.z, contrastInk(palRgb(hero), pal.path || [0.2, 0.4, 0.6], pal.sky, pal.fog), st.time || 0, reduced);
       } else {
         if (!sliding) {
           const leg = air ? -0.12 : swing * 0.32;
-          const legL = spot(leg, -0.16 + leanLat);
-          const legR = spot(-leg, 0.16 + leanLat);
-          push(legL.x, py + 0.22, legL.z, 0.14, 0.4, 0.15, 0, pal.bodyDeep, 0.45, 0.02);
-          push(legR.x, py + 0.22, legR.z, 0.14, 0.4, 0.15, 0, pal.bodyDeep, 0.45, 0.02);
+          const legL = spot(leg * pScale, (-0.16 + leanLat) * pScale);
+          const legR = spot(-leg * pScale, (0.16 + leanLat) * pScale);
+          push(legL.x, heroY + 0.22 * pScale, legL.z, 0.14 * pScale, 0.4 * pScale, 0.15 * pScale, 0, pal.bodyDeep, 0.45, 0.02);
+          push(legR.x, heroY + 0.22 * pScale, legR.z, 0.14 * pScale, 0.4 * pScale, 0.15 * pScale, 0, pal.bodyDeep, 0.45, 0.02);
         }
-        const torsoY = py + (sliding ? 0.3 : 0.5 * squash) - posture * 0.12;
-        const torso = sliding ? 0.52 : 0.46 * widen;
-        const hip = spot(posture * 0.4, leanLat);
-        push(hip.x, torsoY, hip.z, torso, sliding ? 0.3 : 0.42 * squash, sliding ? 0.62 : 0.4, 0, pal.body, 0.35, 0.5);
-        const hy = torsoY + (sliding ? 0.16 : 0.34 * squash) - posture * 0.2;
-        const head = spot(sliding ? 0.16 : posture, leanLat * 0.2);
-        push(head.x, hy, head.z, sliding ? 0.32 : 0.44, sliding ? 0.26 : 0.4, sliding ? 0.3 : 0.4, 1, pal.head, 0.2, 0.5);
+        const torsoY = heroY + (sliding ? 0.3 : 0.5 * squash) * pScale - posture * 0.12;
+        const torso = (sliding ? 0.52 : 0.46 * widen) * pScale;
+        const hip = spot(posture * 0.4, leanLat * pScale);
+        push(hip.x, torsoY, hip.z, torso, (sliding ? 0.3 : 0.42 * squash) * pScale, (sliding ? 0.62 : 0.4) * pScale, 0, pal.body, 0.35, 0.5);
+        const hy = torsoY + (sliding ? 0.16 : 0.34 * squash) * pScale - posture * 0.2;
+        const head = spot(sliding ? 0.16 : posture, leanLat * 0.2 * pScale);
+        push(head.x, hy, head.z, (sliding ? 0.32 : 0.44) * pScale, (sliding ? 0.26 : 0.4) * pScale, (sliding ? 0.3 : 0.4) * pScale, 1, pal.head, 0.2, 0.5);
         if (!sliding) {
           const flame = reduced ? 0 : Math.sin(st.time * 11) * 0.035;
-          const tuft = spot(-0.02, leanLat * 0.15);
-          push(tuft.x, hy + 0.32 + flame + pulse * 0.05, tuft.z, 0.13, 0.3, 0.13, 1, pal.cape, 0.12, 1);
+          const tuft = spot(-0.02, leanLat * 0.15 * pScale);
+          push(tuft.x, hy + (0.32 + flame + pulse * 0.05) * pScale, tuft.z, 0.13 * pScale, 0.3 * pScale, 0.13 * pScale, 1, pal.cape, 0.12, 1);
         }
       }
-      drawGear(spot, py, leanLat, sliding, st.time || 0, reduced, st.gear || 1, st.ward == null ? 1 : st.ward, pal, reduced ? 0 : stride, !dressed);
+      if (!portal || pScale > 0.5) drawGear(spot, heroY, leanLat, sliding, st.time || 0, reduced, st.gear || 1, st.ward == null ? 1 : st.ward, pal, reduced ? 0 : stride, !dressed);
       // Two pale bodies beside the runner while a fork is on screen.
       // They are not pieces, so they never collide, and they leave with the cue.
       const fork = typeof st.fork === "number" ? st.fork : 0;

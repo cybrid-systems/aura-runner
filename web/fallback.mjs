@@ -74,19 +74,25 @@ export function createFallback(canvas) {
         : css(pal.hurdle);
       ctx.fillRect(x - bw * 0.5, y - bh, bw, bh);
     }
-    const hy = h * 0.7 + (view.y || 0) * -18;
-    ctx.fillStyle = "rgba(36, 18, 8, 0.28)";
-    ctx.beginPath();
-    ctx.ellipse(w * 0.5 + shift * 0.15, h * 0.78, 22, 8, 0, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.fillStyle = css(pal.body);
-    ctx.beginPath();
-    ctx.arc(w * 0.5 + shift * 0.15, hy, 16, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.fillStyle = css(pal.head);
-    ctx.beginPath();
-    ctx.arc(w * 0.5 + shift * 0.15, hy - 18, 10, 0, Math.PI * 2);
-    ctx.fill();
+    const portal = view.portal && view.portal.active ? view.portal : null;
+    const pScale = portal ? Math.max(0.05, portal.heroScale || 1) : 1;
+    const hy = h * 0.7 + ((view.y || 0) + (portal ? (portal.heroYOffset || 0) : 0)) * -18;
+    if (!portal) {
+      ctx.fillStyle = "rgba(36, 18, 8, 0.28)";
+      ctx.beginPath();
+      ctx.ellipse(w * 0.5 + shift * 0.15, h * 0.78, 22, 8, 0, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    if (!portal || pScale > 0.08) {
+      ctx.fillStyle = css(pal.body);
+      ctx.beginPath();
+      ctx.arc(w * 0.5 + shift * 0.15, hy, 16 * pScale, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = css(pal.head);
+      ctx.beginPath();
+      ctx.arc(w * 0.5 + shift * 0.15, hy - 18 * pScale, 10 * pScale, 0, Math.PI * 2);
+      ctx.fill();
+    }
     canvas.dataset.instances = String(pieces.length);
     canvas.dataset.tier = quality.tier;
     canvas.dataset.quality = quality.mode;

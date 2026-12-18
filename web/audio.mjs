@@ -559,6 +559,43 @@ export function createAudio() {
     ], 2);
   }
   function pop() { tone(180, 0.09, "sine", 0.4); tone(520, 0.12, "triangle", 0.28); }
+  function portalFall() {
+    if (!canPlaySfx()) return;
+    const now = ctx.currentTime;
+    const osc = ctx.createOscillator();
+    const g = ctx.createGain();
+    osc.type = "sine";
+    osc.frequency.setValueAtTime(520, now);
+    osc.frequency.exponentialRampToValueAtTime(110, now + 0.42);
+    g.gain.setValueAtTime(0.001, now);
+    g.gain.linearRampToValueAtTime(0.18, now + 0.03);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.46);
+    osc.connect(g);
+    g.connect(sfxGain);
+    osc.start(now);
+    osc.stop(now + 0.48);
+  }
+
+  function portalEmerge() {
+    if (!canPlaySfx()) return;
+    const now = ctx.currentTime;
+    const notes = [392, 523.25, 659.25, 783.99];
+    for (let i = 0; i < notes.length; i++) {
+      const t0 = now + i * 0.055;
+      const osc = ctx.createOscillator();
+      const g = ctx.createGain();
+      osc.type = "triangle";
+      osc.frequency.setValueAtTime(notes[i], t0);
+      g.gain.setValueAtTime(0.001, t0);
+      g.gain.linearRampToValueAtTime(0.11, t0 + 0.03);
+      g.gain.exponentialRampToValueAtTime(0.001, t0 + 0.34);
+      osc.connect(g);
+      g.connect(sfxGain);
+      osc.start(t0);
+      osc.stop(t0 + 0.36);
+    }
+  }
+
   function ward() { tone(494, 0.09, "sine", 0.14); tone(740, 0.14, "triangle", 0.1); }
 
   function noteVoice() {
@@ -912,7 +949,7 @@ export function createAudio() {
   publish();
 
   return {
-    unlock, jump, slide, coin, pickup, cheer, rise, nice, spring, die, keep, land, near, pop, ward,
+    unlock, jump, slide, coin, pickup, cheer, rise, nice, spring, die, keep, land, near, pop, ward, portalFall, portalEmerge,
     music, setMuted, setHear, setVolume, follow, tuneKeep, tuneRollback, tuneHear: tuneKeep, resetTune, skip,
     get muted() { return muted; },
     get hear() { return hear; },

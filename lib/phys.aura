@@ -826,8 +826,10 @@
            (p1 (if (> (pxs p0 7) 0.0) (pset p0 7 (max 0.0 (- (pxs p0 7) dt))) p0))
            (p2 (if (> (pxs p1 8) 0.0) (pset p1 8 (max 0.0 (- (pxs p1 8) dt))) p1))
            (coyote-before (pxs p2 4))
-           (grounded (and (<= (player-y p2) (+ floor0 0.0001))
-                          (not (over-gap? (player-x p2) (body-lane p2) pieces))))
+           (y0 (player-y p2))
+           (was-over-gap (over-gap? (player-x p2) (body-lane p2) pieces))
+           (grounded (and (<= y0 (+ floor0 0.0001))
+                          (not was-over-gap)))
            (p3 (if grounded
                  (pset p2 4 coyote-max)
                  (pset p2 4 (max 0.0 (- coyote-before dt)))))
@@ -892,7 +894,7 @@
            (y2 (if sticky floor1 y))
            (vy2 (if sticky climb vy))
            (p7 (pset (pset (pset (pset p6 0 x) 1 y2) 2 vy2) 14 thrust1)))
-      (let ((done (finish-step p7 pieces rules climb)))
+      (let ((done (finish-step p7 pieces rules climb was-over-gap y0 floor0)))
         (list (ease-lane (car done) dt) (car (cdr done)) (car (cdr (cdr done)))))))))
 
 ; The kernel is the same fixed step, compiled once as a .so and once as
@@ -907,7 +909,7 @@
         (if r r (step-aura p pieces rules dt held)))
       (step-aura p pieces rules dt held))))
 
-(define (finish-step p7 pieces rules climb)
+(define (finish-step p7 pieces rules climb was-over-gap y0 floor0)
   (let ((floor (road-height (player-x p7) pieces)))
     ; Coyote was reset on the step that still started on the ground, so
     ; the crossing step itself does not spend it. A playing run keeps
@@ -931,15 +933,32 @@
       ; Rising means leaving the surface, not moving up more slowly than
       ; the hill. Falling settles onto the slope. Climb is 0 on a flat
       ; road, so that landing still zeroes the vertical speed.
+      ; 若上一帧在坑内且已落到路面以下、未起跳就撞到坑对岸，则判定为掉入坑洞。
       (let* ((vy (player-vy p7))
              (thrust (pxs p7 14))
              (rising (or (> vy (+ climb 0.02)) (> thrust 0.0)))
-             (landed (if (<= (player-y p7) floor)
-                       (if rising
-                         (pset p7 1 floor)
-                         (pset (pset (pset p7 1 floor) 2 climb) 14 0.0))
-                       p7)))
-        (collide landed pieces rules)))))
+             (pit-wall (and was-over-gap
+                            (<= y0 (+ floor0 0.001))
+                            (< (player-y p7) (- floor 0.005))
+                            (not rising))))
+        (if pit-wall
+          (if (strict? rules)
+            (list (pset p7 5 0.0) pieces "dead")
+            (let* ((fresh (<= (player-grace p7) 0.0))
+                   (settled (pset (pset (pset p7 1 floor) 2 0.0) 14 0.0))
+                   (lifted (lift-out settled pieces))
+                   (next (if fresh (pay-bump lifted) lifted))
+                   (hit (collide next pieces rules))
+                   (ev0 (car (cdr (cdr hit))))
+                   (ev (if (string=? ev0 "bump") "bump" (if fresh "oops" ev0)))
+                   (body (if (string=? ev "oops") (pset (car hit) 12 0.0) (car hit))))
+              (list body (car (cdr hit)) ev)))
+          (let ((landed (if (<= (player-y p7) floor)
+                          (if rising
+                            (pset p7 1 floor)
+                            (pset (pset (pset p7 1 floor) 2 climb) 14 0.0))
+                          p7)))
+            (collide landed pieces rules)))))))
 
 ; Spans sit inside the authored box, give or take a few centimetres.
 ; A metre of slack makes this skip exact: a piece this far from the
@@ -1565,8 +1584,10 @@
              (p2 (if (> (pxs p1 8) 0.0) (pset p1 8 (max 0.0 (- (pxs p1 8) dt))) p1))
              (lane0 (body-lane p2))
              (coyote-before (pxs p2 4))
-             (grounded (and (<= (player-y p2) (+ floor0 0.0001))
-                            (not (gap-here? px0 lane0 gaps gn))))
+             (y0 (player-y p2))
+             (was-over-gap (gap-here? px0 lane0 gaps gn))
+             (grounded (and (<= y0 (+ floor0 0.0001))
+                            (not was-over-gap)))
              (p3 (if grounded
                    (pset p2 4 coyote-max)
                    (pset p2 4 (max 0.0 (- coyote-before dt)))))
@@ -1617,7 +1638,7 @@
              (p7 (pset (pset (pset (pset p6 0 x) 1 y2) 2 vy2) 14 thrust1))
              (tagged (near-pieces (live-vec st) (live-n st) (live-head st) movers x))
              (plist (pieces-of tagged))
-             (done (finish-live p7 plist rules climb gaps gn slabs sn))
+             (done (finish-live p7 plist rules climb gaps gn slabs sn was-over-gap y0 floor0))
              (body (ease-lane (car done) dt))
              (out (car (cdr done)))
              (ev (car (cdr (cdr done)))))
@@ -1631,7 +1652,7 @@
                 (player-x body))
               ev))))))
 
-(define (finish-live p7 pieces rules climb gaps gn slabs sn)
+(define (finish-live p7 pieces rules climb gaps gn slabs sn was-over-gap y0 floor0)
   (let ((floor (slab-h (player-x p7) slabs sn))
         (lane (body-lane p7)))
     (if (and (<= (player-y p7) floor)
@@ -1651,12 +1672,28 @@
       (let* ((vy (player-vy p7))
              (thrust (pxs p7 14))
              (rising (or (> vy (+ climb 0.02)) (> thrust 0.0)))
-             (landed (if (<= (player-y p7) floor)
-                       (if rising
-                         (pset p7 1 floor)
-                         (pset (pset (pset p7 1 floor) 2 climb) 14 0.0))
-                       p7)))
-        (collide landed pieces rules)))))
+             (pit-wall (and was-over-gap
+                            (<= y0 (+ floor0 0.001))
+                            (< (player-y p7) (- floor 0.005))
+                            (not rising))))
+        (if pit-wall
+          (if (strict? rules)
+            (list (pset p7 5 0.0) pieces "dead")
+            (let* ((fresh (<= (player-grace p7) 0.0))
+                   (settled (pset (pset (pset p7 1 floor) 2 0.0) 14 0.0))
+                   (lifted (lift-out-live settled gaps gn slabs sn))
+                   (next (if fresh (pay-bump lifted) lifted))
+                   (hit (collide next pieces rules))
+                   (ev0 (car (cdr (cdr hit))))
+                   (ev (if (string=? ev0 "bump") "bump" (if fresh "oops" ev0)))
+                   (body (if (string=? ev "oops") (pset (car hit) 12 0.0) (car hit))))
+              (list body (car (cdr hit)) ev)))
+          (let ((landed (if (<= (player-y p7) floor)
+                          (if rising
+                            (pset p7 1 floor)
+                            (pset (pset (pset p7 1 floor) 2 climb) 14 0.0))
+                          p7)))
+            (collide landed pieces rules)))))))
 
 (define (near-pieces vec n head movers px)
   (let ((lo (- px 6.0))

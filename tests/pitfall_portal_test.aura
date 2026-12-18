@@ -1,0 +1,57 @@
+; 窄坑踩踏掉落判定与异世界 EDSL 预设单测
+(require "lib/phys")
+(require "lib/edsl")
+
+(define rules (rules-of 32.0 11.2 8.0 0.55 0.12 0.08))
+(define fast-rules (rules-of 32.0 11.2 14.0 0.55 0.12 0.08))
+
+(define (run-gap gap-w r jump-at)
+  (let ((ps (list (piece 1.0 0.0 6.0 0.45 0.0)
+                  (piece 2.0 6.0 gap-w 1.2 -1.2)
+                  (piece 1.0 (+ 6.0 gap-w) 20.0 0.45 0.0)))
+        (p (make-player 5.0))
+        (saw-oops 0))
+    (let loop ((i 0) (cur p) (cur-ps ps))
+      (if (>= i 90)
+        (list saw-oops (player-x cur) (player-y cur))
+        (let* ((cur1 (if (and (>= jump-at 0) (= i jump-at))
+                       (press-jump cur 0.12)
+                       cur))
+               (res (step cur1 cur-ps r PHYS-DT))
+               (ev (car (cdr (cdr res)))))
+          (if (string=? ev "oops") (set! saw-oops (+ saw-oops 1)) #f)
+          (loop (+ i 1) (car res) (car (cdr res))))))))
+
+; 1. 0.95m 窄坑在 8 m/s 下不跳直接踩过去，必须触发 oops（且只触发一次）
+(define r-narrow (run-gap 0.95 rules -1))
+(if (not (= (car r-narrow) 1))
+  (begin (display "FAIL narrow-pit-8mps ") (display r-narrow) (newline) (exit 1))
+  #t)
+
+; 2. 1.5m 坑在 14 m/s 高速下不跳直接踩过去，必须触发 oops
+(define r-fast (run-gap 1.5 fast-rules -1))
+(if (not (= (car r-fast) 1))
+  (begin (display "FAIL fast-pit-14mps ") (display r-fast) (newline) (exit 1))
+  #t)
+
+; 3. 提前起跳可以干净越过 0.95m 坑，不触发 oops
+(define r-jump (run-gap 0.95 rules 5))
+(if (not (= (car r-jump) 0))
+  (begin (display "FAIL jump-clear-pit ") (display r-jump) (newline) (exit 1))
+  #t)
+
+; 4. 4 个异世界 EDSL 预设都可通过 edsl-check 校验且有中文名
+(define otherworlds (list "crystal-abyss" "ember-hollow" "mirror-sea" "star-sanctum"))
+(let loop ((xs otherworlds))
+  (if (null? xs)
+    #t
+    (let* ((id (car xs))
+           (form (edsl-preset id))
+           (chk (if (string? form) (edsl-check form) #f))
+           (ok (and (hash? chk) (hash-ref chk "ok" #f)))
+           (zh (edsl-say id "zh")))
+      (if (not (and ok (string? zh) (> (string-length zh) 0)))
+        (begin (display "FAIL otherworld ") (display id) (newline) (exit 1))
+        (loop (cdr xs))))))
+
+(display "pitfall-portal-aura ok\n")

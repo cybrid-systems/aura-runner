@@ -787,8 +787,9 @@ static int lumen_step_inner(LumenKernel *k, double *p, double *pieces, uint32_t 
   if (p[8] > 0.0) p[8] = lm_max(0.0, p[8] - dt);
   coyote_before = p[4];
   lane0 = body_lane(p);
-  grounded = p[1] <= floor0 + 0.0001 &&
-             !over_gap(p[0], lane0, pieces, n, lens);
+  double y0 = p[1];
+  int was_over_gap = over_gap(p[0], lane0, pieces, n, lens);
+  grounded = y0 <= floor0 + 0.0001 && !was_over_gap;
   if (grounded) p[4] = coyote_max;
   else p[4] = lm_max(0.0, coyote_before - dt);
   can_ground = grounded || p[4] > 0.0;
@@ -880,15 +881,36 @@ static int lumen_step_inner(LumenKernel *k, double *p, double *pieces, uint32_t 
       if (event == LUMEN_EV_OOPS) p[12] = 0.0;
     }
   } else {
-    if (p[1] <= floor1) {
-      int rising = p[14] > LM_EPS || p[2] > climb + 0.02;
-      p[1] = floor1;
-      if (!rising) {
-        p[2] = climb;
-        p[14] = 0.0;
+    int rising = p[14] > LM_EPS || p[2] > climb + 0.02;
+    int pit_wall = was_over_gap && y0 <= floor0 + 0.001 &&
+                   p[1] < floor1 - 0.005 && !rising;
+    if (pit_wall) {
+      if (rule_strict(rules, nr)) {
+        p[5] = 0.0;
+        ease_lane(p, dt, rules, nr);
+        return LUMEN_EV_DEAD;
       }
+      {
+        int fresh = p[11] <= 0.0;
+        p[1] = floor1;
+        p[2] = 0.0;
+        p[14] = 0.0;
+        lift_out(p, pieces, n, lens);
+        if (fresh) pay_bump(p, rules, nr);
+        event = collide(k, p, pieces, n, lens, rules, nr);
+        if (event != LUMEN_EV_BUMP && fresh) event = LUMEN_EV_OOPS;
+        if (event == LUMEN_EV_OOPS) p[12] = 0.0;
+      }
+    } else {
+      if (p[1] <= floor1) {
+        p[1] = floor1;
+        if (!rising) {
+          p[2] = climb;
+          p[14] = 0.0;
+        }
+      }
+      event = collide(k, p, pieces, n, lens, rules, nr);
     }
-    event = collide(k, p, pieces, n, lens, rules, nr);
   }
   ease_lane(p, dt, rules, nr);
   return event;

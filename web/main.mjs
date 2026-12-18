@@ -1,6 +1,7 @@
 import { DT, bodyLane, clearVarJump, makePlayer, praiseClear, pressJump, pressLane, pressSlide, rulesOf, step, useKernel } from "./sim.mjs";
 import { loadKernel } from "./kernel.mjs";
-import { gradeForPace, invalidateRoadIndex, paceOnGrade } from "./road.mjs";
+import { gradeForPace, invalidateRoadIndex, paceOnGrade, roadHeight } from "./road.mjs";
+import { cancelPortal, createPortalState, portalBanner, portalMessage, portalVisual, startPortal, stepPortal } from "./portal.mjs";
 import { applyParamTable } from "./paramtable.mjs";
 import { applyPrototypes } from "./prototypes.mjs";
 import { shaderStats } from "./post.mjs";
@@ -63,6 +64,30 @@ const saidEl = document.getElementById("said");
 const toastEl = document.getElementById("toast");
 const flashEl = document.getElementById("flash");
 const dangerEl = document.getElementById("danger");
+const portalEl = document.getElementById("portal");
+const portal = createPortalState();
+window.__lumenPortal = portal;
+function paintPortal(vis) {
+  if (!portalEl) return;
+  if (!vis || !vis.active) {
+    portalEl.hidden = true;
+    portalEl.style.setProperty("--portal-veil", "0");
+    portalEl.style.setProperty("--portal-iris", "1");
+    return;
+  }
+  const c = vis.accent || [0.48, 0.86, 1];
+  portalEl.hidden = false;
+  portalEl.style.setProperty("--portal-iris", String(vis.iris.toFixed(4)));
+  portalEl.style.setProperty("--portal-veil", String(vis.veil.toFixed(4)));
+  portalEl.style.setProperty("--portal-r", String(Math.round(c[0] * 255)));
+  portalEl.style.setProperty("--portal-g", String(Math.round(c[1] * 255)));
+  portalEl.style.setProperty("--portal-b", String(Math.round(c[2] * 255)));
+}
+function sendPortal(target) {
+  if (!ws || ws.readyState !== 1) return;
+  const msg = portalMessage(target, LANG);
+  if (msg) ws.send(JSON.stringify(msg));
+}
 const comboEl = document.getElementById("combo");
 const multEl = document.getElementById("mult");
 const evoEl = document.getElementById("evo");
@@ -1069,6 +1094,8 @@ function resetLocal() {
   runMult = 1;
   biomeName = venueId(params.get("venue")) ? params.get("venue") : "garden";
   biomeSpec = null;
+  cancelPortal(portal);
+  paintPortal(portalVisual(portal));
   moodName = params.get("mood") && MOODS.has(params.get("mood")) ? params.get("mood") : "day";
   bannerId = 0;
   bannerUntil = 0;
@@ -2680,6 +2707,19 @@ function frame(now) {
   } else if (alive && !runOver && !poseHold && !waitStart) {
     // A hit freezes the prediction. Input waits with a timestamp and the
     // server tick below still goes out, so the core keeps its own clock.
+    const pstep = stepPortal(portal, dt * 1000);
+    if (pstep.switched && pstep.target) {
+      biomeName = pstep.target.id;
+      biomeSpec = pstep.target.spec;
+      moodName = pstep.target.mood;
+      player[11] = Math.max(player[11], 1.6);
+      present.snap(poseFrom(player), pieces);
+      sendPortal(pstep.target);
+      audio.portalEmerge();
+      showCue(portalBanner(pstep.target, LANG));
+    }
+    const pvis = portalVisual(portal);
+    paintPortal(pvis);
     if (freezeLeft > 0) {
       freezeOwed += dt;
       if (inp.jump) { heldInput.push({ kind: "jump", at: freezeOwed }); audio.jump(); }
@@ -2693,6 +2733,8 @@ function frame(now) {
         freezeOwed = 0;
         catching = true;
       }
+    } else if (pvis.freezeSim) {
+      acc = 0;
     } else {
       if (inp.jump) { pressJump(player, rules["jump-buffer"]); jumpQ = 1; audio.jump(); }
       if (inp.slide) { pressSlide(player, rules["slide-buffer"]); slideQ = 1; audio.slide(); latency.markSim("slide", now); }
@@ -2711,7 +2753,7 @@ function frame(now) {
     // Stopping the whole step at the end of the sent road froze a jump
     // in the air until the next chunk arrived. Keep falling, and do not
     // run past the road that has actually been sent.
-    while (!(freezeLeft > 0) && acc >= DT && guard < (catching ? CATCH_CAP : 4)) {
+    while (!(freezeLeft > 0) && !pvis.freezeSim && acc >= DT && guard < (catching ? CATCH_CAP : 4)) {
       if (catching) {
         const queued = takeDue(heldInput, replayCursor, DT);
         heldInput = queued.rest;
@@ -2730,6 +2772,8 @@ function frame(now) {
       // afterwards left the body on a hill it had not reached.
       if (feverEnabled) applyFlow(flowTick(flow, DT, true));
       const preX = player[0];
+      const preLx = player[9];
+      const preFloor = roadHeight(preX, pieces);
       present.note(poseFrom(player), pieces);
       const magnetWas = rules.magnet;
       const feverPull = feverEnabled && flow.on;
@@ -2827,8 +2871,26 @@ function frame(now) {
         } else {
           stumble = 1500;
           player[5] = 1;
-          showCue(ev === "oops" ? "Back on the path" : "Oops! Keep going");
-          if (ev === "oops") askNextCity();
+          if (ev === "oops") {
+            const started = startPortal(portal, {
+              currentBiome: biomeName,
+              reduced,
+              pitX: preX,
+              pitLx: preLx,
+              pitFloor: preFloor,
+            });
+            if (started) {
+              paintPortal(portalVisual(portal));
+              audio.portalFall();
+              heldInput = [];
+              acc = 0;
+              break;
+            }
+            showCue("Back on the path");
+            askNextCity();
+          } else {
+            showCue("Oops! Keep going");
+          }
           audio.near();
           musicHit = true;
           if (ev === "bump") {
@@ -2957,10 +3019,12 @@ function frame(now) {
       window.__lumenShown = shown.pose;
       const drawNow = freezeLeft > 0 ? freezeMark : now;
       const drawPieces = present.pieces(pieces, shown.alpha);
-      frameArgs.x = shown.pose.x;
-      frameArgs.y = shown.pose.y;
-      frameArgs.vy = player[2];
-      frameArgs.lx = shown.pose.lx;
+      const drawPortal = portalVisual(portal);
+      frameArgs.x = drawPortal.usePitPose ? drawPortal.pitX : shown.pose.x;
+      frameArgs.y = drawPortal.usePitPose ? drawPortal.pitFloor : shown.pose.y;
+      frameArgs.vy = drawPortal.active ? 0 : player[2];
+      frameArgs.lx = drawPortal.usePitPose ? drawPortal.pitLx : shown.pose.lx;
+      frameArgs.portal = drawPortal;
       frameArgs.slide = player[3];
       frameArgs.time = drawNow / 1000;
       frameArgs.now = drawNow;

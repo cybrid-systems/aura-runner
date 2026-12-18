@@ -7724,6 +7724,24 @@
               (maybe-refine! text full))
             (preview-back!)))))))
 
+
+; 玩家掉入坑洞穿越到异世界或返回主世界时，同步切换后端当前群系并下发规则。
+(define (on-portal c msg)
+  (load-slow!)
+  (let* ((raw (hash-ref msg "biome" ""))
+         (target (if (string? raw) raw ""))
+         (lang (wish-lang (hash-ref msg "lang" "")))
+         (preset (edsl-preset target)))
+    (set! wish-locale lang)
+    (if (string? preset)
+      (begin
+        (consider-edsl! preset (edsl-say target lang) #t #t)
+        (flush-notes! c)
+        (if rules-dirty
+          (send-rules! c)
+          #f))
+      #f)))
+
 (define (on-wish c msg)
   (set! wish-locale (wish-lang (hash-ref msg "lang" "")))
   (if (wish-has-audio? msg)
@@ -10074,6 +10092,7 @@
       ((string=? op "primer") (on-primer c msg))
       ((string=? op "propose") (on-propose c msg))
       ((string=? op "wish") (on-wish c msg))
+      ((string=? op "portal") (on-portal c msg))
       ((string=? op "grade") (on-grade c msg))
       ((string=? op "dress") (on-dress c msg))
       ((string=? op "thing-bad") (on-thing-bad c msg))

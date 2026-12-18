@@ -412,7 +412,9 @@ function stepJS(p, pieces, rules, dt, maxX = Infinity, held = false, roadScale =
   if (p[7] > 0) p[7] = Math.max(0, p[7] - dt);
   if (p[8] > 0) p[8] = Math.max(0, p[8] - dt);
   const coyoteBefore = p[4];
-  const grounded = p[1] <= floor0 + 0.0001 && !overGap(p[0], bodyLane(p), pieces);
+  const y0 = p[1];
+  const wasOverGap = overGap(p[0], bodyLane(p), pieces);
+  const grounded = y0 <= floor0 + 0.0001 && !wasOverGap;
   if (grounded) p[4] = coyoteMax;
   else p[4] = Math.max(0, coyoteBefore - dt);
   // Ground jump uses jump. One air jump while p[15] is 1. A third press
@@ -505,18 +507,37 @@ function stepJS(p, pieces, rules, dt, maxX = Infinity, held = false, roadScale =
     // A gap recovery keeps the pace. An obstacle still slows the run.
     if (ev === "oops") p[12] = 0;
   } else {
-    if (p[1] <= floor1) {
-      // Rising means leaving the surface, not merely moving upward while
-      // the hill rises faster. Falling settles onto the slope. On a flat
-      // road climb is 0, so this is the landing the trace checks.
-      const rising = p[14] > 1e-7 || p[2] > climb + 0.02;
-      p[1] = floor1;
-      if (!rising) {
-        p[2] = climb;
-        p[14] = 0;
+    const rising = p[14] > 1e-7 || p[2] > climb + 0.02;
+    // 上一帧在坑内且已落到路面下方、未起跳就碰到对岸坑壁时判定为掉入坑洞
+    const pitWall = wasOverGap && y0 <= floor0 + 0.001 && p[1] < floor1 - 0.005 && !rising;
+    if (pitWall) {
+      if (rules.strict) {
+        p[5] = 0;
+        easeLane(p, dt);
+        return "dead";
       }
+      const fresh = p[11] <= 0;
+      p[1] = floor1;
+      p[2] = 0;
+      p[14] = 0;
+      liftOut(p, pieces);
+      if (fresh) payBump(p);
+      ev = collide(p, pieces, rules);
+      if (ev !== "bump" && fresh) ev = "oops";
+      if (ev === "oops") p[12] = 0;
+    } else {
+      if (p[1] <= floor1) {
+        // Rising means leaving the surface, not merely moving upward while
+        // the hill rises faster. Falling settles onto the slope. On a flat
+        // road climb is 0, so this is the landing the trace checks.
+        p[1] = floor1;
+        if (!rising) {
+          p[2] = climb;
+          p[14] = 0;
+        }
+      }
+      ev = collide(p, pieces, rules);
     }
-    ev = collide(p, pieces, rules);
   }
   easeLane(p, dt);
   return ev;

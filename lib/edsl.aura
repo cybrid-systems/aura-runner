@@ -107,6 +107,17 @@
 (define edsl-sand
   "(biome sand-dunes (label sand-dunes) (sky 0.96 0.74 0.46 0.98 0.86 0.62) (fog 0.94 0.82 0.58 0.14) (body sun) (road 0.72 0.58 0.36) (curb 0.55 0.40 0.24) (ground 0.86 0.72 0.42) (surface sand) (light 0.88) (mood 0.72) (particles sparkles 0.08) (props (rock 0.18 0.90) (palm 0.14 1.05) (cactus 0.10 0.95) (reed 0.08 0.80)) (recipe mix))")
 
+
+; 踩坑掉入后进入的异世界预设群系
+(define edsl-crystal-abyss
+  "(biome crystal-abyss (label Crystal-Abyss) (sky 0.14 0.12 0.30 0.30 0.20 0.50) (fog 0.18 0.16 0.36 0.18) (body stars) (road 0.28 0.36 0.56) (curb 0.56 0.86 0.96) (ground 0.16 0.14 0.30) (surface stone) (light 0.86) (mood 0.32) (particles stardust 0.34) (props (crystal 0.34 1.15) (ring 0.16 0.95) (rock 0.12 0.90)) (recipe mix))")
+(define edsl-ember-hollow
+  "(biome ember-hollow (label Ember-Hollow) (sky 0.32 0.14 0.16 0.74 0.32 0.20) (fog 0.44 0.20 0.18 0.18) (body moon) (road 0.56 0.30 0.22) (curb 0.94 0.58 0.26) (ground 0.22 0.14 0.14) (surface lava) (light 0.84) (mood 0.78) (particles embers 0.38) (props (rock 0.28 1.10) (arch 0.18 1.00) (crystal 0.14 0.95)) (recipe mix))")
+(define edsl-mirror-sea
+  "(biome mirror-sea (label Mirror-Sea) (sky 0.14 0.26 0.42 0.38 0.74 0.78) (fog 0.26 0.54 0.66 0.16) (body aurora) (road 0.32 0.56 0.68) (curb 0.72 0.94 0.90) (ground 0.16 0.32 0.44) (surface ice) (light 0.86) (mood 0.42) (particles sparkles 0.32) (props (coral 0.28 1.05) (ring 0.18 0.95) (crystal 0.14 0.90)) (recipe mix))")
+(define edsl-star-sanctum
+  "(biome star-sanctum (label Star-Sanctum) (sky 0.14 0.16 0.32 0.40 0.26 0.56) (fog 0.22 0.20 0.40 0.16) (body aurora) (road 0.36 0.32 0.54) (curb 0.92 0.76 0.44) (ground 0.18 0.18 0.30) (surface stone) (light 0.88) (mood 0.48) (particles fireflies 0.32) (props (arch 0.24 1.10) (ring 0.20 1.00) (tower 0.12 1.00)) (recipe mix))")
+
 (define EDSL-PERSIST-CAP 32)
 
 (define (edsl-escape-str s)
@@ -205,6 +216,10 @@
     ((string=? name "visit-asia") edsl-visit-asia)
     ((string=? name "visit-palm") edsl-visit-palm)
     ((string=? name "sand-dunes") edsl-sand)
+    ((string=? name "crystal-abyss") edsl-crystal-abyss)
+    ((string=? name "ember-hollow") edsl-ember-hollow)
+    ((string=? name "mirror-sea") edsl-mirror-sea)
+    ((string=? name "star-sanctum") edsl-star-sanctum)
     (else #f)))
 
 (define (edsl-int n)
@@ -405,6 +420,10 @@
     ((string=? id "visit-asia") "亚洲")
     ((string=? id "visit-palm") "棕榈城")
     ((string=? id "sand-dunes") "沙漠")
+    ((string=? id "crystal-abyss") "水晶地心")
+    ((string=? id "ember-hollow") "熔岩秘境")
+    ((string=? id "mirror-sea") "镜海幻境")
+    ((string=? id "star-sanctum") "星渊神殿")
     (else (edsl-title id))))
 
 (define (edsl-cubes kind)

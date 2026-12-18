@@ -1176,3 +1176,19 @@ html[data-ready="wait"] #again, html[data-ready="wait"] #race { visibility: hidd
 .law-trail-row svg { width: 14px; height: 14px; stroke: currentColor; fill: none; stroke-width: 1.8; }
 #laws-found { margin-top: 6px; font-size: 12px; opacity: 0.8; }
 #laws-found[hidden] { display: none; }
+
+#portal {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 18;
+  opacity: var(--portal-veil, 0);
+  background:
+    radial-gradient(
+      circle at 50% 56%,
+      transparent calc(var(--portal-iris, 1) * 72vmax),
+      rgba(var(--portal-r, 122), var(--portal-g, 219), var(--portal-b, 255), 0.72) calc(var(--portal-iris, 1) * 72vmax + 3vmax),
+      rgba(10, 8, 24, 0.96) calc(var(--portal-iris, 1) * 72vmax + 12vmax)
+    );
+  will-change: opacity, background;
+}
