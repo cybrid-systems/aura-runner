@@ -26,6 +26,7 @@
 (require "lib/sexp")
 (require "lib/gen")
 (require "lib/live")
+(require "lib/biomes-evolved")
 
 (define edsl-bodies (list "sun" "moon" "stars" "aurora" "none"))
 (define edsl-surfaces (list "grass" "stone" "dust" "sand" "ice" "cloud" "lava" "reef" "plank"))
@@ -106,8 +107,68 @@
 (define edsl-sand
   "(biome sand-dunes (label sand-dunes) (sky 0.96 0.74 0.46 0.98 0.86 0.62) (fog 0.94 0.82 0.58 0.14) (body sun) (road 0.72 0.58 0.36) (curb 0.55 0.40 0.24) (ground 0.86 0.72 0.42) (surface sand) (light 0.88) (mood 0.72) (particles sparkles 0.08) (props (rock 0.18 0.90) (palm 0.14 1.05) (cactus 0.10 0.95) (reed 0.08 0.80)) (recipe mix))")
 
+(define EDSL-PERSIST-CAP 32)
+
+(define (edsl-escape-str s)
+  (let ((n (string-length s)))
+    (let loop ((i 0) (acc ""))
+      (if (>= i n)
+        acc
+        (let ((ch (substring s i (+ i 1))))
+          (cond
+            ((string=? ch "\\") (loop (+ i 1) (string-append acc "\\\\")))
+            ((string=? ch "\"") (loop (+ i 1) (string-append acc "\\\"")))
+            ((string=? ch "\n") (loop (+ i 1) (string-append acc " ")))
+            ((string=? ch "\r") (loop (+ i 1) acc))
+            (else (loop (+ i 1) (string-append acc ch)))))))))
+
+(define (edsl-valid-evolved forms)
+  (let loop ((xs (if (pair? forms) forms (list))) (seen-ids (list)) (acc (list)))
+    (if (or (not (pair? xs)) (null? xs) (>= (edsl-len acc) EDSL-PERSIST-CAP))
+      (reverse acc)
+      (let* ((raw (car xs))
+             (chk (if (string? raw) (edsl-check raw) #f)))
+        (if (and (hash? chk)
+                 (hash-ref chk "ok" #f)
+                 (not (edsl-builtin? (hash-ref chk "id" "")))
+                 (not (edsl-member? seen-ids (hash-ref chk "id" ""))))
+          (loop (cdr xs)
+                (cons (hash-ref chk "id" "") seen-ids)
+                (cons (hash-ref chk "form" raw) acc))
+          (loop (cdr xs) seen-ids acc))))))
+
+(define (edsl-load-evolved forms)
+  (edsl-valid-evolved forms))
+
+(define (edsl-to-source forms)
+  (let ((valid (edsl-valid-evolved forms)))
+    (if (not (pair? valid))
+      "; Auto-generated evolved biomes persisted via to-source.\n(define biomes-evolved-forms (list))\n"
+      (let loop ((xs valid)
+                 (out "; Auto-generated evolved biomes persisted via to-source.\n(define biomes-evolved-forms\n  (list"))
+        (if (or (not (pair? xs)) (null? xs))
+          (string-append out "))\n")
+          (loop (cdr xs)
+                (string-append out "\n    \"" (edsl-escape-str (car xs)) "\"")))))))
+
+(define (edsl-save-ask? text)
+  (if (not (string? text))
+    #f
+    (let ((low (string-downcase text)))
+      (or (string-contains? text "记住这个世界")
+          (string-contains? text "保存这个世界")
+          (string-contains? text "固化这个世界")
+          (string-contains? text "固化世界")
+          (string-contains? text "保存世界")
+          (string-contains? text "记住世界")
+          (string-contains? low "save this world")
+          (string-contains? low "remember this world")
+          (string-contains? low "save world")
+          (string-contains? low "persist world")))))
+
 (define (edsl-boot)
-  (list edsl-garden edsl-city edsl-space edsl-coast))
+  (let ((evolved (edsl-load-evolved biomes-evolved-forms)))
+    (append (list edsl-garden edsl-city edsl-space edsl-coast) evolved)))
 
 (define (edsl-preset name)
   (cond

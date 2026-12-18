@@ -1,0 +1,38 @@
+; Regression tests for #185: biome to-source serialization, bad-data filtering, and save intent detection.
+(require "std/string" all:)
+(require "lib/edsl")
+
+(define (bit x) (if x 1 0))
+(define (show k v) (display k) (display " ") (display v) (newline))
+
+(define evo1 (edsl-evolve (edsl-boot) 17))
+(define evo2 (edsl-evolve (edsl-boot) 31))
+(define bad-dull "(biome dull-road (label Dull-Road) (sky 0.55 0.72 0.95 0.86 0.91 0.98) (fog 0.78 0.86 0.94 0.22) (body sun) (road 0.50 0.50 0.50) (curb 0.40 0.40 0.40) (ground 0.52 0.50 0.48) (surface stone) (light 0.80) (mood 0.50) (particles none 0.10) (props (rock 0.20 1.00)) (recipe mix))")
+(define bad-broken "(biome broken (sky 9 9 9))")
+
+; 1. edsl-valid-evolved filters built-ins, bad forms, and duplicates.
+(define filtered (edsl-valid-evolved (list edsl-garden bad-dull evo1 bad-broken evo1 evo2)))
+(show "filter-count" (edsl-len filtered))
+
+; 2. edsl-to-source emits valid Aura source containing only valid evolved worlds.
+(define src (edsl-to-source (list edsl-garden bad-dull evo1 bad-broken evo2)))
+(show "src-header" (bit (string-prefix? src "; Auto-generated evolved biomes")))
+(show "src-define" (bit (string-contains? src "(define biomes-evolved-forms")))
+(show "src-has-evo1" (bit (string-contains? src "evo-17")))
+(show "src-has-evo2" (bit (string-contains? src "evo-31")))
+(show "src-no-dull" (bit (not (string-contains? src "dull-road"))))
+(show "src-no-broken" (bit (not (string-contains? src "broken"))))
+(show "src-no-garden" (bit (not (string-contains? src "(biome garden "))))
+
+; 3. Empty input emits clean empty list source.
+(define empty-src (edsl-to-source (list edsl-garden bad-dull bad-broken)))
+(show "empty-src" (bit (string-contains? empty-src "(define biomes-evolved-forms (list))")))
+
+; 4. edsl-save-ask? recognizes explicit Chinese & English save commands.
+(show "save-zh1" (bit (edsl-save-ask? "记住这个世界")))
+(show "save-zh2" (bit (edsl-save-ask? "请帮我保存这个世界")))
+(show "save-en1" (bit (edsl-save-ask? "Save This World")))
+(show "save-neg" (bit (not (edsl-save-ask? "去火山"))))
+
+; 5. edsl-boot returns 4 built-ins when lib/biomes-evolved.aura is empty.
+(show "boot-len" (edsl-len (edsl-boot)))

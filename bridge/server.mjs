@@ -287,6 +287,38 @@ function coalesceTick(prev, next) {
 // The core's script runtime performs http-post synchronously; a wish's
 // TLS handshake stalled its tick. The core sends the chat body here and
 // yields; Node does the network wait and answers on the same line socket.
+// Persist validated evolved biomes to Aura source asynchronously without
+// blocking the core tick or requiring core sandbox write permissions.
+const MAX_BIOMES_SOURCE_BYTES = 256 * 1024;
+let persistChain = Promise.resolve();
+function resolveBiomesTarget() {
+  const custom = process.env.LUMEN_BIOMES_FILE;
+  if (custom && typeof custom === "string" && custom.trim()) {
+    return path.resolve(root, custom.trim());
+  }
+  return path.join(root, "lib", "biomes-evolved.aura");
+}
+function persistBiomes(msg, writeLine) {
+  const source = msg && typeof msg.source === "string" ? msg.source : "";
+  if (!source.length || Buffer.byteLength(source, "utf8") > MAX_BIOMES_SOURCE_BYTES
+      || !source.startsWith("; Auto-generated evolved biomes")
+      || !source.includes("(define biomes-evolved-forms")) {
+    writeLine(JSON.stringify({ op: "persist-biomes-reply", ok: false, error: "invalid-source" }));
+    return;
+  }
+  const target = resolveBiomesTarget();
+  persistChain = persistChain.then(async () => {
+    const dir = path.dirname(target);
+    const tmp = target + "." + process.pid + "." + Date.now() + ".tmp";
+    await fs.promises.mkdir(dir, { recursive: true });
+    await fs.promises.writeFile(tmp, source, "utf8");
+    await fs.promises.rename(tmp, target);
+    writeLine(JSON.stringify({ op: "persist-biomes-reply", ok: true, bytes: Buffer.byteLength(source, "utf8") }));
+  }).catch((err) => {
+    writeLine(JSON.stringify({ op: "persist-biomes-reply", ok: false, error: String((err && err.message) || err) }));
+  });
+}
+
 async function llmAsk(msg, writeLine) {
   const reply = (ok, content, error) => writeLine(JSON.stringify({
     op: "llm-reply", id: msg.id, ok: !!ok, content: content || "", error: error || "",
@@ -384,6 +416,10 @@ function attachSocket(ws) {
       }
       if (msg && msg.op === "llm-ask") {
         llmAsk(msg, writeLine);
+        continue;
+      }
+      if (msg && msg.op === "persist-biomes") {
+        persistBiomes(msg, writeLine);
         continue;
       }
       if (sendDelayMs > 0) {

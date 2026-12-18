@@ -1,0 +1,3 @@
+; Auto-generated evolved biomes persisted via to-source.
+; Every entry is validated through edsl-check on load.
+(define biomes-evolved-forms (list))
