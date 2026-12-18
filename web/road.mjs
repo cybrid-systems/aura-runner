@@ -8,34 +8,215 @@
 // pose per query. roadAt still returns a fresh object for a stored result.
 const roadScratch = { height: 0, grade: 0 };
 
-function readRoad(x, pieces, out) {
-  let lip = 0;
-  let bestEnd = -1;
-  let height = 0;
-  let grade = 0;
-  let hit = false;
-  if (pieces) {
-    for (let i = 0; i < pieces.length; i++) {
-      const q = pieces[i];
-      if (!q || q[0] !== 1) continue;
-      const x0 = q[1];
-      const w = q[2];
-      const x1 = x0 + w;
-      const y0 = q[4] || 0;
-      const rise = q.length > 6 ? q[6] : 0;
-      if (x >= x0 && x < x1) {
-        const t = w > 0.0001 ? (x - x0) / w : 0;
-        height = y0 + rise * t;
-        grade = w > 0.0001 ? rise / w : 0;
-        hit = true;
-      } else if (x1 <= x && x1 > bestEnd) {
-        lip = y0 + rise;
-        bestEnd = x1;
-      }
+// Cached sorted road-slab index per pieces array. Invalidated explicitly on
+// chunk arrival / prune via invalidateRoadIndex(pieces), and also guarded by
+// length + endpoint reference checks for callers that mutate arrays directly.
+const roadIndexCache = new WeakMap();
+
+export function invalidateRoadIndex(pieces) {
+  if (pieces && typeof pieces === "object") roadIndexCache.delete(pieces);
+}
+
+function buildRoadIndex(pieces) {
+  const len = pieces.length;
+  const raw = [];
+  for (let i = 0; i < len; i++) {
+    const q = pieces[i];
+    if (!q || q[0] !== 1) continue;
+    const x0 = q[1];
+    const w = q[2];
+    const x1 = x0 + w;
+    const y0 = q[4] || 0;
+    const rise = q.length > 6 ? q[6] : 0;
+    raw.push({ x0, x1, w, y0, rise, grade: w > 0.0001 ? rise / w : 0, ord: i });
+  }
+  const n = raw.length;
+  if (n === 0) {
+    return {
+      len,
+      first: len > 0 ? pieces[0] : null,
+      last: len > 0 ? pieces[len - 1] : null,
+      n: 0,
+      disjoint: true,
+      cursor: 0,
+      x0: null,
+      x1: null,
+      w: null,
+      y0: null,
+      rise: null,
+      grade: null,
+      lip: null,
+      ord: null,
+      maxX1: null,
+      byEndX1: null,
+      byEndLip: null,
+    };
+  }
+
+  raw.sort((a, b) => (a.x0 - b.x0) || (a.ord - b.ord));
+
+  const x0 = new Float64Array(n);
+  const x1 = new Float64Array(n);
+  const w = new Float64Array(n);
+  const y0 = new Float64Array(n);
+  const rise = new Float64Array(n);
+  const grade = new Float64Array(n);
+  const lip = new Float64Array(n);
+  const ord = new Int32Array(n);
+  const maxX1 = new Float64Array(n);
+
+  let disjoint = true;
+  let runningMax = -Infinity;
+  for (let i = 0; i < n; i++) {
+    const s = raw[i];
+    x0[i] = s.x0;
+    x1[i] = s.x1;
+    w[i] = s.w;
+    y0[i] = s.y0;
+    rise[i] = s.rise;
+    grade[i] = s.grade;
+    lip[i] = s.y0 + s.rise;
+    ord[i] = s.ord;
+    if (s.x1 > runningMax) runningMax = s.x1;
+    maxX1[i] = runningMax;
+    if (s.w <= 0 || (i > 0 && s.x0 < x1[i - 1])) {
+      disjoint = false;
     }
   }
-  out.height = hit ? height : lip;
-  out.grade = hit ? grade : 0;
+
+  let byEndX1 = null;
+  let byEndLip = null;
+  if (!disjoint) {
+    // Sort by x1 ascending, breaking ties by ord descending so the last
+    // entry with x1 <= x and maximal x1 has the smallest original index
+    // (matching strict `x1 > bestEnd` in the linear scan).
+    const byEnd = raw.slice().sort((a, b) => (a.x1 - b.x1) || (b.ord - a.ord));
+    byEndX1 = new Float64Array(n);
+    byEndLip = new Float64Array(n);
+    for (let i = 0; i < n; i++) {
+      byEndX1[i] = byEnd[i].x1;
+      byEndLip[i] = byEnd[i].y0 + byEnd[i].rise;
+    }
+  }
+
+  return {
+    len,
+    first: pieces[0],
+    last: pieces[len - 1],
+    n,
+    disjoint,
+    cursor: 0,
+    x0,
+    x1,
+    w,
+    y0,
+    rise,
+    grade,
+    lip,
+    ord,
+    maxX1,
+    byEndX1,
+    byEndLip,
+  };
+}
+
+function getRoadIndex(pieces) {
+  let idx = roadIndexCache.get(pieces);
+  const len = pieces.length;
+  const first = len > 0 ? pieces[0] : null;
+  const last = len > 0 ? pieces[len - 1] : null;
+  if (!idx || idx.len !== len || idx.first !== first || idx.last !== last) {
+    idx = buildRoadIndex(pieces);
+    roadIndexCache.set(pieces, idx);
+  }
+  return idx;
+}
+
+// Last index i in [0, n-1] such that arr[i] <= x, or -1 if none.
+function upperBoundMinusOne(arr, n, x) {
+  let lo = 0;
+  let hi = n;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    if (arr[mid] <= x) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo - 1;
+}
+
+function findDisjointIdx(idx, x) {
+  const { x0, n } = idx;
+  let c = idx.cursor;
+  if (c >= 0 && c < n) {
+    if (x >= x0[c]) {
+      if (c + 1 >= n || x < x0[c + 1]) return c;
+      if (c + 2 >= n || x < x0[c + 2]) {
+        idx.cursor = c + 1;
+        return c + 1;
+      }
+    } else if (c > 0 && x >= x0[c - 1]) {
+      idx.cursor = c - 1;
+      return c - 1;
+    }
+  }
+  const found = upperBoundMinusOne(x0, n, x);
+  idx.cursor = found < 0 ? 0 : found;
+  return found;
+}
+
+function readRoad(x, pieces, out) {
+  if (!pieces || pieces.length === 0) {
+    out.height = 0;
+    out.grade = 0;
+    return out;
+  }
+  const idx = getRoadIndex(pieces);
+  const n = idx.n;
+  if (n === 0) {
+    out.height = 0;
+    out.grade = 0;
+    return out;
+  }
+
+  if (idx.disjoint) {
+    const i = findDisjointIdx(idx, x);
+    if (i < 0) {
+      out.height = 0;
+      out.grade = 0;
+      return out;
+    }
+    if (x < idx.x1[i]) {
+      const wi = idx.w[i];
+      const t = wi > 0.0001 ? (x - idx.x0[i]) / wi : 0;
+      out.height = idx.y0[i] + idx.rise[i] * t;
+      out.grade = idx.grade[i];
+      return out;
+    }
+    out.height = idx.x1[i] > -1 ? idx.lip[i] : 0;
+    out.grade = 0;
+    return out;
+  }
+
+  // General path: overlapping slabs or zero-width ties.
+  const hi = upperBoundMinusOne(idx.x0, n, x);
+  let bestOrd = -1;
+  let bestI = -1;
+  for (let i = hi; i >= 0 && idx.maxX1[i] > x; i--) {
+    if (x < idx.x1[i] && idx.ord[i] > bestOrd) {
+      bestOrd = idx.ord[i];
+      bestI = i;
+    }
+  }
+  if (bestI >= 0) {
+    const wi = idx.w[bestI];
+    const t = wi > 0.0001 ? (x - idx.x0[bestI]) / wi : 0;
+    out.height = idx.y0[bestI] + idx.rise[bestI] * t;
+    out.grade = idx.grade[bestI];
+    return out;
+  }
+  const j = upperBoundMinusOne(idx.byEndX1, n, x);
+  out.height = (j >= 0 && idx.byEndX1[j] > -1) ? idx.byEndLip[j] : 0;
+  out.grade = 0;
   return out;
 }
 
