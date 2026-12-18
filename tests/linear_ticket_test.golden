@@ -1,0 +1,31 @@
+issue #t
+issue-while-open #f
+peek (peek "child-a")
+peek-again (peek "child-a")
+open-after-peek 1
+adopt (adopt "child-a")
+open-after-adopt 0
+adopt-again (spent)
+peek-after-adopt (none)
+discard-after-adopt (spent)
+issue-2 #t
+discard (drop "child-c")
+discard-again (spent)
+adopt-after-discard (spent)
+double-move 1
+move-then-borrow 1
+drop-then-move 1
+drop-twice 1
+keep-1 (adopt "k1")
+wait-1 (drop "w1" "wait")
+rollback-1 (drop "r1" "reject")
+keep-2 (adopt "k2")
+no-gate (drop "n1" "reject")
+keep-3 (adopt "k3")
+late-verdict (spent)
+main-requires-ticket 1
+main-issues 1
+main-discards-unstarted 1
+main-peeks 1
+main-settles 1
+main-reset-drops 1

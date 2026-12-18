@@ -1,0 +1,60 @@
+; Regression tests for #187: linear candidate tickets on the archive gate path.
+(require "std/string" all:)
+(require "lib/ticket")
+
+(define (bit x) (if x 1 0))
+(define (show k v) (display k) (display " ") (write v) (newline))
+(define (caught? r) (and (pair? r) (pair? (cdr r)) (pair? (car (cdr r))) (eq? (car (car (cdr r))) 'caught)))
+
+; 1. borrow preview does not consume; move adopts once; a second
+;    settlement of the same ticket is refused.
+(show "issue" (ticket-issue! "child-a"))
+(show "issue-while-open" (ticket-issue! "child-b"))
+(show "peek" (ticket-peek))
+(show "peek-again" (ticket-peek))
+(show "open-after-peek" (bit (ticket-open?)))
+(show "adopt" (ticket-adopt!))
+(show "open-after-adopt" (bit (ticket-open?)))
+(show "adopt-again" (ticket-adopt!))
+(show "peek-after-adopt" (ticket-peek))
+(show "discard-after-adopt" (ticket-discard!))
+
+; 2. reject / cancel path drops explicitly.
+(show "issue-2" (ticket-issue! "child-c"))
+(show "discard" (ticket-discard!))
+(show "discard-again" (ticket-discard!))
+(show "adopt-after-discard" (ticket-adopt!))
+
+; 3. repeated consumption is rejected by Aura's linear ownership check.
+(show "double-move" (bit (caught? (ticket-run "double-move"))))
+(show "move-then-borrow" (bit (caught? (ticket-run "move-then-borrow"))))
+(show "drop-then-move" (bit (caught? (ticket-run "drop-then-move"))))
+(show "drop-twice" (bit (caught? (ticket-run "drop-twice"))))
+
+; 4. gate verdicts: KEEP moves, WAIT and ROLLBACK drop. Several offers
+;    in one process all settle (aura#6061 would break this with a
+;    plain local Linear).
+(define (offer gate payload)
+  (ticket-issue! payload)
+  (ticket-peek)
+  (ticket-settle! gate))
+(show "keep-1" (offer (hash "verdict" "KEEP") "k1"))
+(show "wait-1" (offer (hash "verdict" "WAIT") "w1"))
+(show "rollback-1" (offer (hash "verdict" "ROLLBACK") "r1"))
+(show "keep-2" (offer (hash "verdict" "KEEP") "k2"))
+(show "no-gate" (offer #f "n1"))
+(show "keep-3" (offer (hash "verdict" "KEEP") "k3"))
+(show "late-verdict" (ticket-settle! (hash "verdict" "KEEP")))
+
+; 5. integration with the archive offer path in core/main.aura: the
+;    offer opens a ticket before asking the gate, a gate that did not
+;    start drops it, the verdict settles it once, and reset drops an
+;    open ticket.
+(define main-src (read-file "core/main.aura"))
+(define (has? s) (bit (if (string-contains? main-src s) #t #f)))
+(show "main-requires-ticket" (has? "(require \"lib/ticket\")"))
+(show "main-issues" (has? "(ticket-issue! child)"))
+(show "main-discards-unstarted" (has? "(ticket-discard!)"))
+(show "main-peeks" (has? "(ticket-peek)"))
+(show "main-settles" (has? "(ticket-settle! gate)"))
+(show "main-reset-drops" (has? "(if (ticket-open?) (ticket-discard!) #f)"))

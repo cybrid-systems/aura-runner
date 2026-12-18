@@ -1442,9 +1442,14 @@
             (begin
               (set! slot-mine #t)
               (set! trial-open #t)
+              ; One linear ticket for this child. The gate verdict borrows
+              ; it, and archive-offer-apply! moves or drops it once.
+              (if (ticket-open?) (ticket-discard!) #f)
+              (ticket-issue! child)
               (if (gate-ask! child (lambda (gate) (archive-offer-apply! child speak? gate)))
                 #t
                 (begin
+                  (ticket-discard!)
                   (set! trial-open #f)
                   (release-slot!)
                   (set! archive-offers (- archive-offers 1))
@@ -1454,6 +1459,17 @@
 
 (define (archive-offer-apply! child speak? gate)
   (set! trial-open #f)
+  ; Preview borrows the ticket. The settlement below consumes it once:
+  ; KEEP moves it, WAIT and ROLLBACK drop it. A verdict that arrives
+  ; after the ticket was already settled is ignored, so one offer can
+  ; install or refund at most once.
+  (ticket-peek)
+  (let ((settled (ticket-settle! gate)))
+    (if (and (pair? settled) (eq? (car settled) 'spent))
+      #f
+      (archive-offer-settle! child speak? gate))))
+
+(define (archive-offer-settle! child speak? gate)
   (if (and (hash? gate) (string=? (hash-ref gate "verdict" "") "WAIT"))
     (begin
       (set! archive-offers (- archive-offers 1))
@@ -2421,6 +2437,8 @@
   (set! sky-shift 0)
   (pin-biome! #f)
   (set! archive-offers 0)
+  ; A reset during an open gate review drops that offer's ticket.
+  (if (ticket-open?) (ticket-discard!) #f)
   (set! archive-wait 0)
   (set! banner-id 0)
   (set! banner-kind "")
@@ -10362,6 +10380,9 @@
   ; The first gate used to require lib/archive and lib/mix inside its own
   ; tick (67 ms once). Load them before the port opens.
   (try (begin (load-coins!) (archive-load!) (mix-load!)) (catch (e) #f))
+  ; Linear archive tickets (#187). Loaded before the port opens so the
+  ; first offer does not compile it inside an idle window.
+  (require "lib/ticket")
   ; First calls of reset, a chunk, and a roster check compile on the
   ; hello and the first guest. Do them before the port opens.
   (try (begin
