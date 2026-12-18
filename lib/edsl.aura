@@ -39,6 +39,9 @@
 (define edsl-recipes (list "garden" "city" "space" "coast" "mix"))
 (define edsl-builtins (list "garden" "city" "space" "coast"))
 (define EDSL-BUDGET 168.0)
+(define edsl-hero-styles (list "lumen" "mecha" "kitsune" "origami" "knight" "keep"))
+(define edsl-hero-decors (list "cape" "scarf" "halo" "crown" "horns" "wings" "orbit" "trail"))
+(define EDSL-HERO-DECOR-CAP 4)
 
 (define edsl-garden
   "(biome garden (label Garden) (sky 0.55 0.72 0.95 0.86 0.91 0.98) (fog 0.78 0.86 0.94 0.22) (body sun) (road 0.93 0.78 0.52) (curb 0.45 0.32 0.22) (ground 0.42 0.68 0.38) (surface grass) (light 0.82) (mood 0.55) (particles fireflies 0.18) (props (tree 0.30 1.00) (bush 0.18 0.95) (fern 0.14 0.85) (mushroom 0.08 0.75)) (recipe garden))")
@@ -110,13 +113,13 @@
 
 ; 踩坑掉入后进入的异世界预设群系
 (define edsl-crystal-abyss
-  "(biome crystal-abyss (label Crystal-Abyss) (sky 0.14 0.12 0.30 0.30 0.20 0.50) (fog 0.18 0.16 0.36 0.18) (body stars) (road 0.28 0.36 0.56) (curb 0.56 0.86 0.96) (ground 0.16 0.14 0.30) (surface stone) (light 0.86) (mood 0.32) (particles stardust 0.34) (props (crystal 0.34 1.15) (ring 0.16 0.95) (rock 0.12 0.90)) (recipe mix))")
+  "(biome crystal-abyss (label Crystal-Abyss) (sky 0.14 0.12 0.30 0.30 0.20 0.50) (fog 0.18 0.16 0.36 0.18) (body stars) (road 0.28 0.36 0.56) (curb 0.56 0.86 0.96) (ground 0.16 0.14 0.30) (surface stone) (light 0.86) (mood 0.32) (particles stardust 0.34) (props (crystal 0.34 1.15) (ring 0.16 0.95) (rock 0.12 0.90)) (hero keep (glow 0.48 0.88 1.00) (decor (orbit 1.05 1.00 0.50 0.90 1.00) (halo 1.00 0.90 0.72 0.94 1.00))) (recipe mix))")
 (define edsl-ember-hollow
-  "(biome ember-hollow (label Ember-Hollow) (sky 0.32 0.14 0.16 0.74 0.32 0.20) (fog 0.44 0.20 0.18 0.18) (body moon) (road 0.56 0.30 0.22) (curb 0.94 0.58 0.26) (ground 0.22 0.14 0.14) (surface lava) (light 0.84) (mood 0.78) (particles embers 0.38) (props (rock 0.28 1.10) (arch 0.18 1.00) (crystal 0.14 0.95)) (recipe mix))")
+  "(biome ember-hollow (label Ember-Hollow) (sky 0.32 0.14 0.16 0.74 0.32 0.20) (fog 0.44 0.20 0.18 0.18) (body moon) (road 0.56 0.30 0.22) (curb 0.94 0.58 0.26) (ground 0.22 0.14 0.14) (surface lava) (light 0.84) (mood 0.78) (particles embers 0.38) (props (rock 0.28 1.10) (arch 0.18 1.00) (crystal 0.14 0.95)) (hero keep (accent 1.00 0.52 0.22) (glow 1.00 0.64 0.24) (decor (horns 1.05 0.95 1.00 0.46 0.20) (cape 1.05 0.95 0.96 0.36 0.18))) (recipe mix))")
 (define edsl-mirror-sea
-  "(biome mirror-sea (label Mirror-Sea) (sky 0.14 0.26 0.42 0.38 0.74 0.78) (fog 0.26 0.54 0.66 0.16) (body aurora) (road 0.32 0.56 0.68) (curb 0.72 0.94 0.90) (ground 0.16 0.32 0.44) (surface ice) (light 0.86) (mood 0.42) (particles sparkles 0.32) (props (coral 0.28 1.05) (ring 0.18 0.95) (crystal 0.14 0.90)) (recipe mix))")
+  "(biome mirror-sea (label Mirror-Sea) (sky 0.14 0.26 0.42 0.38 0.74 0.78) (fog 0.26 0.54 0.66 0.16) (body aurora) (road 0.32 0.56 0.68) (curb 0.72 0.94 0.90) (ground 0.16 0.32 0.44) (surface ice) (light 0.86) (mood 0.42) (particles sparkles 0.32) (props (coral 0.28 1.05) (ring 0.18 0.95) (crystal 0.14 0.90)) (hero keep (accent 0.36 0.94 0.88) (glow 0.56 0.98 0.94) (decor (wings 1.05 0.95 0.46 0.96 0.92) (trail 1.00 0.90 0.52 0.96 1.00))) (recipe mix))")
 (define edsl-star-sanctum
-  "(biome star-sanctum (label Star-Sanctum) (sky 0.14 0.16 0.32 0.40 0.26 0.56) (fog 0.22 0.20 0.40 0.16) (body aurora) (road 0.36 0.32 0.54) (curb 0.92 0.76 0.44) (ground 0.18 0.18 0.30) (surface stone) (light 0.88) (mood 0.48) (particles fireflies 0.32) (props (arch 0.24 1.10) (ring 0.20 1.00) (tower 0.12 1.00)) (recipe mix))")
+  "(biome star-sanctum (label Star-Sanctum) (sky 0.14 0.16 0.32 0.40 0.26 0.56) (fog 0.22 0.20 0.40 0.16) (body aurora) (road 0.36 0.32 0.54) (curb 0.92 0.76 0.44) (ground 0.18 0.18 0.30) (surface stone) (light 0.88) (mood 0.48) (particles fireflies 0.32) (props (arch 0.24 1.10) (ring 0.20 1.00) (tower 0.12 1.00)) (hero keep (accent 0.94 0.78 0.42) (glow 0.88 0.72 1.00) (decor (crown 1.05 1.00 0.98 0.82 0.42) (wings 1.10 1.00 0.88 0.72 1.00) (orbit 1.00 0.85 0.96 0.84 1.00))) (recipe mix))")
 
 (define EDSL-PERSIST-CAP 32)
 
@@ -273,7 +276,7 @@
       (string=? s "body") (string=? s "road") (string=? s "curb")
       (string=? s "ground") (string=? s "surface") (string=? s "light")
       (string=? s "mood") (string=? s "particles") (string=? s "props")
-      (string=? s "recipe")))
+      (string=? s "recipe") (string=? s "hero")))
 
 (define (edsl-heads-ok? form)
   (let loop ((xs (cdr (cdr form))))
@@ -633,6 +636,112 @@
          (<= (edsl-sat sr sg sb) 0.82)
          (<= (edsl-far-sat gr gg gb) 0.72))))
 
+
+; Hero 基础造型与可组合装饰 EDSL 解析与校验
+(define (edsl-hero-subhead? s)
+  (or (string=? s "primary") (string=? s "secondary")
+      (string=? s "accent") (string=? s "glow")
+      (string=? s "decor")))
+
+(define (edsl-hero-decor-item sp)
+  (if (or (not (pair? sp)) (not (string? (car sp)))
+          (not (edsl-member? edsl-hero-decors (car sp))))
+    #f
+    (let* ((kind (car sp))
+           (n3 (edsl-nums sp 2))
+           (n6 (if n3 #f (edsl-nums sp 5))))
+      (cond
+        (n3
+         (let ((sc (car n3)) (it (car (cdr n3))))
+           (if (and (edsl-in? sc 0.5 1.8) (edsl-in? it 0.2 1.5))
+             (hash "kind" kind "scale" sc "intensity" it)
+             #f)))
+        (n6
+         (let ((sc (car n6))
+               (it (car (cdr n6)))
+               (col (cdr (cdr n6))))
+           (if (and (edsl-in? sc 0.5 1.8) (edsl-in? it 0.2 1.5) (edsl-chan? col))
+             (hash "kind" kind "scale" sc "intensity" it "color" col)
+             #f)))
+        (else #f)))))
+
+(define (edsl-hero-decors-parse sp)
+  (if (not (pair? sp))
+    #f
+    (let loop ((xs (cdr sp)) (seen (list)) (acc (list)) (n 0))
+      (if (or (not (pair? xs)) (null? xs))
+        (reverse acc)
+        (if (>= n EDSL-HERO-DECOR-CAP)
+          #f
+          (let ((item (edsl-hero-decor-item (car xs))))
+            (if (or (not item) (edsl-member? seen (hash-ref item "kind")))
+              #f
+              (loop (cdr xs)
+                    (cons (hash-ref item "kind") seen)
+                    (cons item acc)
+                    (+ n 1)))))))))
+
+(define (edsl-hero-clause-parse sp)
+  (if (or (not (pair? sp)) (not (string? (car sp))) (not (string=? (car sp) "hero"))
+          (not (pair? (cdr sp))) (not (string? (car (cdr sp)))))
+    (hash "ok" #f "why" "hero")
+    (let ((style (car (cdr sp))))
+      (if (not (edsl-member? edsl-hero-styles style))
+        (hash "ok" #f "why" "hero-style")
+        (let loop ((xs (cdr (cdr sp))) (seen (list)) (out (hash "style" style "decor" (list))))
+          (if (or (not (pair? xs)) (null? xs))
+            (hash "ok" #t "hero" out)
+            (let ((cl (car xs)))
+              (if (or (not (pair? cl)) (not (string? (car cl)))
+                      (not (edsl-hero-subhead? (car cl)))
+                      (edsl-member? seen (car cl)))
+                (hash "ok" #f "why" "hero")
+                (let ((hd (car cl)))
+                  (if (string=? hd "decor")
+                    (let ((ds (edsl-hero-decors-parse cl)))
+                      (if (not ds)
+                        (hash "ok" #f "why" "hero-decor")
+                        (loop (cdr xs) (cons hd seen) (hash-set out "decor" ds))))
+                    (let ((rgb (edsl-nums cl 3)))
+                      (cond
+                        ((or (not rgb) (not (edsl-chan? rgb)))
+                         (hash "ok" #f "why" "hero-color"))
+                        ((and (string=? hd "primary")
+                              (< (edsl-luma (car rgb) (car (cdr rgb)) (car (cdr (cdr rgb)))) 0.10))
+                         (hash "ok" #f "why" "hero-color"))
+                        ((and (string=? hd "glow")
+                              (< (edsl-luma (car rgb) (car (cdr rgb)) (car (cdr (cdr rgb)))) 0.18))
+                         (hash "ok" #f "why" "hero-color"))
+                        (else
+                         (loop (cdr xs) (cons hd seen) (hash-set out hd rgb)))))))))))))))
+
+(define (edsl-hero-check text)
+  (if (or (not (string? text)) (= (string-length text) 0))
+    (edsl-refuse "empty")
+    (if (banned? text)
+      (edsl-refuse "banned")
+      (let ((form (sexp-parse text)))
+        (if (not form)
+          (edsl-refuse "shape")
+          (let ((res (edsl-hero-clause-parse form)))
+            (if (hash-ref res "ok" #f)
+              (hash "ok" #t "why" "fair" "hero" (hash-ref res "hero") "form" text)
+              (edsl-refuse (hash-ref res "why" "hero")))))))))
+
+(define (edsl-hero-pub h)
+  (if (not (hash? h))
+    #f
+    (let* ((base (hash "style" (hash-ref h "style" "lumen")
+                       "decor" (hash-ref h "decor" (list))))
+           (p (hash-ref h "primary" #f))
+           (s (hash-ref h "secondary" #f))
+           (a (hash-ref h "accent" #f))
+           (g (hash-ref h "glow" #f))
+           (b1 (if p (hash-set base "primary" p) base))
+           (b2 (if s (hash-set b1 "secondary" s) b1))
+           (b3 (if a (hash-set b2 "accent" a) b2)))
+      (if g (hash-set b3 "glow" g) b3))))
+
 (define (edsl-check-raw text)
   (if (or (not (string? text)) (= (string-length text) 0))
     (edsl-refuse "empty")
@@ -660,7 +769,8 @@
                       (parts (edsl-clause form "particles"))
                       (props (edsl-clause form "props"))
                       (recipe (edsl-clause form "recipe"))
-                      (label (edsl-clause form "label")))
+                      (label (edsl-clause form "label"))
+                      (hero-cl (edsl-clause form "hero")))
                   (if (or (not sky) (not fog) (not body) (not road) (not curb)
                           (not ground) (not surface) (not light) (not mood)
                           (not parts) (not props))
@@ -682,7 +792,8 @@
                                            #f) 1))
                           (pr (edsl-props props))
                           (rc (if recipe (edsl-sym recipe) (if (edsl-builtin? id) id "mix")))
-                          (lb (if label (edsl-sym label) #f)))
+                          (lb (if label (edsl-sym label) #f))
+                          (hr (if hero-cl (edsl-hero-clause-parse hero-cl) #f)))
                       (cond
                         ((or (not sr) (not fr) (not rd) (not cb) (not gd)
                              (not lv) (not md) (not pn) (not pr) (not pk) (not bd) (not sf))
@@ -709,20 +820,24 @@
                         ((not (edsl-contrast? rd gd fr (car (cdr (cdr (cdr fr)))) sr))
                          (edsl-refuse "contrast"))
                         ((> (edsl-cost pr (car pn)) EDSL-BUDGET) (edsl-refuse "budget"))
+                        ((and hr (not (hash-ref hr "ok" #f))) (edsl-refuse (hash-ref hr "why" "hero")))
                         (else
-                         (hash "ok" #t "why" "fair" "id" id
-                               "label" (if (and (string? lb) (edsl-id? lb)) (edsl-title lb) (edsl-title id))
-                               "form" text
-                               "recipe" rc
-                               "sky" sr "fog" fr "body" bd
-                               "road" rd "curb" cb "ground" gd
-                               "surface" sf
-                               "light" (car lv) "mood" (car md)
-                               "particles" pk "pamt" (car pn)
-                               "props" pr
-                               "cost" (edsl-cost pr (car pn))
-                               "violations" (hash "budget" 0.0 "geometry" 0.0
-                                                  "reachable" 0.0 "safe" 0.0)))))))))))))))
+                         (let ((base (hash "ok" #t "why" "fair" "id" id
+                                           "label" (if (and (string? lb) (edsl-id? lb)) (edsl-title lb) (edsl-title id))
+                                           "form" text
+                                           "recipe" rc
+                                           "sky" sr "fog" fr "body" bd
+                                           "road" rd "curb" cb "ground" gd
+                                           "surface" sf
+                                           "light" (car lv) "mood" (car md)
+                                           "particles" pk "pamt" (car pn)
+                                           "props" pr
+                                           "cost" (edsl-cost pr (car pn))
+                                           "violations" (hash "budget" 0.0 "geometry" 0.0
+                                                              "reachable" 0.0 "safe" 0.0))))
+                           (if (and hr (hash-ref hr "ok" #f))
+                             (hash-set base "hero" (hash-ref hr "hero"))
+                             base)))))))))))))))
 
 (define edsl-live "")
 
@@ -788,7 +903,7 @@
 (define (edsl-pub found)
   (if (or (not (hash? found)) (not (hash-ref found "ok" #f)))
     #f
-    (hash "id" (hash-ref found "id")
+    (let ((base (hash "id" (hash-ref found "id")
           "label" (hash-ref found "label")
           "recipe" (hash-ref found "recipe")
           "sky" (list (car (hash-ref found "sky"))
@@ -811,7 +926,9 @@
           "particles" (hash-ref found "particles")
           "particleAmt" (hash-ref found "pamt")
           "props" (hash-ref found "props")
-          "form" (hash-ref found "form" ""))))
+          "form" (hash-ref found "form" "")))
+          (h (hash-ref found "hero" #f)))
+      (if h (hash-set base "hero" (edsl-hero-pub h)) base))))
 
 (define (edsl-has? pool id)
   (let loop ((xs pool))

@@ -1,0 +1,84 @@
+; Hero 基础造型与 EDSL 装饰协议单测
+(require "lib/edsl")
+
+(define (assert-true label cond)
+  (if (not cond)
+    (begin (display "FAIL ") (display label) (newline) (exit 1))
+    #t))
+
+; 1. 5 款基础造型 + keep 均通过 standalone edsl-hero-check
+(for-each
+  (lambda (st)
+    (let* ((form (string-append "(hero " st " (decor (halo 1.0 0.9) (cape 1.1 0.85 1.0 0.6 0.3)))"))
+           (res (edsl-hero-check form))
+           (pub (edsl-hero-pub (hash-ref res "hero" #f))))
+      (assert-true (string-append "style-" st) (hash-ref res "ok" #f))
+      (assert-true (string-append "pub-style-" st) (string=? (hash-ref pub "style" "") st))
+      (assert-true (string-append "pub-decor-" st) (= (edsl-len (hash-ref pub "decor" (list))) 2))))
+  (list "lumen" "mecha" "kitsune" "origami" "knight" "keep"))
+
+; 2. 全部 8 种装饰均合法（分 2 组每组 4 个）
+(define d-grp1 (edsl-hero-check "(hero mecha (primary 0.86 0.92 0.98) (secondary 0.20 0.30 0.50) (accent 1.0 0.72 0.28) (glow 0.30 0.90 1.0) (decor (cape 1.0 0.9) (scarf 1.1 0.8 0.95 0.40 0.35) (halo 0.95 1.0) (crown 1.05 0.95 1.0 0.84 0.36)))"))
+(assert-true "decor-group-1" (hash-ref d-grp1 "ok" #f))
+(assert-true "decor-group-1-len" (= (edsl-len (hash-ref (hash-ref d-grp1 "hero") "decor")) 4))
+
+(define d-grp2 (edsl-hero-check "(hero knight (decor (horns 1.0 0.9 0.9 0.4 0.2) (wings 1.2 1.0 0.7 0.6 1.0) (orbit 1.0 0.85) (trail 1.1 0.9 0.5 0.9 1.0)))"))
+(assert-true "decor-group-2" (hash-ref d-grp2 "ok" #f))
+(assert-true "decor-group-2-len" (= (edsl-len (hash-ref (hash-ref d-grp2 "hero") "decor")) 4))
+
+; 3. 非法输入拒绝测试
+(define bad-style (edsl-hero-check "(hero robot (decor (halo 1.0 0.9)))"))
+(assert-true "reject-bad-style" (and (not (hash-ref bad-style "ok" #t)) (string=? (hash-ref bad-style "why" "") "hero-style")))
+
+(define bad-decor (edsl-hero-check "(hero lumen (decor (laser 1.0 0.9)))"))
+(assert-true "reject-bad-decor" (and (not (hash-ref bad-decor "ok" #t)) (string=? (hash-ref bad-decor "why" "") "hero-decor")))
+
+(define dup-decor (edsl-hero-check "(hero lumen (decor (halo 1.0 0.9) (halo 1.1 0.8)))"))
+(assert-true "reject-dup-decor" (and (not (hash-ref dup-decor "ok" #t)) (string=? (hash-ref dup-decor "why" "") "hero-decor")))
+
+(define too-many-decor (edsl-hero-check "(hero lumen (decor (cape 1.0 0.9) (scarf 1.0 0.9) (halo 1.0 0.9) (crown 1.0 0.9) (wings 1.0 0.9)))"))
+(assert-true "reject-too-many-decor" (and (not (hash-ref too-many-decor "ok" #t)) (string=? (hash-ref too-many-decor "why" "") "hero-decor")))
+
+(define bad-scale (edsl-hero-check "(hero lumen (decor (wings 2.5 0.9)))"))
+(assert-true "reject-bad-scale" (not (hash-ref bad-scale "ok" #t)))
+
+(define dark-primary (edsl-hero-check "(hero lumen (primary 0.02 0.02 0.02))"))
+(assert-true "reject-dark-primary" (and (not (hash-ref dark-primary "ok" #t)) (string=? (hash-ref dark-primary "why" "") "hero-color")))
+
+(define dark-glow (edsl-hero-check "(hero lumen (glow 0.05 0.05 0.05))"))
+(assert-true "reject-dark-glow" (and (not (hash-ref dark-glow "ok" #t)) (string=? (hash-ref dark-glow "why" "") "hero-color")))
+
+(define bad-clause (edsl-hero-check "(hero lumen (unknown 1.0))"))
+(assert-true "reject-bad-clause" (and (not (hash-ref bad-clause "ok" #t)) (string=? (hash-ref bad-clause "why" "") "hero")))
+
+; 4. 向后兼容：不含 (hero ...) 的旧世界 EDSL 照常通过且 edsl-pub 不附带 hero
+(define old-world (edsl-check edsl-garden))
+(assert-true "legacy-world-ok" (hash-ref old-world "ok" #f))
+(define old-pub (edsl-pub old-world))
+(assert-true "legacy-world-no-hero" (not (hash-ref old-pub "hero" #f)))
+
+; 5. 含 (hero ...) 的世界 EDSL 通过 edsl-check 并在 edsl-pub 发布完整 hero
+(define custom-world "(biome star-citadel (label Star-Citadel) (sky 0.14 0.16 0.34 0.38 0.28 0.56) (fog 0.22 0.20 0.42 0.16) (body aurora) (road 0.34 0.34 0.54) (curb 0.92 0.78 0.44) (ground 0.18 0.18 0.32) (surface stone) (light 0.88) (mood 0.46) (particles stardust 0.30) (props (arch 0.22 1.05) (crystal 0.18 1.00)) (hero knight (accent 0.96 0.78 0.36) (decor (crown 1.05 1.00) (wings 1.10 0.95 0.84 0.72 1.00))) (recipe mix))")
+(define cw-chk (edsl-check custom-world))
+(assert-true "custom-world-hero-ok" (hash-ref cw-chk "ok" #f))
+(define cw-pub (edsl-pub cw-chk))
+(define cw-hero (hash-ref cw-pub "hero" #f))
+(assert-true "custom-world-hero-pub" (and (hash? cw-hero) (string=? (hash-ref cw-hero "style" "") "knight") (= (edsl-len (hash-ref cw-hero "decor" (list))) 2)))
+
+; 6. 含非法 (hero ...) 的世界 EDSL 必须被拒绝
+(define bad-world "(biome bad-hero-world (label Bad-Hero) (sky 0.14 0.16 0.34 0.38 0.28 0.56) (fog 0.22 0.20 0.42 0.16) (body aurora) (road 0.34 0.34 0.54) (curb 0.92 0.78 0.44) (ground 0.18 0.18 0.32) (surface stone) (light 0.88) (mood 0.46) (particles stardust 0.30) (props (arch 0.22 1.05)) (hero invalid-style) (recipe mix))")
+(define bw-chk (edsl-check bad-world))
+(assert-true "bad-world-hero-rejected" (and (not (hash-ref bw-chk "ok" #t)) (string=? (hash-ref bw-chk "why" "") "hero-style")))
+
+; 7. 4 个异世界预设全部通过 edsl-check 并带有有效默认装饰
+(for-each
+  (lambda (form)
+    (let* ((chk (edsl-check form))
+           (pub (edsl-pub chk))
+           (h (if pub (hash-ref pub "hero" #f) #f)))
+      (assert-true "otherworld-ok" (hash-ref chk "ok" #f))
+      (assert-true "otherworld-has-hero" (and (hash? h) (>= (edsl-len (hash-ref h "decor" (list))) 2)))))
+  (list edsl-crystal-abyss edsl-ember-hollow edsl-mirror-sea edsl-star-sanctum))
+
+(display "hero-edsl-ok")
+(newline)

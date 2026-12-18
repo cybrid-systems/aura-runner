@@ -18,6 +18,8 @@ const ZH = {
   overKicker: "这一局",
   points: "分数",
   world: "世界",
+  heroPick: "造型",
+  heroApply: "应用造型",
   restart: "重来",
   overTitle: "跑完啦",
   overSoft: "跑得真好！路会一直在这里。",

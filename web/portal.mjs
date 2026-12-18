@@ -32,6 +32,14 @@ export const OTHERWORLDS = [
         { kind: "ring", density: 0.16, scale: 0.95 },
         { kind: "rock", density: 0.12, scale: 0.90 },
       ],
+      hero: {
+        style: "keep",
+        glow: [0.48, 0.88, 1.0],
+        decor: [
+          { kind: "orbit", scale: 1.05, intensity: 1.0, color: [0.50, 0.90, 1.0] },
+          { kind: "halo", scale: 1.0, intensity: 0.9, color: [0.72, 0.94, 1.0] },
+        ],
+      },
     },
   },
   {
@@ -62,6 +70,15 @@ export const OTHERWORLDS = [
         { kind: "arch", density: 0.18, scale: 1.00 },
         { kind: "crystal", density: 0.14, scale: 0.95 },
       ],
+      hero: {
+        style: "keep",
+        accent: [1.0, 0.52, 0.22],
+        glow: [1.0, 0.64, 0.24],
+        decor: [
+          { kind: "horns", scale: 1.05, intensity: 0.95, color: [1.0, 0.46, 0.20] },
+          { kind: "cape", scale: 1.05, intensity: 0.95, color: [0.96, 0.36, 0.18] },
+        ],
+      },
     },
   },
   {
@@ -92,6 +109,15 @@ export const OTHERWORLDS = [
         { kind: "ring", density: 0.18, scale: 0.95 },
         { kind: "crystal", density: 0.14, scale: 0.90 },
       ],
+      hero: {
+        style: "keep",
+        accent: [0.36, 0.94, 0.88],
+        glow: [0.56, 0.98, 0.94],
+        decor: [
+          { kind: "wings", scale: 1.05, intensity: 0.95, color: [0.46, 0.96, 0.92] },
+          { kind: "trail", scale: 1.0, intensity: 0.9, color: [0.52, 0.96, 1.0] },
+        ],
+      },
     },
   },
   {
@@ -122,6 +148,16 @@ export const OTHERWORLDS = [
         { kind: "ring", density: 0.20, scale: 1.00 },
         { kind: "tower", density: 0.12, scale: 1.00 },
       ],
+      hero: {
+        style: "keep",
+        accent: [0.94, 0.78, 0.42],
+        glow: [0.88, 0.72, 1.0],
+        decor: [
+          { kind: "crown", scale: 1.05, intensity: 1.0, color: [0.98, 0.82, 0.42] },
+          { kind: "wings", scale: 1.1, intensity: 1.0, color: [0.88, 0.72, 1.0] },
+          { kind: "orbit", scale: 1.0, intensity: 0.85, color: [0.96, 0.84, 1.0] },
+        ],
+      },
     },
   },
 ];

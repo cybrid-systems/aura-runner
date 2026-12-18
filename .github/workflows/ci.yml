@@ -201,6 +201,8 @@ jobs:
         run: node scripts/check-evolver.mjs
       - name: Pitfall fall, otherworld transition, and return
         run: node scripts/check-portal.mjs
+      - name: Hero styles and EDSL decorations
+        run: node scripts/check-hero.mjs
 
   smoke:
     runs-on: ubuntu-latest

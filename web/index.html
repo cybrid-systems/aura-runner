@@ -61,6 +61,11 @@
     <textarea id="dress-edit" rows="4" spellcheck="false" aria-label="Sculpture"></textarea>
     <button id="dress-apply" type="button">Apply sculpture</button>
     <p id="dress-note"></p>
+    <p class="notes-title">Hero</p>
+    <pre id="hero-form"></pre>
+    <textarea id="hero-edit" rows="3" spellcheck="false" aria-label="Hero EDSL"></textarea>
+    <button id="hero-apply" type="button">Apply hero</button>
+    <p id="hero-note"></p>
   </div>
   <button id="motion" type="button" aria-label="Reduce motion" aria-pressed="false">◎</button>
   <button id="mute" type="button" aria-label="Mute" aria-pressed="false">♪</button>
@@ -72,6 +77,16 @@
       <button type="button" role="option" data-q="low">Low</button>
       <button type="button" role="option" data-q="medium">Medium</button>
       <button type="button" role="option" data-q="high">High</button>
+    </div>
+  </div>
+  <div id="hero-pick">
+    <button id="hero-btn" type="button" aria-haspopup="listbox" aria-expanded="false" aria-controls="hero-menu">Lumen Keeper</button>
+    <div id="hero-menu" hidden role="listbox" aria-label="Hero style">
+      <button type="button" role="option" data-hero="lumen">Lumen Keeper</button>
+      <button type="button" role="option" data-hero="mecha">Starlight Mecha</button>
+      <button type="button" role="option" data-hero="kitsune">Spirit Kitsune</button>
+      <button type="button" role="option" data-hero="origami">Origami Strider</button>
+      <button type="button" role="option" data-hero="knight">Astral Knight</button>
     </div>
   </div>
   <p id="said" hidden lang="zh-CN" aria-live="polite"><span class="trial-kicker" id="said-kicker"></span><span id="said-body"></span></p>

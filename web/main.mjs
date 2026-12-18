@@ -2,6 +2,7 @@ import { DT, bodyLane, clearVarJump, makePlayer, praiseClear, pressJump, pressLa
 import { loadKernel } from "./kernel.mjs";
 import { gradeForPace, invalidateRoadIndex, paceOnGrade, roadHeight } from "./road.mjs";
 import { cancelPortal, createPortalState, portalBanner, portalMessage, portalVisual, startPortal, stepPortal } from "./portal.mjs";
+import { DEFAULT_HERO_FORM, formatHeroEdsl, heroStyleLabel, isHeroStyle, parseHeroEdsl, readHeroStyle, resolveHeroLook, writeHeroStyle } from "./hero.mjs";
 import { applyParamTable } from "./paramtable.mjs";
 import { applyPrototypes } from "./prototypes.mjs";
 import { shaderStats } from "./post.mjs";
@@ -846,6 +847,11 @@ function paintNotes() {
   const dressEdit = document.getElementById("dress-edit");
   if (dressPre) dressPre.textContent = sculpture;
   if (dressEdit && document.activeElement !== dressEdit) dressEdit.value = sculpture;
+  const heroForm = activeHeroForm();
+  const heroPre = document.getElementById("hero-form");
+  const heroEdit = document.getElementById("hero-edit");
+  if (heroPre) heroPre.textContent = heroForm;
+  if (heroEdit && document.activeElement !== heroEdit) heroEdit.value = heroForm;
 }
 
 function applyDressEdit() {
@@ -877,6 +883,77 @@ function applyGradeEdit() {
   paintNotes();
   if (result.ok && ws && ws.readyState === 1) {
     ws.send(JSON.stringify({ op: "grade", text: result.form }));
+  }
+}
+
+let heroStyle = readHeroStyle(localStorage);
+let heroEdslSpec = null;
+
+function activeHeroForm() {
+  if (heroEdslSpec) return formatHeroEdsl(heroEdslSpec);
+  const worldHero = biomeSpec && biomeSpec.hero ? biomeSpec.hero : null;
+  if (worldHero) {
+    const merged = resolveHeroLook({ baseStyle: heroStyle, worldHero });
+    return formatHeroEdsl({ style: merged.style, decor: merged.decor });
+  }
+  return formatHeroEdsl({ style: heroStyle, decor: [] });
+}
+
+function setHeroStyle(next) {
+  if (!isHeroStyle(next)) return false;
+  heroStyle = next;
+  writeHeroStyle(localStorage, next);
+  if (heroEdslSpec && heroEdslSpec.style !== "keep") {
+    heroEdslSpec = { ...heroEdslSpec, style: next };
+  }
+  paintHeroPicker();
+  paintNotes();
+  return true;
+}
+
+function setActiveHeroEdsl(text) {
+  const clean = String(text || "").trim();
+  if (!clean) {
+    heroEdslSpec = null;
+    paintHeroPicker();
+    paintNotes();
+    return { ok: true, cleared: true, form: activeHeroForm() };
+  }
+  const res = parseHeroEdsl(clean);
+  if (!res.ok) return res;
+  heroEdslSpec = res.spec;
+  if (res.spec.style !== "keep") {
+    heroStyle = res.spec.style;
+    writeHeroStyle(localStorage, heroStyle);
+  }
+  paintHeroPicker();
+  paintNotes();
+  return res;
+}
+
+function applyHeroEdit() {
+  const edit = document.getElementById("hero-edit");
+  const note = document.getElementById("hero-note");
+  const text = edit ? edit.value.trim() : "";
+  const result = setActiveHeroEdsl(text);
+  if (note) {
+    note.textContent = result.ok
+      ? (result.cleared ? "RESET  " + heroStyle : "KEEP  " + result.spec.style + " · " + result.spec.decor.length + " decor")
+      : "ROLLBACK  " + (result.why || "hero");
+  }
+}
+
+function paintHeroPicker() {
+  const btn = document.getElementById("hero-btn");
+  const menu = document.getElementById("hero-menu");
+  const activeStyle = heroEdslSpec && heroEdslSpec.style !== "keep" ? heroEdslSpec.style : heroStyle;
+  if (btn) btn.textContent = heroStyleLabel(activeStyle, LANG);
+  if (menu) {
+    for (const opt of menu.querySelectorAll("button[data-hero]")) {
+      const id = opt.dataset.hero;
+      opt.textContent = heroStyleLabel(id, LANG);
+      opt.setAttribute("aria-selected", id === activeStyle ? "true" : "false");
+    }
   }
 }
 
@@ -3068,6 +3145,8 @@ function frame(now) {
       frameArgs.duel = duel;
       frameArgs.pals = pals;
       frameArgs.hero = hero;
+      frameArgs.heroStyle = heroStyle;
+      frameArgs.heroEdsl = heroEdslSpec;
       frameArgs.bend = bend;
       frameArgs.loot = loot;
       frameArgs.seed = seed;
@@ -3983,6 +4062,27 @@ if (gradeApply) gradeApply.addEventListener("click", applyGradeEdit);
 const dressApply = document.getElementById("dress-apply");
 if (dressApply) dressApply.addEventListener("click", applyDressEdit);
 window.__lumenSetDress = (text) => setActiveDress(text);
+const heroApply = document.getElementById("hero-apply");
+if (heroApply) heroApply.addEventListener("click", applyHeroEdit);
+window.__lumenSetHero = (text) => setActiveHeroEdsl(text);
+window.__lumenSetHeroStyle = (style) => setHeroStyle(style);
+const heroBtn = document.getElementById("hero-btn");
+const heroMenu = document.getElementById("hero-menu");
+if (heroBtn && heroMenu) {
+  heroBtn.addEventListener("click", () => {
+    const open = heroMenu.hidden;
+    heroMenu.hidden = !open;
+    heroBtn.setAttribute("aria-expanded", open ? "true" : "false");
+  });
+  heroMenu.addEventListener("click", (e) => {
+    const id = e.target && e.target.dataset ? e.target.dataset.hero : "";
+    if (!isHeroStyle(id)) return;
+    setHeroStyle(id);
+    heroMenu.hidden = true;
+    heroBtn.setAttribute("aria-expanded", "false");
+  });
+}
+paintHeroPicker();
 paintNotes();
 
 installWish({

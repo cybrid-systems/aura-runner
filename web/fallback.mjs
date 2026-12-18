@@ -2,6 +2,7 @@
 // Hit boxes stay in the sim; this only places readable marks.
 
 import { palette, dressPalette } from "./render.mjs";
+import { drawHero2D, resolveHeroLook } from "./hero.mjs";
 import { createQuality, probeCaps, setMode, noteReduced, DEFAULT_POLICY } from "./quality.mjs";
 
 function css(rgb) {
@@ -83,15 +84,24 @@ export function createFallback(canvas) {
       ctx.ellipse(w * 0.5 + shift * 0.15, h * 0.78, 22, 8, 0, 0, Math.PI * 2);
       ctx.fill();
     }
+    const heroLook = resolveHeroLook({
+      baseStyle: view.heroStyle,
+      worldHero: view.spec && view.spec.hero ? view.spec.hero : null,
+      customHero: view.heroEdsl || null,
+      pal,
+    });
+    canvas.dataset.heroStyle = heroLook.style;
+    canvas.dataset.heroDecor = heroLook.decor.map((d) => d.kind).join(",");
     if (!portal || pScale > 0.08) {
-      ctx.fillStyle = css(pal.body);
-      ctx.beginPath();
-      ctx.arc(w * 0.5 + shift * 0.15, hy, 16 * pScale, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.fillStyle = css(pal.head);
-      ctx.beginPath();
-      ctx.arc(w * 0.5 + shift * 0.15, hy - 18 * pScale, 10 * pScale, 0, Math.PI * 2);
-      ctx.fill();
+      drawHero2D(ctx, {
+        cx: w * 0.5 + shift * 0.15,
+        hy,
+        pScale,
+        sliding: (view.slide || 0) > 0,
+        time: view.time || 0,
+        reduced: !!view.reduced,
+        look: heroLook,
+      });
     }
     canvas.dataset.instances = String(pieces.length);
     canvas.dataset.tier = quality.tier;

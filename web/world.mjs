@@ -118,7 +118,7 @@ function specKeep(spec) {
   if (!channels(spec.sky) || !channels(spec.road) || !channels(spec.ground)) return null;
   if (!numIn(spec.fogAmt, 0, 0.38) || !numIn(spec.light, 0.5, 1)) return null;
   const form = spec.form;
-  if (typeof form !== "string" || form.length < 1 || form.length > 800) return null;
+  if (typeof form !== "string" || form.length < 1 || form.length > 1024) return null;
   if (form.includes("\"") || form.includes("\\") || form.includes("\n")) return null;
   return spec;
 }

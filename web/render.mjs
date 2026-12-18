@@ -1,6 +1,7 @@
 import { contrastInk, paintGrade, toLinear, toSrgb } from "./grade.mjs";
 import { skyAt } from "./sky.mjs";
 import { dressView } from "./dress.mjs";
+import { acceptHeroSpec, drawHero3D, resolveHeroLook } from "./hero.mjs";
 import { protoFor } from "./prototypes.mjs";
 
 // The smallest city face is three cubes. Medium and High add one contact
@@ -232,7 +233,8 @@ export function acceptSpec(raw) {
     particles: typeof raw.particles === "string" ? raw.particles : "none",
     particleAmt: Math.max(0, Math.min(0.55, Number(raw.particleAmt) || 0)),
     props,
-    form: typeof raw.form === "string" && raw.form.length <= 800 && !/["\\\n]/.test(raw.form) ? raw.form : "",
+    form: typeof raw.form === "string" && raw.form.length <= 1024 && !/["\\\n]/.test(raw.form) ? raw.form : "",
+    ...(raw.hero && acceptHeroSpec(raw.hero) ? { hero: acceptHeroSpec(raw.hero) } : {}),
   };
 }
 
@@ -4936,31 +4938,41 @@ export function createRenderer(canvas, hooks) {
         push(footL.x, floorDraw + 0.05 + bob, footL.z, 0.18, 0.04, 0.18, 1, glow, 0.25, reduced ? 0.2 : 0.45);
         push(footR.x, floorDraw + 0.05 + bob, footR.z, 0.18, 0.04, 0.18, 1, glow, 0.25, reduced ? 0.2 : 0.45);
       }
+      const heroLook = resolveHeroLook({
+        baseStyle: st.heroStyle,
+        worldHero: st.spec && st.spec.hero ? st.spec.hero : null,
+        customHero: st.heroEdsl || null,
+        pal,
+      });
+      canvas.dataset.heroStyle = heroLook.style;
+      canvas.dataset.heroDecor = heroLook.decor.map((d) => d.kind).join(",");
+      const hasEdslCloak = heroLook.decor.some((d) => d.kind === "cape" || d.kind === "scarf");
       if (dressed) {
         const at = spot(sliding ? 0.12 : 0, leanLat);
         drawBody(heroPlan, at.x, heroY + (sliding ? -0.22 : 0), at.z, contrastInk(palRgb(hero), pal.path || [0.2, 0.4, 0.6], pal.sky, pal.fog), st.time || 0, reduced);
       } else {
-        if (!sliding) {
-          const leg = air ? -0.12 : swing * 0.32;
-          const legL = spot(leg * pScale, (-0.16 + leanLat) * pScale);
-          const legR = spot(-leg * pScale, (0.16 + leanLat) * pScale);
-          push(legL.x, heroY + 0.22 * pScale, legL.z, 0.14 * pScale, 0.4 * pScale, 0.15 * pScale, 0, pal.bodyDeep, 0.45, 0.02);
-          push(legR.x, heroY + 0.22 * pScale, legR.z, 0.14 * pScale, 0.4 * pScale, 0.15 * pScale, 0, pal.bodyDeep, 0.45, 0.02);
-        }
-        const torsoY = heroY + (sliding ? 0.3 : 0.5 * squash) * pScale - posture * 0.12;
-        const torso = (sliding ? 0.52 : 0.46 * widen) * pScale;
-        const hip = spot(posture * 0.4, leanLat * pScale);
-        push(hip.x, torsoY, hip.z, torso, (sliding ? 0.3 : 0.42 * squash) * pScale, (sliding ? 0.62 : 0.4) * pScale, 0, pal.body, 0.35, 0.5);
-        const hy = torsoY + (sliding ? 0.16 : 0.34 * squash) * pScale - posture * 0.2;
-        const head = spot(sliding ? 0.16 : posture, leanLat * 0.2 * pScale);
-        push(head.x, hy, head.z, (sliding ? 0.32 : 0.44) * pScale, (sliding ? 0.26 : 0.4) * pScale, (sliding ? 0.3 : 0.4) * pScale, 1, pal.head, 0.2, 0.5);
-        if (!sliding) {
-          const flame = reduced ? 0 : Math.sin(st.time * 11) * 0.035;
-          const tuft = spot(-0.02, leanLat * 0.15 * pScale);
-          push(tuft.x, hy + (0.32 + flame + pulse * 0.05) * pScale, tuft.z, 0.13 * pScale, 0.3 * pScale, 0.13 * pScale, 1, pal.cape, 0.12, 1);
-        }
+        drawHero3D(push, {
+          spot,
+          py: heroY,
+          floorY: floorDraw,
+          pScale,
+          sliding,
+          air,
+          squash,
+          widen,
+          leanLat,
+          posture,
+          swing,
+          stride,
+          pulse,
+          speed,
+          time: st.time || 0,
+          reduced,
+          look: heroLook,
+          spin,
+        });
       }
-      if (!portal || pScale > 0.5) drawGear(spot, heroY, leanLat, sliding, st.time || 0, reduced, st.gear || 1, st.ward == null ? 1 : st.ward, pal, reduced ? 0 : stride, !dressed);
+      if (!portal || pScale > 0.5) drawGear(spot, heroY, leanLat, sliding, st.time || 0, reduced, st.gear || 1, st.ward == null ? 1 : st.ward, pal, reduced ? 0 : stride, !dressed && !hasEdslCloak && heroLook.style === "lumen");
       // Two pale bodies beside the runner while a fork is on screen.
       // They are not pieces, so they never collide, and they leave with the cue.
       const fork = typeof st.fork === "number" ? st.fork : 0;
