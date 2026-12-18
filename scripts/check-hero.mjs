@@ -98,7 +98,7 @@ for (const style of HERO_STYLE_IDS) {
     look,
     spin: 0,
   });
-  ok(count >= 12 && count <= 30, style + " refined 3D part count=" + count);
+  ok(count >= 40 && count <= 110, style + " refined 3D part count=" + count);
   sigs3D.add(parts.map((p) => p.shape).join(","));
 
   const ctx2d = makeMock2D();
@@ -168,7 +168,7 @@ for (const pose of [
     posture: 0, swing: 0.4, stride: 0.5, pulse: 0, speed: 11, time: 2.0, reduced: false,
     look: stackedLook, spin: pose.pScale < 1 ? 3.1 : 0,
   });
-  ok(n >= 24 && n <= 65, "stacked 4-decor " + pose.name + " budget ok (" + n + ")");
+  ok(n >= 50 && n <= 170, "stacked 4-decor " + pose.name + " budget ok (" + n + ")");
 }
 
 // 5. EDSL parsing, formatting round-trip, and rejection
@@ -220,5 +220,172 @@ const css = fs.readFileSync("web/style.css", "utf8");
 ok(html.includes('id="hero-pick"') && html.includes('id="hero-btn"') && html.includes('id="hero-menu"'), "index.html has hero picker");
 ok(html.includes('id="hero-form"') && html.includes('id="hero-edit"') && html.includes('id="hero-apply"'), "index.html has Hero EDSL editor");
 ok(css.includes("#hero-pick") && css.includes("#hero-btn") && css.includes("#hero-menu"), "style.css styles hero picker");
+
+
+// ---------------------------------------------------------------------------
+// 8. 人体工学 FK 骨骼与物理规律门禁
+// ---------------------------------------------------------------------------
+import { buildHeroPose, heroChainSnapshot, resetHeroPhysics, HERO_RIG_LIMITS } from "../web/hero.mjs";
+{
+  const dist = (a, b) => Math.hypot(a.x - b.x, a.y - b.y, a.z - b.z);
+  const look = resolveHeroLook({ baseStyle: "lumen", customHero: { style: "keep", decor: [{ kind: "cape", scale: 1, intensity: 1 }, { kind: "scarf", scale: 1, intensity: 1 }] } });
+  const draw = (o) => { let n = 0; const parts = []; drawHero3D((...a) => { n++; parts.push(a); }, { spot: (ds, dl) => ({ x: dl, z: ds }), py: 0.08, look, speed: 10, ...o }); return { n, parts }; };
+  const run = (frames, o, dt = 1 / 60, t0 = 0) => { let p = null; let t = t0; for (let i = 0; i < frames; i++) { t += dt; p = buildHeroPose({ time: t, speed: 10, ...o }); draw({ time: t, ...o }); } return { p, t }; };
+
+  // 8.1 关节连续性与 ROM：多种姿态、多帧
+  const scenarios = [
+    { name: "run", o: {} },
+    { name: "fast", o: { speed: 16 } },
+    { name: "bank", o: { leanLat: -0.22 } },
+    { name: "air-rise", o: { air: true, vy: 5 } },
+    { name: "air-fall", o: { air: true, vy: -6 } },
+    { name: "slide", o: { sliding: true } },
+    { name: "uphill", o: { posture: 0.12 } },
+  ];
+  for (const sc of scenarios) {
+    resetHeroPhysics();
+    let worst = 0;
+    let t = 0;
+    for (let i = 0; i < 48; i++) {
+      t += 1 / 60;
+      const p = buildHeroPose({ time: t, speed: 10, ...sc.o });
+      const gaps = [
+        dist(p.pelvis, p.waist), dist(p.waist, p.chest), dist(p.chest, p.neck), dist(p.neck, p.head),
+      ];
+      ok(Math.abs(gaps[0] - 0.13) < 1e-6 && Math.abs(gaps[1] - 0.13) < 1e-6, sc.name + " spine segment lengths fixed");
+      for (const l of p.legs) {
+        const hip = l.hipJoint;
+        ok(Math.abs(dist(hip, l.knee) - 0.25) < 1e-6, sc.name + " thigh length");
+        ok(Math.abs(dist(l.knee, l.ankle) - 0.25) < 1e-6, sc.name + " shin length");
+        ok(dist(p.pelvis, hip) < 0.14, sc.name + " hip attached to pelvis");
+        ok(dist(l.ankle, l.heel) < 0.12 && dist(l.ankle, l.toe) < 0.18, sc.name + " foot attached to ankle");
+        // 膝只向后屈曲：大腿→小腿的矢状面叉积 <= 0
+        const tz = l.knee.z - hip.z, ty = l.knee.y - hip.y;
+        const sz = l.ankle.z - l.knee.z, sy = l.ankle.y - l.knee.y;
+        const cross = tz * sy - ty * sz;
+        ok(cross <= 1e-6, sc.name + " knee bends backward only (cross=" + cross.toFixed(4) + ")");
+        ok(l.kneeFlex >= -1e-9 && l.kneeFlex <= HERO_RIG_LIMITS.kneeMax + 1e-9, sc.name + " knee within ROM");
+        for (const q of [hip, l.knee, l.ankle, l.heel, l.toe]) ok(Number.isFinite(q.x + q.y + q.z), sc.name + " finite leg");
+      }
+      for (const a of p.arms) {
+        ok(Math.abs(dist(a.shoulder, a.elbow) - 0.19) < 1e-6, sc.name + " upper arm length");
+        ok(Math.abs(dist(a.elbow, a.hand) - 0.18) < 1e-6, sc.name + " forearm length");
+        ok(dist(p.chest, a.shoulder) < 0.3, sc.name + " shoulder attached to chest");
+        const uz = a.elbow.z - a.shoulder.z, uy = a.elbow.y - a.shoulder.y;
+        const fz = a.hand.z - a.elbow.z, fy = a.hand.y - a.elbow.y;
+        const cross = uz * fy - uy * fz;
+        ok(cross >= -1e-6, sc.name + " elbow bends forward only (cross=" + cross.toFixed(4) + ")");
+        ok(a.elbowFlex >= -1e-9 && a.elbowFlex <= HERO_RIG_LIMITS.elbowMax + 1e-9, sc.name + " elbow within ROM");
+      }
+      void worst;
+    }
+  }
+
+  // 8.2 跑步支撑脚接地：不穿入路面、不悬空
+  resetHeroPhysics();
+  {
+    let t = 0;
+    let stanceSeen = 0;
+    let flightFrames = 0;
+    const pelvisYs = [];
+    for (let i = 0; i < 120; i++) {
+      t += 1 / 60;
+      const p = buildHeroPose({ time: t, speed: 10 });
+      const stance = p.legs.filter((l) => l.stance);
+      if (stance.length) {
+        stanceSeen++;
+        const sole = Math.min(...stance.map((l) => l.soleY));
+        ok(Math.abs(sole) < 1e-6, "stance sole on road (sole=" + sole + ")");
+      } else flightFrames++;
+      for (const l of p.legs) ok(l.soleY >= -1e-6, "no foot penetrates road");
+      pelvisYs.push(p.pelvis.y);
+    }
+    ok(stanceSeen > 60, "stance phases observed");
+    ok(flightFrames > 0, "running has flight phases");
+    const range = Math.max(...pelvisYs) - Math.min(...pelvisYs);
+    ok(range > 0.02 && range < 0.14, "pelvis bob in running range " + range.toFixed(3));
+  }
+
+  // 8.3 落地缓冲：落地瞬间屈膝，随后弹性恢复
+  resetHeroPhysics();
+  {
+    let r0 = run(30, {});
+    let t = r0.t;
+    for (let i = 0; i < 18; i++) { t += 1 / 60; buildHeroPose({ time: t, speed: 10, air: true, vy: 5 - i * 0.6 }); }
+    t += 1 / 60;
+    const landed = buildHeroPose({ time: t, speed: 10 });
+    ok(landed.land > 0.3, "landing compression starts " + landed.land.toFixed(3));
+    const kneeLand = Math.max(...landed.legs.map((l) => l.kneeFlex));
+    let later = landed;
+    for (let i = 0; i < 40; i++) { t += 1 / 60; later = buildHeroPose({ time: t, speed: 10 }); }
+    ok(later.land < 0.05, "landing compression recovers " + later.land.toFixed(3));
+    ok(kneeLand > Math.max(...later.legs.map((l) => l.kneeFlex)) || landed.pelvis.y < later.pelvis.y + 0.2, "landing flexes knees");
+    ok(Math.abs(landed.lowestSole) < 1e-6, "landing keeps feet grounded");
+  }
+
+  // 8.4 换道头部前庭稳定补偿
+  resetHeroPhysics();
+  {
+    const { p } = run(20, { leanLat: -0.22 });
+    ok(Math.abs(p.bank) > 0.2, "lane change banks body");
+    ok(Math.abs(p.headRoll) < Math.abs(p.bank) * 0.5, "head stays more level than torso");
+    const q = run(20, { leanLat: 0.22 }, 1 / 60, 1).p;
+    ok(Math.sign(q.bank) === -Math.sign(p.bank), "bank follows lane change direction");
+  }
+
+  // 8.5 披风/围巾：高速前进向后飘，下坠气流向上翻卷
+  for (const kind of ["cape", "scarf"]) {
+    resetHeroPhysics();
+    let t = 0;
+    for (let i = 0; i < 150; i++) { t += 1 / 60; draw({ time: t, speed: 14 }); }
+    let pts = heroChainSnapshot(kind);
+    const root = pts[0];
+    const tip = pts[pts.length - 1];
+    ok(tip.z < root.z - 0.3, kind + " streams backward at speed (dz=" + (tip.z - root.z).toFixed(3) + ")");
+    const runTipY = tip.y - root.y;
+    for (let i = 0; i < 45; i++) { t += 1 / 60; draw({ time: t, speed: 6, air: true, vy: -8 }); }
+    pts = heroChainSnapshot(kind);
+    const fallTipY = pts[pts.length - 1].y - pts[0].y;
+    ok(fallTipY > runTipY + 0.15, kind + " lifts upward while falling (" + runTipY.toFixed(3) + " -> " + fallTipY.toFixed(3) + ")");
+    for (let i = 1; i < pts.length; i++) ok(dist(pts[i], pts[i - 1]) < 0.3, kind + " chain stays connected");
+  }
+
+  // 8.6 跨刷新率一致：30fps 与 120fps 同样时长后落地恢复接近
+  {
+    const settle = (dt) => {
+      resetHeroPhysics();
+      let t = 0;
+      for (let i = 0; i < Math.round(0.5 / dt); i++) { t += dt; buildHeroPose({ time: t, speed: 10 }); }
+      for (let i = 0; i < Math.round(0.3 / dt); i++) { t += dt; buildHeroPose({ time: t, speed: 10, air: true, vy: -6 }); }
+      for (let i = 0; i < Math.round(0.15 / dt); i++) { t += dt; buildHeroPose({ time: t, speed: 10 }); }
+      return buildHeroPose({ time: t, speed: 10 }).land;
+    };
+    const a = settle(1 / 30);
+    const b = settle(1 / 120);
+    ok(Math.abs(a - b) < 0.12, "landing recovery consistent across refresh rates " + a.toFixed(3) + " vs " + b.toFixed(3));
+  }
+
+  // 8.7 实例预算与 Canvas2D 同步
+  resetHeroPhysics();
+  {
+    let maxN = 0;
+    let t = 0;
+    for (const style of HERO_STYLE_IDS) {
+      const lk = resolveHeroLook({ baseStyle: style, customHero: { style, decor: [{ kind: "cape", scale: 1, intensity: 1 }, { kind: "wings", scale: 1, intensity: 1 }, { kind: "orbit", scale: 1, intensity: 1 }, { kind: "halo", scale: 1, intensity: 1 }] } });
+      for (let i = 0; i < 30; i++) {
+        t += 1 / 60;
+        let n = 0;
+        drawHero3D(() => { n++; }, { spot: (ds, dl) => ({ x: dl, z: ds }), py: 0.08, look: lk, speed: 12, time: t });
+        maxN = Math.max(maxN, n);
+        const c2 = makeMock2D();
+        const ops = drawHero2D(c2, { cx: 200, hy: 220, pScale: 1, time: t, speed: 12, look: lk });
+        ok(ops >= 10 && c2.depth === 0, style + " 2D rig draws balanced");
+      }
+    }
+    ok(maxN < 200, "hero instances within budget " + maxN);
+    console.log("hero max instances", maxN);
+  }
+}
+
 
 console.log("check-hero ok (" + checks + "/" + checks + " checks passed)");

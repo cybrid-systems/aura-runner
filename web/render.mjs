@@ -4926,7 +4926,11 @@ export function createRenderer(canvas, hooks) {
     if (alive && pScale > 0.03) {
       if (!wantShadow && !portal) {
         const shadow = spot(0, 0);
-        push(shadow.x, floorDraw + 0.02, shadow.z, sliding ? 0.95 : 0.62, 0.025, sliding ? 0.9 : 0.5, 0, [0.18, 0.12, 0.08], 1, 0);
+        // 接触阴影随离地高度平滑缩小、变淡，落地缓冲时略微摊开。
+        const airH = Math.max(0, rel);
+        const shK = 1 / (1 + airH * 0.85);
+        const shSpread = 1 + Math.min(0.18, land * 0.18);
+        push(shadow.x, floorDraw + 0.02, shadow.z, (sliding ? 0.95 : 0.62) * shK * shSpread, 0.025, (sliding ? 0.9 : 0.5) * shK * shSpread, 0, [0.18, 0.12, 0.08], 1, 0);
       }
       if (!blinkOff) {
       casting = wantShadow && !portal;
@@ -4970,6 +4974,8 @@ export function createRenderer(canvas, hooks) {
           reduced,
           look: heroLook,
           spin,
+          vy: portal ? (portal.phase === "falling" ? -7 : portal.phase === "emerge" ? -1.5 : 0) : (st.vy || 0),
+          portalPhase: portal ? portal.phase : "",
         });
       }
       if (!portal || pScale > 0.5) drawGear(spot, heroY, leanLat, sliding, st.time || 0, reduced, st.gear || 1, st.ward == null ? 1 : st.ward, pal, reduced ? 0 : stride, !dressed && !hasEdslCloak && heroLook.style === "lumen");

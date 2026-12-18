@@ -78,12 +78,6 @@ export function createFallback(canvas) {
     const portal = view.portal && view.portal.active ? view.portal : null;
     const pScale = portal ? Math.max(0.05, portal.heroScale || 1) : 1;
     const hy = h * 0.7 + ((view.y || 0) + (portal ? (portal.heroYOffset || 0) : 0)) * -18;
-    if (!portal) {
-      ctx.fillStyle = "rgba(36, 18, 8, 0.28)";
-      ctx.beginPath();
-      ctx.ellipse(w * 0.5 + shift * 0.15, h * 0.78, 22, 8, 0, 0, Math.PI * 2);
-      ctx.fill();
-    }
     const heroLook = resolveHeroLook({
       baseStyle: view.heroStyle,
       worldHero: view.spec && view.spec.hero ? view.spec.hero : null,
@@ -93,6 +87,15 @@ export function createFallback(canvas) {
     canvas.dataset.heroStyle = heroLook.style;
     canvas.dataset.heroDecor = heroLook.decor.map((d) => d.kind).join(",");
     if (!portal || pScale > 0.08) {
+      if (!portal) {
+        // 接触阴影随离地高度缩小
+        const airH = Math.max(0, view.y || 0);
+        const k = 1 / (1 + airH * 0.85);
+        ctx.fillStyle = "rgba(36, 18, 8, " + (0.28 * k).toFixed(3) + ")";
+        ctx.beginPath();
+        ctx.ellipse(w * 0.5 + shift * 0.15, h * 0.78, 22 * k, 8 * k, 0, 0, Math.PI * 2);
+        ctx.fill();
+      }
       drawHero2D(ctx, {
         cx: w * 0.5 + shift * 0.15,
         hy,
@@ -101,6 +104,10 @@ export function createFallback(canvas) {
         time: view.time || 0,
         reduced: !!view.reduced,
         look: heroLook,
+        speed: view.speed,
+        vy: portal ? (portal.phase === "falling" ? -7 : 0) : (view.vy || 0),
+        air: !portal && (view.y || 0) > 0.08,
+        portalPhase: portal ? portal.phase : "",
       });
     }
     canvas.dataset.instances = String(pieces.length);
