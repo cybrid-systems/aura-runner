@@ -271,13 +271,29 @@
 
 (define (explore-do msg)
   (require "lib/archive")
+  (require "lib/director")
   (let* ((t0 (monotonic-ms))
          (id (hash-ref msg "id" ""))
          (forms0 (hash-ref msg "forms" (list)))
          (forms (if (pair? forms0) forms0 (list)))
          (count (hash-ref msg "count" 4))
          (seed (hash-ref msg "seed" 0))
-         (rows (try (archive-batch-forms forms count seed) (catch (e) (list)))))
+         (level (hash-ref msg "level" 1))
+         (st (hash-ref msg "style" #f))
+         (raw (try (archive-batch-forms forms (+ count 2) seed) (catch (e) (list))))
+         (beat (director-beat level))
+         (picked (try (director-pick-branches raw beat st count) (catch (e) raw)))
+         (rows (let loop ((xs picked) (out (list)))
+                 (if (or (not (pair? xs)) (null? xs))
+                   (reverse out)
+                   (let ((r (car xs)))
+                     (loop (cdr xs)
+                           (cons (hash "form" (hash-ref r "form" "")
+                                       "score" (hash-ref r "score" 0.5)
+                                       "novelty" 0.8
+                                       "contrast" 0.8
+                                       "beat" (hash-ref r "beat" (hash-ref beat "id" "explore")))
+                                 out)))))))
     (reply (hash "op" "work-reply" "kind" "explore" "id" id
                  "ok" #t "rows" rows "ms" (- (monotonic-ms) t0)))))
 

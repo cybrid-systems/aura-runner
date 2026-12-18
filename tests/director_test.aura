@@ -1,0 +1,60 @@
+; Unit tests for 4-beat pacing director, style weighting, diverse branches,
+; and cross-run living gene atlas seeding (#195).
+(require "lib/edsl")
+(require "lib/archive")
+(require "lib/style")
+(require "lib/director")
+
+(define (expect name ok)
+  (if ok
+    #t
+    (begin
+      (display "FAIL ") (display name) (newline)
+      (error (string-append "FAIL " name)))))
+
+; 1. 4-beat emotional arc cycles deterministically across endless levels.
+(expect "beat-1-explore" (string=? (director-beat-id 1) "explore"))
+(expect "beat-2-climax" (string=? (director-beat-id 2) "climax"))
+(expect "beat-3-breather" (string=? (director-beat-id 3) "breather"))
+(expect "beat-4-mutation" (string=? (director-beat-id 4) "mutation"))
+(expect "beat-5-wraps" (string=? (director-beat-id 5) "explore"))
+(expect "beat-8-wraps" (string=? (director-beat-id 8) "mutation"))
+
+; 2. Style weighting responds to player hop/dare vs gather/steady profiles.
+(define st-neutral (style-neutral 1))
+(define sw-n (director-style-weights st-neutral))
+(expect "neutral-hop-mid" (= (hash-ref sw-n "hop" 0.0) 0.5))
+
+; Build an aerial daredevil profile (hop=2, dare=2) vs calm gatherer (gather=2, steady=2)
+(define st-aerial (style-put (style-put st-neutral (+ ST-LAST 0) 2) (+ ST-LAST 3) 2))
+(define st-calm (style-put (style-put st-neutral (+ ST-LAST 4) 2) (+ ST-LAST 5) 2))
+
+(define f-candy (edsl-preset "candy-clouds"))
+(define f-cyber (edsl-preset "cyber-rain"))
+(define f-paris (edsl-preset "paris"))
+(define f-lava (edsl-preset "lava-canyon"))
+(define f-aurora (edsl-preset "aurora-ice"))
+
+(define aff-aerial-cloud (director-style-affinity (edsl-check f-candy) (director-style-weights st-aerial)))
+(define aff-calm-cloud (director-style-affinity (edsl-check f-candy) (director-style-weights st-calm)))
+(expect "aerial-prefers-cloud" (> aff-aerial-cloud aff-calm-cloud))
+
+; 3. Greedy diverse branch selection picks 3 distinct valid high-scoring worlds.
+(archive-reset-recent!)
+(define cands (list f-candy f-cyber f-paris f-lava f-aurora))
+(define branches (director-pick-branches cands (director-beat 2) st-aerial 3))
+(expect "branches-count-3" (= (length branches) 3))
+(define b0 (hash-ref (list-ref branches 0) "form" ""))
+(define b1 (hash-ref (list-ref branches 1) "form" ""))
+(define b2 (hash-ref (list-ref branches 2) "form" ""))
+(expect "branches-distinct-01" (not (string=? b0 b1)))
+(expect "branches-distinct-12" (not (string=? b1 b2)))
+(expect "branches-distinct-02" (not (string=? b0 b2)))
+
+; 4. Cross-run gene atlas seeding validates forms and populates archive.
+(define m (archive-blank))
+(define added (director-seed-archive! m (list f-aurora "(biome bad)" f-cyber f-lava)))
+(expect "seed-skips-invalid" (= added 3))
+(expect "seed-makes-ready" (archive-ready? m))
+
+(display "director-test ok") (newline)

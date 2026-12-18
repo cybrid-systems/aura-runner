@@ -1,0 +1,170 @@
+; Endless 4-beat pacing director & player-style implicit weighting (#195).
+;
+; Cycles macroscopic mood across 4 beats:
+;   0 explore  -> novelty & fresh surfaces
+;   1 climax   -> high-energy vivid contrast & tempo
+;   2 breather -> calm harmony & soft light
+;   3 mutation -> cross-recipe hybrid异变 & maximum novelty
+; Reads lib/style.aura 6-axis player buckets (hop/slide/weave/dare/gather/steady)
+; to steer candidate scoring without ever breaking ?evolver=0 or ?daily=1.
+(require "lib/edsl")
+(require "lib/archive")
+(require "lib/style")
+
+(define director-beats
+  (list
+    (hash "id" "explore" "zh" "新奇探索" "en" "Explore"
+          "mood" 0.58 "light" 0.82 "novelty-w" 0.36 "contrast-w" 0.24 "harmony-w" 0.22)
+    (hash "id" "climax" "zh" "狂欢高潮" "en" "Climax"
+          "mood" 0.86 "light" 0.88 "novelty-w" 0.24 "contrast-w" 0.40 "harmony-w" 0.16)
+    (hash "id" "breather" "zh" "宁静喘息" "en" "Breather"
+          "mood" 0.38 "light" 0.72 "novelty-w" 0.20 "contrast-w" 0.22 "harmony-w" 0.40)
+    (hash "id" "mutation" "zh" "跨界异变" "en" "Mutation"
+          "mood" 0.74 "light" 0.78 "novelty-w" 0.44 "contrast-w" 0.24 "harmony-w" 0.16)))
+
+(define (director-int v)
+  (if (integer? v) v (if (number? v) (inexact->exact (floor v)) 0)))
+
+(define (director-beat level)
+  (let* ((lv (max 1 (director-int level)))
+         (idx (modulo (- lv 1) 4)))
+    (list-ref director-beats idx)))
+
+(define (director-beat-id level)
+  (hash-ref (director-beat level) "id" "explore"))
+
+; Extract normalized [0.0, 1.0] style weights from lib/style.aura state list.
+(define (director-style-weights st)
+  (let ((ok (and (pair? st) (>= (length st) ST-LEN))))
+    (let ((b (lambda (i)
+               (if ok
+                 (/ (exact->inexact (style-last-bucket st i)) 2.0)
+                 0.5))))
+      (hash "hop" (b 0)
+            "slide" (b 1)
+            "weave" (b 2)
+            "dare" (b 3)
+            "gather" (b 4)
+            "steady" (b 5)))))
+
+; Compute player-style affinity bonus in [0.0, 0.20] for a checked biome spec.
+(define (director-style-affinity found sw)
+  (let* ((sf (hash-ref found "surface" "grass"))
+         (md (exact->inexact (hash-ref found "mood" 0.5)))
+         (hop (hash-ref sw "hop" 0.5))
+         (slide (hash-ref sw "slide" 0.5))
+         (dare (hash-ref sw "dare" 0.5))
+         (gather (hash-ref sw "gather" 0.5))
+         (steady (hash-ref sw "steady" 0.5))
+         (aerial? (or (string=? sf "cloud") (string=? sf "ice") (string=? sf "dust")))
+         (slick? (or (string=? sf "stone") (string=? sf "lava") (string=? sf "ice")))
+         (lush? (or (string=? sf "grass") (string=? sf "sand") (string=? sf "reef")))
+         (a-score (if aerial? (* 0.08 (+ hop dare)) 0.0))
+         (s-score (if slick? (* 0.07 (+ slide (* 0.5 dare))) 0.0))
+         (l-score (if lush? (* 0.07 (+ gather steady)) 0.0))
+         (m-score (* 0.04 (- 1.0 (archive-abs (- md (+ 0.35 (* 0.50 dare))))))))
+    (archive-clamp (+ a-score s-score l-score m-score) 0.0 0.20)))
+
+; Score a candidate (either a biome form string or a hash containing "form")
+; under the current 4-beat arc and player style state.
+(define (director-score-candidate cand beat style-st)
+  (let* ((form (if (string? cand) cand (if (hash? cand) (hash-ref cand "form" "") "")))
+         (fc (if (string? form) (edsl-check form) #f)))
+    (if (or (not (hash? fc)) (not (hash-ref fc "ok" #f)))
+      0.0
+      (let* ((sw (director-style-weights style-st))
+             (tm (exact->inexact (hash-ref beat "mood" 0.58)))
+             (tl (exact->inexact (hash-ref beat "light" 0.82)))
+             (nw (exact->inexact (hash-ref beat "novelty-w" 0.30)))
+             (cw (exact->inexact (hash-ref beat "contrast-w" 0.25)))
+             (hw (exact->inexact (hash-ref beat "harmony-w" 0.25)))
+             (md (exact->inexact (hash-ref fc "mood" 0.5)))
+             (lt (exact->inexact (hash-ref fc "light" 0.8)))
+             (fit-m (- 1.0 (archive-clamp (/ (archive-abs (- md tm)) 0.65) 0.0 1.0)))
+             (fit-l (- 1.0 (archive-clamp (/ (archive-abs (- lt tl)) 0.45) 0.0 1.0)))
+             (con (archive-contrast-score fc))
+             (har (archive-harmony-score fc))
+             (nov (archive-novelty-score fc archive-recent))
+             (aff (director-style-affinity fc sw))
+             (mix-bonus (if (and (string=? (hash-ref beat "id" "") "mutation")
+                                 (string=? (hash-ref fc "recipe" "") "mix"))
+                          0.08
+                          0.0))
+             (raw (+ (* cw con) (* hw har) (* nw nov)
+                     (* 0.14 fit-m) (* 0.08 fit-l)
+                     aff mix-bonus)))
+        (archive-clamp raw 0.05 0.99)))))
+
+; Greedily pick up to k maximally diverse, high-scoring branches from candidates.
+(define (director-pick-branches cands beat style-st k)
+  (let* ((limit (max 1 (director-int k)))
+         ; Pre-score valid candidates
+         (scored
+           (let loop ((xs cands) (acc (list)))
+             (if (or (not (pair? xs)) (null? xs))
+               (archive-sort-desc acc)
+               (let* ((item (car xs))
+                      (form (if (string? item) item
+                              (if (hash? item) (hash-ref item "form" "") "")))
+                      (fc (if (string? form) (edsl-check form) #f)))
+                 (if (and (hash? fc) (hash-ref fc "ok" #f))
+                   (loop (cdr xs)
+                         (cons (hash "form" form
+                                     "spec" fc
+                                     "score" (director-score-candidate form beat style-st)
+                                     "beat" (hash-ref beat "id" "explore"))
+                               acc))
+                   (loop (cdr xs) acc)))))))
+    (if (null? scored)
+      (list)
+      ; Greedy diversity selection: maximize score + 0.35 * min-distance-to-picked
+      (let pick ((rem scored) (chosen (list)))
+        (if (or (>= (length chosen) limit) (null? rem))
+          (reverse chosen)
+          (let* ((best
+                   (let scan ((ys rem) (best-row #f) (best-val -1.0))
+                     (if (or (not (pair? ys)) (null? ys))
+                       best-row
+                       (let* ((row (car ys))
+                              (sc (hash-ref row "score" 0.0))
+                              (sp (hash-ref row "spec"))
+                              (div (if (null? chosen)
+                                     0.0
+                                     (let dloop ((cs chosen) (md 1.0))
+                                       (if (or (not (pair? cs)) (null? cs))
+                                         md
+                                         (let ((d (archive-spec-distance sp (hash-ref (car cs) "spec"))))
+                                           (dloop (cdr cs) (if (< d md) d md)))))))
+                              (val (+ sc (* 0.35 div))))
+                         (if (> val best-val)
+                           (scan (cdr ys) row val)
+                           (scan (cdr ys) best-row best-val))))))
+                 (bform (if (hash? best) (hash-ref best "form" "") ""))
+                 (rest-rem
+                   (let flt ((ys rem) (acc (list)))
+                     (if (or (not (pair? ys)) (null? ys))
+                       (reverse acc)
+                       (if (string=? (hash-ref (car ys) "form" "") bform)
+                         (flt (cdr ys) acc)
+                         (flt (cdr ys) (cons (car ys) acc)))))))
+            (if (hash? best)
+              (pick rest-rem
+                    (cons (hash "form" bform
+                                "score" (hash-ref best "score" 0.0)
+                                "beat" (hash-ref best "beat" "explore")
+                                "spec" (hash-ref best "spec"))
+                          chosen))
+              (reverse chosen))))))))
+
+; Seed a world-archive with persisted evolved biomes (cross-run living gene atlas).
+; Only inserts valid EDSL forms; returns count inserted.
+(define (director-seed-archive! m evolved-forms)
+  (if (or (not (hash? m)) (not (pair? evolved-forms)))
+    0
+    (let loop ((xs evolved-forms) (k 0) (added 0))
+      (if (or (not (pair? xs)) (null? xs))
+        added
+        (let ((form (car xs)))
+          (if (and (string? form) (archive-keep! m form (modulo k 5)))
+            (loop (cdr xs) (+ k 1) (+ added 1))
+            (loop (cdr xs) (+ k 1) added)))))))

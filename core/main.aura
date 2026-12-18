@@ -1439,7 +1439,9 @@
         (let ((id (work-ask "explore"
                             (hash "forms" forms
                                   "count" want
-                                  "seed" (+ seed level-n explore-seed-seq)))))
+                                  "seed" (+ seed level-n explore-seed-seq)
+                                  "level" level-n
+                                  "style" style-st))))
           (if (string? id)
             (begin
               (set! explore-seed-seq (+ explore-seed-seq 1))
@@ -8219,6 +8221,9 @@
         (and (msg-on? msg "evolver")
              (not (env-on? "LUMEN_SKIP_EVOLVER"))))
   (set! daily-on (msg-on? msg "daily"))
+  (if (and evolver-on (not daily-on) (hash? world-archive))
+    (try (director-seed-archive! world-archive (edsl-valid-evolved biomes-evolved-forms)) (catch (e) 0))
+    0)
   (set! bench-on (msg-on? msg "bench"))
   (set! style-sent "")
   (cond
@@ -10463,6 +10468,7 @@
   (require "lib/ticket")
   (require "lib/explore")
   (require "lib/bundle")
+  (require "lib/director")
   ; First calls of reset, a chunk, and a roster check compile on the
   ; hello and the first guest. Do them before the port opens.
   (try (begin
