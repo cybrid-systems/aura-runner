@@ -1,3 +1,4 @@
 ; Auto-generated evolved biomes persisted via to-source.
-; Every entry is validated through edsl-check on load.
-(define biomes-evolved-forms (list))
+(define biomes-evolved-forms
+  (list
+    "(biome beijing (label beijing) (sky 0.97 0.80 0.46 1.00 0.64 0.34) (fog 0.98 0.84 0.58 0.16) (body sun) (road 0.58 0.26 0.16) (curb 0.75 0.15 0.12) (ground 0.36 0.52 0.28) (surface stone) (light 0.90) (mood 0.72) (particles sparkles 0.16) (props (pagoda 0.26 1.20) (palace-gate 0.14 1.00)) (recipe mix))"))
