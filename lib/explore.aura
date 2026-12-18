@@ -16,6 +16,8 @@
 (define explore-completed 0)
 (define explore-dropped 0)
 (define explore-offload-on #f)
+(define explore-taken 0)
+(define explore-fiber-ready 0)
 
 (define explore-req-ch #f)
 (define explore-res-ch #f)
@@ -49,6 +51,8 @@
         "dispatched" explore-dispatched
         "completed" explore-completed
         "dropped" explore-dropped
+        "taken" explore-taken
+        "fiber-ready" explore-fiber-ready
         "offload" explore-offload-on))
 
 (define (explore-reset!)
@@ -244,12 +248,14 @@
             (if (and (= (list-ref m 0) explore-gen)
                      (= (list-ref m 1) 1)
                      (> (string-length (list-ref m 5)) 0))
-              (explore-insert-row!
-                (hash "form" (list-ref m 5)
-                      "score" (exact->inexact (list-ref m 2))
-                      "novelty" (exact->inexact (list-ref m 3))
-                      "contrast" (exact->inexact (list-ref m 4))
-                      "source" (list-ref m 6)))
+              (if (explore-insert-row!
+                    (hash "form" (list-ref m 5)
+                          "score" (exact->inexact (list-ref m 2))
+                          "novelty" (exact->inexact (list-ref m 3))
+                          "contrast" (exact->inexact (list-ref m 4))
+                          "source" (list-ref m 6)))
+                (set! explore-fiber-ready (+ explore-fiber-ready 1))
+                #f)
               #f)
             (loop (+ n 1)))
           n)))))
@@ -297,6 +303,7 @@
     #f
     (let ((top (car explore-pool)))
       (set! explore-pool (cdr explore-pool))
+      (set! explore-taken (+ explore-taken 1))
       (archive-note-recent! (hash-ref top "form" ""))
       top)))
 

@@ -68,9 +68,13 @@
 (expect "pool-within-cap" (<= (explore-size) 4))
 
 ; 4. Instant O(1) take from rehearsal pool + speculative racing.
+(define fiber-ready-before (hash-ref (explore-stats) "fiber-ready" 0))
+(expect "fiber-ready-counted" (>= fiber-ready-before 2))
+(define taken-before (hash-ref (explore-stats) "taken" 0))
 (define top (explore-take!))
 (expect "take-returns-hash" (hash? top))
 (expect "take-valid-form" (hash-ref (edsl-check (hash-ref top "form" "")) "ok" #f))
+(expect "taken-counted" (= (hash-ref (explore-stats) "taken" 0) (+ taken-before 1)))
 
 ; Race: broken LLM form must fall back cleanly to pool (zero ROLLBACK).
 (define race-bad-llm (explore-race-pick m "(biome broken)"))

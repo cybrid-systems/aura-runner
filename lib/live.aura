@@ -91,12 +91,16 @@
 (define (publish-loop)
   (let loop ()
     (let ((job (channel:recv pub-jobs)))
+      ; Closed job channel: recv returns "" at once; leave the loop (#198).
+      (if (not (pair? job))
+        #t
+        (begin
       (channel:recv pub-lock)
       (if (and (pair? job) (pair? (cdr job)) (pair? (cdr (cdr job))))
         (publish-install! (car job) (car (cdr job)) (car (cdr (cdr job))))
         #f)
       (channel:send pub-lock #t)
-      (loop))))
+      (loop))))))
 
 ; One publisher for the process. Idempotent. Call it after the boot
 ; rebind, so the welcome via is a finished "rebind" before the port opens.

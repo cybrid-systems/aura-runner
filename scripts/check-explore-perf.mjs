@@ -310,3 +310,159 @@ console.log(
 const failures = [];
 if (core.errs > 0) failures.push(`core errs=${core.errs}`);
 if (core.states < core.ticks) failures.push(`dropped states ${core.states}/${core.ticks}`);
+if (core.p99 > 120) failures.push("core p99 " + core.p99.toFixed(1) + "ms");
+if (core.rssMiB > 1024) failures.push("core rss " + core.rssMiB.toFixed(1) + "MiB");
+if (!work.exploreOk) failures.push("work explore failed");
+if (!work.bundleOk) failures.push("work bundle failed");
+if (!(fiber.completed >= 4)) failures.push("fiber completed " + fiber.completed);
+if (!(fiber.blocked === 0)) failures.push("backpressure leaked " + fiber.blocked);
+
+// ---- Real bridge session (#197): the page path must issue explore/bundle,
+// ship pool candidates, keep evolver=0 / daily=1 isolated, and fall back to
+// low CPU after the WebSocket disconnects (#198).
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const LIVE_PORT = Number(process.env.EXPLORE_LIVE_PORT || 18941);
+const LIVE_WEB = LIVE_PORT + 1;
+
+function auraCorePids() {
+  const out = [];
+  for (const p of fs.readdirSync("/proc")) {
+    if (!/^[0-9]+$/.test(p)) continue;
+    try {
+      const a = fs.readFileSync("/proc/" + p + "/cmdline", "utf8").split(String.fromCharCode(0));
+      if (!(a.some((x) => x.endsWith("/libexec/aura") || x.endsWith("/build/aura")) && a.includes("core/main.aura") && a[0] !== "timeout")) continue;
+      const env = fs.readFileSync("/proc/" + p + "/environ", "utf8");
+      if (env.includes("AURA_RUNNER_PORT=" + LIVE_PORT + String.fromCharCode(0))) out.push(Number(p));
+    } catch {}
+  }
+  return out;
+}
+function cpuTicks(pid) {
+  try {
+    const s = fs.readFileSync("/proc/" + pid + "/stat", "utf8");
+    const f = s.slice(s.lastIndexOf(")") + 2).split(" ");
+    return Number(f[11]) + Number(f[12]);
+  } catch { return 0; }
+}
+async function cpuSeries(pid, secs) {
+  const vals = [];
+  let prev = cpuTicks(pid);
+  for (let i = 0; i < secs; i++) {
+    await sleep(1000);
+    const c = cpuTicks(pid);
+    vals.push(c - prev);
+    prev = c;
+  }
+  return vals;
+}
+const readOut = (f) => { try { return fs.readFileSync(path.join(ROOT, "out", f), "utf8"); } catch { return ""; } };
+function killAll(procs) {
+  for (const p of procs) { try { p.kill("SIGTERM"); } catch {} }
+  for (const pid of auraCorePids()) { try { process.kill(pid, "SIGKILL"); } catch {} }
+  for (const p of procs) { try { p.kill("SIGKILL"); } catch {} }
+}
+
+async function liveSession(mode, playS) {
+  fs.mkdirSync(path.join(ROOT, "out"), { recursive: true });
+  for (const f of ["explore.log", "work.log"]) { try { fs.unlinkSync(path.join(ROOT, "out", f)); } catch {} }
+  const coreProc = spawn(BIN, ["--quiet", "--preset", "dev", "--grant", "network", "core/main.aura"], {
+    cwd: ROOT, env: { ...process.env, AURA_RUNNER_PORT: String(LIVE_PORT) }, stdio: ["ignore", "pipe", "pipe"],
+  });
+  let boot = "";
+  coreProc.stdout.on("data", (d) => (boot += d));
+  coreProc.stderr.on("data", (d) => (boot += d));
+  const t0 = Date.now();
+  while (!boot.includes("PORT ") && Date.now() - t0 < 40000 && coreProc.exitCode === null) await sleep(100);
+  if (!boot.includes("PORT ")) { killAll([coreProc]); throw new Error("live core boot failed: " + boot.slice(-300)); }
+  const bridge = spawn(process.execPath, ["bridge/server.mjs"], {
+    cwd: ROOT, env: { ...process.env, AURA_RUNNER_PORT: String(LIVE_PORT), AURA_RUNNER_WEB: String(LIVE_WEB) }, stdio: ["ignore", "pipe", "pipe"],
+  });
+  let ws = null;
+  for (let i = 0; i < 100 && !ws; i++) {
+    try {
+      const w = new WebSocket("ws://127.0.0.1:" + LIVE_WEB + "/ws");
+      await new Promise((res, rej) => { w.onopen = res; w.onerror = rej; });
+      ws = w;
+    } catch { await sleep(100); }
+  }
+  if (!ws) { killAll([bridge, coreProc]); throw new Error("bridge websocket unavailable"); }
+  let states = 0;
+  ws.onmessage = (e) => { try { if (JSON.parse(String(e.data)).op === "state") states++; } catch {} };
+  const hello = { op: "hello", seed: 42, evolver: mode === "off" ? 0 : 1 };
+  if (mode === "daily") hello.daily = 1;
+  ws.send(JSON.stringify(hello));
+  await sleep(300);
+  const pid = auraCorePids()[0];
+  let i = 0;
+  const ticker = setInterval(() => {
+    try { ws.send(JSON.stringify({ op: "tick", jump: i % 15 === 0 ? 1 : 0, slide: 0, lane: 0 })); } catch {}
+    i++;
+  }, 56);
+  await sleep(Math.max(1000, playS * 1000 - 4000));
+  if (mode === "evolver") {
+    try { ws.send(JSON.stringify({ op: "wish", text: "another world", source: "voice", lang: "en" })); } catch {}
+  }
+  await sleep(2500);
+  if (mode === "evolver") {
+    try { ws.send(JSON.stringify({ op: "wish", text: "another world", source: "voice", lang: "en" })); } catch {}
+  }
+  await sleep(1500);
+  clearInterval(ticker);
+  try { ws.close(); } catch {}
+  const post = pid ? await cpuSeries(pid, 6) : [];
+  const elog = readOut("explore.log").trim();
+  const replies = readOut("work.log").split(String.fromCharCode(10)).filter((l) => /reply kind=(explore|bundle)/.test(l));
+  killAll([bridge, coreProc]);
+  await sleep(300);
+  const num = (k) => { const m = elog.match(new RegExp(k + "=([0-9]+)")); return m ? Number(m[1]) : -1; };
+  return {
+    mode, states, post, elog,
+    exploreReplies: replies.filter((l) => l.includes("kind=explore")).length,
+    bundleReplies: replies.filter((l) => l.includes("kind=bundle")).length,
+    replies,
+    exploreAsks: num("explore_asks"), exploreDone: num("explore_done"),
+    bundleAsks: num("bundle_asks"), bundleDone: num("bundle_done"),
+    fiberReady: num("fiber_ready"), ready: num("ready"), taken: num("taken"),
+    poolUsed: num("pool_used"), workers: num("workers"), poolRunning: num("pool_running"),
+  };
+}
+
+const live = [];
+if (process.env.EXPLORE_SKIP_LIVE !== "1") {
+  live.push(await liveSession("evolver", 8));
+  live.push(await liveSession("off", 4));
+  live.push(await liveSession("daily", 4));
+  live.push(await liveSession("evolver", 9));
+}
+for (const s of live) {
+  console.log(
+    "live-" + s.mode + " states=" + s.states + " explore_replies=" + s.exploreReplies + " bundle_replies=" + s.bundleReplies +
+    " explore_asks=" + s.exploreAsks + " explore_done=" + s.exploreDone + " bundle_asks=" + s.bundleAsks + " bundle_done=" + s.bundleDone +
+    " workers=" + s.workers + " fiber_ready=" + s.fiberReady + " ready=" + s.ready + " taken=" + s.taken + " pool_used=" + s.poolUsed +
+    " post_disconnect_cpu%=" + JSON.stringify(s.post)
+  );
+  if (s.replies.length) console.log("  " + s.replies.join(" | "));
+  if (s.elog) console.log("  " + s.elog.split(String.fromCharCode(10)).join(" / "));
+}
+for (const s of live) {
+  if (s.states < 20) failures.push("live-" + s.mode + " states " + s.states);
+  if (s.mode === "evolver") {
+    if (s.exploreReplies < 1 || s.exploreDone < 1) failures.push("live evolver: no completed explore reply");
+    if (s.bundleReplies < 1 || s.bundleDone < 1) failures.push("live evolver: no completed bundle reply");
+    if (s.workers !== 2 || s.poolRunning !== 1) failures.push("live evolver: pool not running with 2 workers");
+    if (s.fiberReady < 1) failures.push("live evolver: fiber pool shipped no candidate");
+    if (s.poolUsed < 1) failures.push("live evolver: pool candidate not consumed");
+  } else {
+    const total = s.exploreAsks + s.bundleAsks + s.fiberReady + s.poolUsed + s.exploreReplies + s.bundleReplies;
+    if (total !== 0) failures.push("live-" + s.mode + " isolation broken: " + s.elog);
+  }
+  // After disconnect the core must be idle: the last 3 s (past a 3 s settle) below 25% CPU.
+  const tail = s.post.slice(-3);
+  if (!tail.length || tail.some((v) => v > 25)) failures.push("live-" + s.mode + " post-disconnect cpu " + JSON.stringify(s.post));
+}
+
+if (failures.length) {
+  console.error("FAIL explore-perf: " + failures.join("; "));
+  process.exit(1);
+}
+console.log("ok explore-perf");
