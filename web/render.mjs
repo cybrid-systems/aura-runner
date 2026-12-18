@@ -694,7 +694,34 @@ const DRIFT_TINTS = [
 
 // Pure deterministic intra-level atmospheric drift for custom/evolved specs.
 // Leaves road and obstacle readability untouched and stays within settleFog.
-export function applyMileageDrift(pal, seed, level, progress, spec) {
+function copyPalFieldInto(out, k, v) {
+  if (Array.isArray(v)) {
+    const prev = out[k];
+    if (Array.isArray(prev) && prev.length === v.length) {
+      for (let i = 0; i < v.length; i++) prev[i] = v[i];
+    } else {
+      out[k] = v.slice();
+    }
+  } else {
+    out[k] = v;
+  }
+}
+
+function copyPaletteInto(src, out) {
+  for (const k in out) {
+    if (!(k in src)) delete out[k];
+  }
+  for (const k in src) {
+    copyPalFieldInto(out, k, src[k]);
+  }
+  return out;
+}
+
+function clonePalette(pal) {
+  return pal ? copyPaletteInto(pal, {}) : pal;
+}
+
+function applyMileageDriftInto(pal, seed, level, progress, spec, out) {
   if (!pal || !spec || !spec.id) return pal;
   const u = Math.max(0, Math.min(1, Number(progress) || 0));
   if (!(u > 0)) return pal;
@@ -708,45 +735,101 @@ export function applyMileageDrift(pal, seed, level, progress, spec) {
     if (d0 < 0.35) idx = (idx + 1) % DRIFT_TINTS.length;
   }
   const tint = DRIFT_TINTS[idx];
-  const out = Object.assign({}, pal);
+  const dst = out || {};
+  if (out) {
+    copyPaletteInto(pal, dst);
+  } else {
+    Object.assign(dst, pal);
+  }
   if (Array.isArray(pal.sky0) && pal.sky0.length === 3) {
-    out.sky0 = mixLinearColor(pal.sky0, tint, 0.24 * wave);
+    const target = out && Array.isArray(dst.sky0) && dst.sky0.length === 3 ? dst.sky0 : [0, 0, 0];
+    dst.sky0 = mixLinearColorInto(pal.sky0, tint, 0.24 * wave, target);
   }
   if (Array.isArray(pal.sky1) && pal.sky1.length === 3) {
-    out.sky1 = mixLinearColor(pal.sky1, tint, 0.30 * wave);
+    const target = out && Array.isArray(dst.sky1) && dst.sky1.length === 3 ? dst.sky1 : [0, 0, 0];
+    dst.sky1 = mixLinearColorInto(pal.sky1, tint, 0.30 * wave, target);
   }
-  if (Array.isArray(out.sky0) && Array.isArray(out.sky1)) {
-    out.sky = mix3(out.sky0, out.sky1, 0.35);
+  if (Array.isArray(dst.sky0) && Array.isArray(dst.sky1)) {
+    const target = out && Array.isArray(dst.sky) && dst.sky.length === 3 ? dst.sky : [0, 0, 0];
+    const a = dst.sky0;
+    const b = dst.sky1;
+    target[0] = a[0] + (b[0] - a[0]) * 0.35;
+    target[1] = a[1] + (b[1] - a[1]) * 0.35;
+    target[2] = a[2] + (b[2] - a[2]) * 0.35;
+    dst.sky = target;
   }
   if (Array.isArray(pal.fog) && pal.fog.length === 3) {
-    out.fog = mixLinearColor(pal.fog, tint, 0.18 * wave);
+    const target = out && Array.isArray(dst.fog) && dst.fog.length === 3 ? dst.fog : [0, 0, 0];
+    dst.fog = mixLinearColorInto(pal.fog, tint, 0.18 * wave, target);
   }
   if (typeof pal.lightAmt === "number") {
     const dir = (idx % 2 === 0) ? 1 : -1;
-    out.lightAmt = Math.max(0.52, Math.min(1, pal.lightAmt + dir * 0.05 * wave));
+    dst.lightAmt = Math.max(0.52, Math.min(1, pal.lightAmt + dir * 0.05 * wave));
   }
-  return settleFog(out);
+  return settleFog(dst);
 }
 
-function arrivedLook(st) {
-  const base = palette(st.hue || 0, st.scene);
+export function applyMileageDrift(pal, seed, level, progress, spec) {
+  return applyMileageDriftInto(pal, seed, level, progress, spec, null);
+}
+
+const basePaletteCache = new Map();
+const dressPaletteCache = new Map();
+
+function sceneCacheKey(hue, scene) {
+  if (!scene) return String(hue);
+  const sky = scene.sky;
+  const g = scene.ground;
+  return `${hue}|${sky ? sky.join(",") : ""}|${g ? g.join(",") : ""}|${scene.light ?? ""}|${scene.flower ?? ""}|${scene.fog ?? ""}`;
+}
+
+function cachedBasePalette(hue, scene) {
+  const key = sceneCacheKey(hue, scene);
+  let base = basePaletteCache.get(key);
+  if (!base) {
+    if (basePaletteCache.size >= 16) basePaletteCache.clear();
+    base = palette(hue, scene);
+    basePaletteCache.set(key, base);
+  }
+  return base;
+}
+
+function cachedDressPalette(hue, scene, biome, mood, spec, specKey, skyBody, skyUv, skyShift) {
+  const uv0 = Array.isArray(skyUv) ? skyUv[0] : "";
+  const uv1 = Array.isArray(skyUv) ? skyUv[1] : "";
+  const key = `${sceneCacheKey(hue, scene)}|${biome ?? ""}|${mood ?? ""}|${specKey}|${skyBody ?? ""}|${uv0},${uv1}|${skyShift ?? ""}`;
+  let pal = dressPaletteCache.get(key);
+  if (!pal) {
+    if (dressPaletteCache.size >= 64) dressPaletteCache.clear();
+    const base = cachedBasePalette(hue, scene);
+    pal = dressPalette(base, biome, mood, spec, { body: skyBody, uv: skyUv, shift: skyShift });
+    dressPaletteCache.set(key, pal);
+  }
+  return pal;
+}
+
+function arrivedLook(st, mixScratch, driftScratch) {
+  const hue = st.hue || 0;
   const seed = Number(st.seed);
   const level = Number(st.level);
   const known = Number.isFinite(seed) && Number.isFinite(level);
   const here = known ? skyAt(seed, level, 0) : null;
   const spoken = !!(here && typeof st.mood === "string" && st.mood.length && st.mood !== here.mood);
   const shift = here && !spoken ? here.shift : (Number.isInteger(st.propshift) ? st.propshift : 0);
+  const scenery = sceneryIdent(st, spoken);
+  const specKey = st.spec && st.spec.id ? scenery : "";
   let pal;
   if (!here || spoken) {
-    pal = dressPalette(base, st.biome, st.mood, st.spec, { body: st.skybody, uv: st.sunuv, shift: st.propshift });
+    pal = cachedDressPalette(hue, st.scene, st.biome, st.mood, st.spec, specKey, st.skybody, st.sunuv, st.propshift);
   } else {
     const prog = levelProgress(st.x, st.level0, st.goal);
     const at = skyAt(seed, level, prog);
-    const nowPal = dressPalette(base, st.biome, at.mood, st.spec, { body: at.body, uv: at.sun0, shift: at.shift });
-    const nextPal = dressPalette(base, st.biome, at.nextMood, st.spec, { body: at.nextBody, uv: at.nextSun, shift: at.nextShift });
-    pal = applyMileageDrift(mixLook(nowPal, nextPal, at.ease), seed, level, prog, st.spec);
+    const nowPal = cachedDressPalette(hue, st.scene, st.biome, at.mood, st.spec, specKey, at.body, at.sun0, at.shift);
+    const nextPal = cachedDressPalette(hue, st.scene, st.biome, at.nextMood, st.spec, specKey, at.nextBody, at.nextSun, at.nextShift);
+    const looked = mixLookInto(nowPal, nextPal, at.ease, mixScratch);
+    pal = applyMileageDriftInto(looked, seed, level, prog, st.spec, driftScratch);
   }
-  return { pal, scenery: sceneryIdent(st, spoken), propKey: String(shift | 0) };
+  return { pal, scenery, propKey: String(shift | 0) };
 }
 
 function hsvSat(rgb) {
@@ -755,54 +838,102 @@ function hsvSat(rgb) {
   return max > 1e-4 ? (max - min) / max : 0;
 }
 
-function holdChroma(mixed, a, b) {
-  const sm = hsvSat(mixed);
-  const goal = Math.max(hsvSat(a), hsvSat(b));
-  if (!(sm > 0.02) || goal <= sm + 0.02) return mixed;
-  return punch(mixed, Math.min(4, goal / sm));
-}
-
-function mixLinearColor(av, bv, u) {
-  if (av.every((n, i) => n === bv[i])) return av.slice();
-  const mixed = av.map((n, i) => toSrgb(toLinear(n) + (toLinear(bv[i]) - toLinear(n)) * u));
+function mixLinearColorInto(av, bv, u, dst) {
+  if (av[0] === bv[0] && av[1] === bv[1] && av[2] === bv[2]) {
+    dst[0] = av[0];
+    dst[1] = av[1];
+    dst[2] = av[2];
+    return dst;
+  }
+  const m0 = toSrgb(toLinear(av[0]) + (toLinear(bv[0]) - toLinear(av[0])) * u);
+  const m1 = toSrgb(toLinear(av[1]) + (toLinear(bv[1]) - toLinear(av[1])) * u);
+  const m2 = toSrgb(toLinear(av[2]) + (toLinear(bv[2]) - toLinear(av[2])) * u);
+  dst[0] = m0;
+  dst[1] = m1;
+  dst[2] = m2;
   // A halfway mix of two saturated streets goes grey. Restore chroma
   // toward the more saturated end, and fade that restore out at both
   // ends so the first frame of a gate does not jump.
-  if (!(u > 0) || u >= 1) return mixed;
-  const held = holdChroma(mixed, av, bv);
+  if (!(u > 0) || u >= 1) return dst;
+  const sm = hsvSat(dst);
+  const goal = Math.max(hsvSat(av), hsvSat(bv));
+  if (!(sm > 0.02) || goal <= sm + 0.02) return dst;
+  const k = Math.min(4, goal / sm);
+  const y = m0 * 0.2126 + m1 * 0.7152 + m2 * 0.0722;
+  const h0 = Math.max(0, Math.min(1, y + (m0 - y) * k));
+  const h1 = Math.max(0, Math.min(1, y + (m1 - y) * k));
+  const h2 = Math.max(0, Math.min(1, y + (m2 - y) * k));
   const w = Math.min(1, Math.min(u, 1 - u) / 0.2);
-  if (w >= 1) return held;
-  return mixed.map((n, i) => n + (held[i] - n) * w);
+  if (w >= 1) {
+    dst[0] = h0;
+    dst[1] = h1;
+    dst[2] = h2;
+    return dst;
+  }
+  dst[0] = m0 + (h0 - m0) * w;
+  dst[1] = m1 + (h1 - m1) * w;
+  dst[2] = m2 + (h2 - m2) * w;
+  return dst;
 }
 
-export function mixPalette(a, b, t) {
+function isNumArray(v) {
+  if (!Array.isArray(v)) return false;
+  for (let i = 0; i < v.length; i++) {
+    if (typeof v[i] !== "number") return false;
+  }
+  return true;
+}
+
+function mixFieldInto(out, k, av, bv, u, reuse) {
+  if (isNumArray(av) && isNumArray(bv) && av.length === bv.length) {
+    const len = av.length;
+    const prev = reuse ? out[k] : null;
+    const dst = Array.isArray(prev) && prev.length === len ? prev : new Array(len);
+    if (len === 3) {
+      out[k] = mixLinearColorInto(av, bv, u, dst);
+    } else {
+      for (let i = 0; i < len; i++) dst[i] = av[i] + (bv[i] - av[i]) * u;
+      out[k] = dst;
+    }
+  } else if (typeof av === "number" && typeof bv === "number") {
+    out[k] = av + (bv - av) * u;
+  } else {
+    out[k] = u < 0.5 ? (av !== undefined ? av : bv) : (bv !== undefined ? bv : av);
+  }
+}
+
+export function mixPaletteInto(a, b, t, out) {
   const u = Math.max(0, Math.min(1, Number(t) || 0));
   const left = a || {};
   const right = b || {};
-  const out = {};
-  const keys = new Set([...Object.keys(left), ...Object.keys(right)]);
-  for (const k of keys) {
-    const av = left[k];
-    const bv = right[k];
-    if (Array.isArray(av) && Array.isArray(bv) && av.length === bv.length && av.every((n) => typeof n === "number") && bv.every((n) => typeof n === "number")) {
-      // Colour triples mix in linear light. A sun position is not a colour.
-      out[k] = av.length === 3 ? mixLinearColor(av, bv, u) : av.map((n, i) => n + (bv[i] - n) * u);
-    } else if (typeof av === "number" && typeof bv === "number") {
-      out[k] = av + (bv - av) * u;
-    } else {
-      out[k] = u < 0.5 ? (av !== undefined ? av : bv) : (bv !== undefined ? bv : av);
+  const dst = out || {};
+  const reuse = !!out;
+  if (reuse) {
+    for (const k in dst) {
+      if (!(k in left) && !(k in right)) delete dst[k];
     }
   }
-  return out;
+  for (const k in left) {
+    mixFieldInto(dst, k, left[k], right[k], u, reuse);
+  }
+  for (const k in right) {
+    if (k in left) continue;
+    mixFieldInto(dst, k, undefined, right[k], u, reuse);
+  }
+  return dst;
+}
+
+export function mixPalette(a, b, t) {
+  return mixPaletteInto(a, b, t, null);
 }
 
 // The picture during a gate. Endpoints stay the dressed palettes, so a
 // finished blend matches the world the core just published.
-export function transitionPalette(from, to, t) {
+export function transitionPaletteInto(from, to, t, out) {
   const u = Math.max(0, Math.min(1, Number(t) || 0));
   if (!(u > 0) || !to) return from || to;
   if (u >= 1 || !from) return to;
-  const mixed = mixPalette(from, to, u);
+  const mixed = mixPaletteInto(from, to, u, out);
   // settleFog caps a bright fog in one step. Fade that cap in so the first
   // frame of a gate does not drop the fog amount.
   const rawAmt = mixed.fogAmt;
@@ -812,6 +943,10 @@ export function transitionPalette(from, to, t) {
     mixed.fogAmt = rawAmt + (mixed.fogAmt - rawAmt) * w;
   }
   return mixed;
+}
+
+export function transitionPalette(from, to, t) {
+  return transitionPaletteInto(from, to, t, null);
 }
 
 export function levelProgress(x, level0, goal) {
@@ -824,13 +959,25 @@ export function levelProgress(x, level0, goal) {
 
 // Colours ease toward the next look. The prop list and the mood name stay
 // on this level until the gate, so scenery does not pop at mid-mileage.
-function mixLook(nowPal, nextPal, ease) {
+function mixLookInto(nowPal, nextPal, ease, out) {
   if (!(ease > 0)) return nowPal;
-  if (ease >= 1) return Object.assign({}, nextPal, { props: nowPal.props, mood: nowPal.mood });
-  const mixed = transitionPalette(nowPal, nextPal, ease);
+  if (ease >= 1) {
+    if (out) {
+      copyPaletteInto(nextPal, out);
+      out.props = nowPal.props;
+      out.mood = nowPal.mood;
+      return out;
+    }
+    return Object.assign({}, nextPal, { props: nowPal.props, mood: nowPal.mood });
+  }
+  const mixed = transitionPaletteInto(nowPal, nextPal, ease, out);
   mixed.props = nowPal.props;
   mixed.mood = nowPal.mood;
   return mixed;
+}
+
+function mixLook(nowPal, nextPal, ease) {
+  return mixLookInto(nowPal, nextPal, ease, null);
 }
 
 export function dressMileage(seed, level, progress, biome, spec) {
@@ -1931,6 +2078,81 @@ function sunAim(psi, fov, aspect, sunUv, pitch) {
   return [lx / h * 0.48, 0.78, lz / h * 0.48];
 }
 
+// Caches canvas CSS dimensions via ResizeObserver (with fallback for headless
+// or non-observer environments) so the 120Hz frame loop never triggers per-frame
+// synchronous layout reads or redundant canvas.dataset.dpr writes.
+export function createCanvasResize(canvas, gl, getDpr, onSize, ObserverCtor = typeof ResizeObserver === "function" ? ResizeObserver : null) {
+  let cssW = 0;
+  let cssH = 0;
+  let hasSize = false;
+  let sizeDirty = true;
+  let lastW = -1;
+  let lastH = -1;
+  let lastDpr = -1;
+  let lastDprStr = "";
+  let observer = null;
+
+  if (ObserverCtor && canvas) {
+    try {
+      observer = new ObserverCtor((entries) => {
+        for (let i = 0; i < entries.length; i++) {
+          const rect = entries[i] && entries[i].contentRect;
+          if (rect && rect.width >= 0 && rect.height >= 0) {
+            cssW = rect.width;
+            cssH = rect.height;
+            hasSize = true;
+            sizeDirty = true;
+          }
+        }
+      });
+      observer.observe(canvas);
+    } catch {
+      observer = null;
+    }
+  }
+
+  function sync(force = false) {
+    const dpr = getDpr();
+    if (force || !hasSize || (!observer && sizeDirty)) {
+      cssW = canvas.clientWidth || 0;
+      cssH = canvas.clientHeight || 0;
+      hasSize = true;
+    }
+    sizeDirty = false;
+    const nw = Math.max(1, Math.floor(cssW * dpr));
+    const nh = Math.max(1, Math.floor(cssH * dpr));
+    if (nw !== lastW || nh !== lastH || canvas.width !== nw || canvas.height !== nh) {
+      lastW = nw;
+      lastH = nh;
+      if (canvas.width !== nw || canvas.height !== nh) {
+        canvas.width = nw;
+        canvas.height = nh;
+      }
+      if (onSize) onSize(nw, nh);
+      if (gl) gl.viewport(0, 0, nw, nh);
+    }
+    if (dpr !== lastDpr) {
+      lastDpr = dpr;
+      const s = String(dpr);
+      if (s !== lastDprStr) {
+        lastDprStr = s;
+        if (canvas.dataset) canvas.dataset.dpr = s;
+      }
+    }
+  }
+
+  return {
+    sync,
+    markDirty() { sizeDirty = true; },
+    disconnect() {
+      if (observer) {
+        try { observer.disconnect(); } catch { /* ignore */ }
+        observer = null;
+      }
+    },
+  };
+}
+
 export function createRenderer(canvas, hooks) {
   let gl;
   try {
@@ -2435,6 +2657,11 @@ export function createRenderer(canvas, hooks) {
   let shownSeen = false;
   let blendFrom = null;
   let blendTo = null;
+  const frameMixA = {};
+  const frameMixB = {};
+  const frameDriftA = {};
+  const frameDriftB = {};
+  const frameBlendScratch = {};
   let blendT = 1;
   let blendScenery = "";
   let blendProp = "";
@@ -2495,16 +2722,14 @@ export function createRenderer(canvas, hooks) {
   let prevDustLim = DUST_BASE;
   let dustStep = 0;
 
-  function resize() {
-    const dpr = resolutionScale(quality.tier, window.devicePixelRatio || 1, dprCap, quality.policy);
-    w = Math.max(1, Math.floor(canvas.clientWidth * dpr));
-    h = Math.max(1, Math.floor(canvas.clientHeight * dpr));
-    if (canvas.width !== w || canvas.height !== h) {
-      canvas.width = w;
-      canvas.height = h;
-    }
-    gl.viewport(0, 0, w, h);
-    canvas.dataset.dpr = String(dpr);
+  const resizeCtrl = createCanvasResize(
+    canvas,
+    gl,
+    () => resolutionScale(quality.tier, (typeof window !== "undefined" && window.devicePixelRatio) || 1, dprCap, quality.policy),
+    (nw, nh) => { w = nw; h = nh; },
+  );
+  function resize(force = false) {
+    resizeCtrl.sync(force);
   }
 
   // Same ring the page already keeps for the fps readout. Drop to 1x
@@ -3016,7 +3241,9 @@ export function createRenderer(canvas, hooks) {
     if (quality.mode !== "low") kickWarm();
     pumpWarm();
     const pace = typeof window !== "undefined" ? Number(window.__lumenPace) : 0;
-    const look = arrivedLook(st);
+    const mixScratch = blendTo === frameMixA ? frameMixB : frameMixA;
+    const driftScratch = blendTo === frameDriftA ? frameDriftB : frameDriftA;
+    const look = arrivedLook(st, mixScratch, driftScratch);
     const arrived = look.pal;
     const px = st.lx || 0;
     const py = st.y || 0;
@@ -3035,7 +3262,7 @@ export function createRenderer(canvas, hooks) {
       blendT = 1;
     } else if (look.scenery !== blendScenery || look.propKey !== blendProp) {
       const u = blendT * blendT * (3 - 2 * blendT);
-      blendFrom = blendT < 1 && blendFrom ? transitionPalette(blendFrom, blendTo, u) : blendTo;
+      blendFrom = blendT < 1 && blendFrom ? transitionPalette(blendFrom, blendTo, u) : clonePalette(blendTo);
       const flash = look.scenery !== blendScenery && !st.reduced;
       blendTo = arrived;
       blendScenery = look.scenery;
@@ -3054,7 +3281,7 @@ export function createRenderer(canvas, hooks) {
     if (st.reduced) worldFlash = 0;
     else if (worldFlash > 0) worldFlash = Math.max(0, worldFlash - frameDt / 0.45);
     const blendU = blendT * blendT * (3 - 2 * blendT);
-    let pal = blendFrom && blendT < 1 ? transitionPalette(blendFrom, blendTo, blendU) : blendTo;
+    let pal = blendFrom && blendT < 1 ? transitionPaletteInto(blendFrom, blendTo, blendU, frameBlendScratch) : blendTo;
     if (!shownSeen) {
       shownS = pz;
       shownSeen = true;
