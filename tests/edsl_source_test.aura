@@ -34,5 +34,5 @@
 (show "save-en1" (bit (edsl-save-ask? "Save This World")))
 (show "save-neg" (bit (not (edsl-save-ask? "去火山"))))
 
-; 5. edsl-boot returns 4 built-ins when lib/biomes-evolved.aura is empty.
+; 5. edsl-boot returns the 4 built-ins plus the persisted evolved worlds.
 (show "boot-len" (edsl-len (edsl-boot)))
