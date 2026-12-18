@@ -651,14 +651,81 @@ export function propWave(heroS, t) {
   return s + FOG_BAND_M - u * (FOG_BAND_M + 6);
 }
 
-function sceneryIdent(st, spoken) {
+function fmtNums(xs) {
+  return Array.isArray(xs) ? xs.map((n) => Number(n).toFixed(2)).join(",") : "";
+}
+
+function fmtProps(props) {
+  if (!Array.isArray(props)) return "";
+  return props.map((p) => (p && p.kind ? p.kind : "") + ":" + Number((p && p.density) || 0).toFixed(2) + ":" + Number((p && p.scale) || 1).toFixed(2)).join(",");
+}
+
+export function sceneryIdent(st, spoken) {
   const spec = st && st.spec;
-  if (spec && spec.recipe === "mix" && spec.id) {
-    const sky = Array.isArray(spec.sky) ? spec.sky.map((n) => Number(n).toFixed(2)).join(",") : "";
-    const fog = Array.isArray(spec.fog) ? spec.fog.map((n) => Number(n).toFixed(2)).join(",") : "";
-    return ["mix", spec.id, sky, fog, spec.particles || ""].join("|");
+  if (spec && spec.id && (spec.recipe === "mix" || spec.custom || Array.isArray(spec.sky))) {
+    return [
+      spec.recipe || "mix",
+      spec.id,
+      fmtNums(spec.sky),
+      fmtNums(spec.horizon),
+      fmtNums(spec.fog),
+      Number(spec.fogAmt || 0).toFixed(2),
+      spec.body || "",
+      fmtNums(spec.road),
+      fmtNums(spec.curb),
+      fmtNums(spec.ground),
+      spec.surface || "",
+      Number(spec.light || 0).toFixed(2),
+      Number(spec.mood || 0).toFixed(2),
+      spec.particles || "",
+      Number(spec.particleAmt || 0).toFixed(2),
+      fmtProps(spec.props),
+    ].join("|");
   }
   return ["venue", (st && st.biome) || "garden", spoken ? ((st && st.mood) || "") : ""].join("|");
+}
+
+const DRIFT_TINTS = [
+  [0.92, 0.76, 0.58],
+  [0.52, 0.66, 0.88],
+  [0.86, 0.64, 0.74],
+  [0.60, 0.82, 0.78],
+];
+
+// Pure deterministic intra-level atmospheric drift for custom/evolved specs.
+// Leaves road and obstacle readability untouched and stays within settleFog.
+export function applyMileageDrift(pal, seed, level, progress, spec) {
+  if (!pal || !spec || !spec.id) return pal;
+  const u = Math.max(0, Math.min(1, Number(progress) || 0));
+  if (!(u > 0)) return pal;
+  const wave = u * u * (3 - 2 * u);
+  const s = Number.isFinite(Number(seed)) ? Math.abs(Math.floor(Number(seed))) : 0;
+  const lv = Number.isFinite(Number(level)) ? Math.abs(Math.floor(Number(level))) : 1;
+  let idx = ((s * 31 + lv * 17) >>> 0) % DRIFT_TINTS.length;
+  if (Array.isArray(pal.sky0) && pal.sky0.length === 3) {
+    const t0 = DRIFT_TINTS[idx];
+    const d0 = Math.abs(pal.sky0[0] - t0[0]) + Math.abs(pal.sky0[1] - t0[1]) + Math.abs(pal.sky0[2] - t0[2]);
+    if (d0 < 0.35) idx = (idx + 1) % DRIFT_TINTS.length;
+  }
+  const tint = DRIFT_TINTS[idx];
+  const out = Object.assign({}, pal);
+  if (Array.isArray(pal.sky0) && pal.sky0.length === 3) {
+    out.sky0 = mixLinearColor(pal.sky0, tint, 0.24 * wave);
+  }
+  if (Array.isArray(pal.sky1) && pal.sky1.length === 3) {
+    out.sky1 = mixLinearColor(pal.sky1, tint, 0.30 * wave);
+  }
+  if (Array.isArray(out.sky0) && Array.isArray(out.sky1)) {
+    out.sky = mix3(out.sky0, out.sky1, 0.35);
+  }
+  if (Array.isArray(pal.fog) && pal.fog.length === 3) {
+    out.fog = mixLinearColor(pal.fog, tint, 0.18 * wave);
+  }
+  if (typeof pal.lightAmt === "number") {
+    const dir = (idx % 2 === 0) ? 1 : -1;
+    out.lightAmt = Math.max(0.52, Math.min(1, pal.lightAmt + dir * 0.05 * wave));
+  }
+  return settleFog(out);
 }
 
 function arrivedLook(st) {
@@ -673,10 +740,11 @@ function arrivedLook(st) {
   if (!here || spoken) {
     pal = dressPalette(base, st.biome, st.mood, st.spec, { body: st.skybody, uv: st.sunuv, shift: st.propshift });
   } else {
-    const at = skyAt(seed, level, levelProgress(st.x, st.level0, st.goal));
+    const prog = levelProgress(st.x, st.level0, st.goal);
+    const at = skyAt(seed, level, prog);
     const nowPal = dressPalette(base, st.biome, at.mood, st.spec, { body: at.body, uv: at.sun0, shift: at.shift });
     const nextPal = dressPalette(base, st.biome, at.nextMood, st.spec, { body: at.nextBody, uv: at.nextSun, shift: at.nextShift });
-    pal = mixLook(nowPal, nextPal, at.ease);
+    pal = applyMileageDrift(mixLook(nowPal, nextPal, at.ease), seed, level, prog, st.spec);
   }
   return { pal, scenery: sceneryIdent(st, spoken), propKey: String(shift | 0) };
 }
@@ -770,7 +838,7 @@ export function dressMileage(seed, level, progress, biome, spec) {
   const base = palette(0, null);
   const nowPal = dressPalette(base, biome, at.mood, spec || null, { body: at.body, uv: at.sun0, shift: at.shift });
   const nextPal = dressPalette(base, biome, at.nextMood, spec || null, { body: at.nextBody, uv: at.nextSun, shift: at.nextShift });
-  return mixLook(nowPal, nextPal, at.ease);
+  return applyMileageDrift(mixLook(nowPal, nextPal, at.ease), seed, level, progress, spec || null);
 }
 
 // One slab's weather quads. The sum of the two sides stays inside the
