@@ -141,7 +141,8 @@ assert(main.includes("present.commit("), "a normal step keeps both samples");
 assert(main.includes("present.snap("), "a teleport snaps the previous pose");
 assert(main.includes("clampAlpha(acc, DT)"), "the blend uses the accumulator");
 assert(main.includes("window.__lumenShown"), "the shown pose is published after each picture");
-assert(main.includes("frameArgs.x = shown.pose.x"), "the picture reads the blended pose");
+assert(main.includes("frameArgs.x = drawPortal.usePitPose ? drawPortal.pitX : shown.pose.x"),
+  "the picture reads the blended pose");
 
 let lag60 = 0;
 for (let i = 0; i < at60.lag.length; i++) if (at60.lag[i] > lag60) lag60 = at60.lag[i];
