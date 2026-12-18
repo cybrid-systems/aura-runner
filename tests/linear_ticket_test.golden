@@ -1,3 +1,7 @@
+init-open 0
+init-peek (none)
+init-adopt (spent)
+init-discard (spent)
 issue #t
 issue-while-open #f
 peek (peek "child-a")
@@ -13,9 +17,12 @@ discard (drop "child-c")
 discard-again (spent)
 adopt-after-discard (spent)
 double-move 1
+double-move-2nd-call 1
 move-then-borrow 1
 drop-then-move 1
 drop-twice 1
+closure-double-move 1
+param-double-move 1
 keep-1 (adopt "k1")
 wait-1 (drop "w1" "wait")
 rollback-1 (drop "r1" "reject")
@@ -23,6 +30,11 @@ keep-2 (adopt "k2")
 no-gate (drop "n1" "reject")
 keep-3 (adopt "k3")
 late-verdict (spent)
+rounds-20 20
+ticket-no-eval 1
+ticket-no-serial 1
+ticket-no-live-flag 1
+no-leaked-symbol unbound
 main-requires-ticket 1
 main-issues 1
 main-discards-unstarted 1

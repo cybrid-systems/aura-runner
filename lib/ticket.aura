@@ -1,108 +1,57 @@
-; Linear candidate ticket for one archive gate review (#187).
+; Linear candidate ticket for one archive gate review (#187, #192).
 ;
-; One outstanding ticket stands for the child an archive offer sent to
-; the gate. The gate verdict borrows it, KEEP moves it, and WAIT,
-; ROLLBACK, or a gate that never started drops it. A second settlement
-; of the same ticket is refused.
-;
-; Why the linear value is not kept in a global between the ask and the
-; verdict: on this Aura pin a global that is re-issued with set!, a
-; closure capture, and a function parameter are not tracked at runtime,
-; so a second move there succeeds. A local (Linear ...) inside a
-; function is tracked, but its Moved state is keyed by the binding name
-; and survives the return (cybrid-systems/aura#6061), so the second
-; offer in the same process would be rejected as a double move.
-;
-; Each settlement therefore defines a fresh function whose local linear
-; binding has a name never used before, and calls it once. Inside that
-; call the local ticket is created, borrowed for the preview, and then
-; moved or dropped exactly once, and Aura's runtime ownership check is
-; the thing that rejects a repeated consumption.
+; One outstanding ticket holds the actual (Linear payload) for the child
+; an archive offer sent to the gate. The gate verdict borrows it, KEEP
+; moves it, and WAIT, ROLLBACK, or a gate that never started drops it.
+; Aura's native runtime linear ownership tracking (fixed in
+; cybrid-systems/aura#6061 and #6062) enforces one-shot consumption
+; directly on ticket-cell without eval workarounds or boolean shadow
+; flags.
 
-(define ticket-live #f)
-(define ticket-payload #f)
-(define ticket-serial 0)
-; Read by the generated settlement. op is peek, adopt, drop, or one of
-; the probe operations used by the regression test.
-(define ticket-op "peek")
+(define ticket-cell (Linear #f))
+(linear-drop ticket-cell)
 
-(define (ticket-open?) ticket-live)
+; #t when an unconsumed linear ticket is currently held in ticket-cell.
+(define (ticket-open?)
+  (try
+    (begin
+      (let ((b (borrow ticket-cell))) b)
+      #t)
+    (catch (e) #f)))
 
-; Open a ticket for payload. #f when a ticket is already outstanding.
+; Open a linear ticket for payload. #f when an unconsumed ticket is
+; already outstanding.
 (define (ticket-issue! payload)
-  (if ticket-live
+  (if (ticket-open?)
     #f
     (begin
-      (set! ticket-payload payload)
-      (set! ticket-live #t)
+      (set! ticket-cell (Linear payload))
       #t)))
 
-(define (ticket-settle-body nm)
-  (string-append
-    "(lambda () (let ((" nm " (Linear ticket-payload)))"
-    " (let ((seen (let ((b (borrow " nm "))) b)))"
-    "  (cond"
-    "   ((string=? ticket-op \"peek\") (list 'peek seen))"
-    "   ((string=? ticket-op \"adopt\") (list 'adopt (move " nm ")))"
-    "   ((string=? ticket-op \"drop\") (linear-drop " nm ") (list 'drop seen))"
-    "   ((string=? ticket-op \"double-move\") (move " nm ")"
-    "    (list 'double-move (try (move " nm ") (catch (e) (list 'caught e)))))"
-    "   ((string=? ticket-op \"move-then-borrow\") (move " nm ")"
-    "    (list 'move-then-borrow (try (let ((b (borrow " nm "))) b) (catch (e) (list 'caught e)))))"
-    "   ((string=? ticket-op \"drop-then-move\") (linear-drop " nm ")"
-    "    (list 'drop-then-move (try (move " nm ") (catch (e) (list 'caught e)))))"
-    "   ((string=? ticket-op \"drop-twice\") (linear-drop " nm ")"
-    "    (list 'drop-twice (try (begin (linear-drop " nm ") 'not-caught) (catch (e) (list 'caught e)))))"
-    "   (else (linear-drop " nm ") (list 'unknown seen))))))"))
-
-; Run op on a fresh local ticket. Returns the operation result, or
-; (list 'error message) when Aura rejects an ownership violation.
-(define (ticket-run op)
-  (set! ticket-serial (+ ticket-serial 1))
-  (set! ticket-op op)
-  (let ((nm (string-append "linear-ticket-" (number->string ticket-serial))))
-    (try
-      (begin
-        (eval (string-append "(define " nm " " (ticket-settle-body nm) ")"))
-        (eval (string-append "(" nm ")")))
-      (catch (e) (list 'error e)))))
-
-(define (ticket-result-value r tag)
-  (if (and (pair? r) (eq? (car r) tag))
-    (car (cdr r))
-    r))
-
-; Borrow the outstanding ticket for preview. Does not consume it.
-; The preview only borrows, and a borrow does not mark the binding
-; moved, so this local ticket can be re-created on every call without
-; the cross-call residue that move and linear-drop leave (aura#6061).
+; Borrow the outstanding ticket for preview without consuming it.
+; Returns (peek payload) when live, or (none) when already consumed.
 (define (ticket-peek)
-  (if (not ticket-live)
-    (list 'none)
-    (let ((ticket (Linear ticket-payload)))
-      (list 'peek (let ((seen (borrow ticket))) seen)))))
-
-(define (ticket-close!)
-  (set! ticket-live #f)
-  (set! ticket-payload #f))
+  (try
+    (list 'peek (let ((b (borrow ticket-cell))) b))
+    (catch (e) (list 'none))))
 
 ; Move the outstanding ticket out for adoption. Returns (adopt payload).
-; A second settlement returns (spent).
+; A repeated consumption is rejected by Aura's linear ownership check
+; and caught to return (spent).
 (define (ticket-adopt!)
-  (if (not ticket-live)
-    (list 'spent)
-    (let ((r (ticket-run "adopt")))
-      (ticket-close!)
-      r)))
+  (try
+    (list 'adopt (move ticket-cell))
+    (catch (e) (list 'spent))))
 
 ; Drop the outstanding ticket on reject, cancel, or rollback.
-; Returns (drop payload). A second settlement returns (spent).
+; Returns (drop payload). A repeated consumption is rejected by Aura's
+; linear ownership check and caught to return (spent).
 (define (ticket-discard!)
-  (if (not ticket-live)
-    (list 'spent)
-    (let ((r (ticket-run "drop")))
-      (ticket-close!)
-      r)))
+  (try
+    (let ((seen (let ((b (borrow ticket-cell))) b)))
+      (linear-drop ticket-cell)
+      (list 'drop seen))
+    (catch (e) (list 'spent))))
 
 ; Gate verdict for an archive offer: "adopt", "wait", or "reject".
 (define (ticket-verdict gate)
@@ -114,14 +63,12 @@
 
 ; Settle the outstanding ticket with a gate verdict.
 ; KEEP moves it and returns (adopt payload). WAIT and ROLLBACK drop it
-; and return (drop payload kind). No outstanding ticket returns (spent).
+; and return (drop payload kind). Already-consumed tickets return (spent).
 (define (ticket-settle! gate)
-  (if (not ticket-live)
-    (list 'spent)
-    (let ((kind (ticket-verdict gate)))
-      (if (string=? kind "adopt")
-        (ticket-adopt!)
-        (let ((r (ticket-discard!)))
-          (if (and (pair? r) (eq? (car r) 'drop))
-            (list 'drop (car (cdr r)) kind)
-            r))))))
+  (let ((kind (ticket-verdict gate)))
+    (if (string=? kind "adopt")
+      (ticket-adopt!)
+      (let ((r (ticket-discard!)))
+        (if (and (pair? r) (eq? (car r) 'drop))
+          (list 'drop (car (cdr r)) kind)
+          r)))))

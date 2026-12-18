@@ -1,13 +1,19 @@
-; Regression tests for #187: linear candidate tickets on the archive gate path.
+; Regression tests for #187 / #192: native linear candidate tickets on the archive gate path.
 (require "std/string" all:)
 (require "lib/ticket")
 
 (define (bit x) (if x 1 0))
 (define (show k v) (display k) (display " ") (write v) (newline))
-(define (caught? r) (and (pair? r) (pair? (cdr r)) (pair? (car (cdr r))) (eq? (car (car (cdr r))) 'caught)))
+(define (caught? r) (and (pair? r) (eq? (car r) 'caught)))
+
+; 0. initial state before any issue: ticket-cell is already dropped.
+(show "init-open" (bit (ticket-open?)))
+(show "init-peek" (ticket-peek))
+(show "init-adopt" (ticket-adopt!))
+(show "init-discard" (ticket-discard!))
 
 ; 1. borrow preview does not consume; move adopts once; a second
-;    settlement of the same ticket is refused.
+;    settlement of the same ticket is rejected by Aura's linear check.
 (show "issue" (ticket-issue! "child-a"))
 (show "issue-while-open" (ticket-issue! "child-b"))
 (show "peek" (ticket-peek))
@@ -25,15 +31,43 @@
 (show "discard-again" (ticket-discard!))
 (show "adopt-after-discard" (ticket-adopt!))
 
-; 3. repeated consumption is rejected by Aura's linear ownership check.
-(show "double-move" (bit (caught? (ticket-run "double-move"))))
-(show "move-then-borrow" (bit (caught? (ticket-run "move-then-borrow"))))
-(show "drop-then-move" (bit (caught? (ticket-run "drop-then-move"))))
-(show "drop-twice" (bit (caught? (ticket-run "drop-twice"))))
+; 3. native Linear ownership checks without eval (aura#6061 & #6062):
+;    local Linear across repeated calls, global set!, closure capture, and param.
+(define (probe-local-double-move x)
+  (let ((t (Linear x)))
+    (move t)
+    (try (move t) (catch (e) (list 'caught e)))))
+(define (probe-local-move-then-borrow x)
+  (let ((t (Linear x)))
+    (move t)
+    (try (let ((b (borrow t))) b) (catch (e) (list 'caught e)))))
+(define (probe-local-drop-then-move x)
+  (let ((t (Linear x)))
+    (linear-drop t)
+    (try (move t) (catch (e) (list 'caught e)))))
+(define (probe-local-drop-twice x)
+  (let ((t (Linear x)))
+    (linear-drop t)
+    (try (begin (linear-drop t) 'not-caught) (catch (e) (list 'caught e)))))
+(define (probe-closure-double-move x)
+  (let ((t (Linear x)))
+    (let ((take (lambda () (move t))))
+      (take)
+      (try (take) (catch (e) (list 'caught e))))))
+(define (probe-param-double-move t)
+  (move t)
+  (try (move t) (catch (e) (list 'caught e))))
 
-; 4. gate verdicts: KEEP moves, WAIT and ROLLBACK drop. Several offers
-;    in one process all settle (aura#6061 would break this with a
-;    plain local Linear).
+(show "double-move" (bit (caught? (probe-local-double-move "a"))))
+(show "double-move-2nd-call" (bit (caught? (probe-local-double-move "b"))))
+(show "move-then-borrow" (bit (caught? (probe-local-move-then-borrow "a"))))
+(show "drop-then-move" (bit (caught? (probe-local-drop-then-move "a"))))
+(show "drop-twice" (bit (caught? (probe-local-drop-twice "a"))))
+(show "closure-double-move" (bit (caught? (probe-closure-double-move "a"))))
+(show "param-double-move" (bit (caught? (probe-param-double-move (Linear "a")))))
+
+; 4. gate verdicts: KEEP moves, WAIT and ROLLBACK drop. Many consecutive
+;    offers in one process all settle cleanly.
 (define (offer gate payload)
   (ticket-issue! payload)
   (ticket-peek)
@@ -46,7 +80,32 @@
 (show "keep-3" (offer (hash "verdict" "KEEP") "k3"))
 (show "late-verdict" (ticket-settle! (hash "verdict" "KEEP")))
 
-; 5. integration with the archive offer path in core/main.aura: the
+; 20 consecutive rounds alternating KEEP / WAIT / ROLLBACK.
+(define (run-rounds n)
+  (let loop ((i 0) (ok 0))
+    (if (< i n)
+      (let* ((m (modulo i 3))
+             (g (if (= m 0) (hash "verdict" "KEEP")
+                  (if (= m 1) (hash "verdict" "WAIT")
+                    (hash "verdict" "ROLLBACK"))))
+             (r (offer g (number->string i)))
+             (dup (ticket-settle! g))
+             (good (and (pair? r)
+                        (if (= m 0) (eq? (car r) 'adopt) (eq? (car r) 'drop))
+                        (pair? dup) (eq? (car dup) 'spent))))
+        (loop (+ i 1) (if good (+ ok 1) ok)))
+      ok)))
+(show "rounds-20" (run-rounds 20))
+
+; 5. no eval workaround and no leaked top-level symbols in lib/ticket.aura.
+(define ticket-src (read-file "lib/ticket.aura"))
+(define (ticket-has? s) (bit (if (string-contains? ticket-src s) #t #f)))
+(show "ticket-no-eval" (bit (= (ticket-has? "(eval") 0)))
+(show "ticket-no-serial" (bit (= (ticket-has? "ticket-serial") 0)))
+(show "ticket-no-live-flag" (bit (= (ticket-has? "ticket-live") 0)))
+(show "no-leaked-symbol" (try (eval "linear-ticket-1") (catch (e) 'unbound)))
+
+; 6. integration with the archive offer path in core/main.aura: the
 ;    offer opens a ticket before asking the gate, a gate that did not
 ;    start drops it, the verdict settles it once, and reset drops an
 ;    open ticket.
