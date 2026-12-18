@@ -1,0 +1,83 @@
+; Regression tests for #183: full-dimension EDSL evolution, divergence, and gradient backoff.
+(require "std/string" all:)
+(require "lib/edsl")
+
+(define (bit x) (if x 1 0))
+(define (show k v) (display k) (display " ") (display v) (newline))
+
+(define garden (edsl-check edsl-garden))
+(define space (edsl-check edsl-space))
+(define pool (edsl-boot))
+
+; 1. 7D edsl-knob changes sky, fog RGB, road, curb, ground, light, mood, pamt.
+(define kform (edsl-knob garden "evo-k1" (list 0.9 -0.8 0.85 -0.85 0.9 0.8 -0.9)))
+(define kchk (edsl-check kform))
+(show "knob-ok" (bit (and (hash? kchk) (hash-ref kchk "ok" #f))))
+(show "knob-sky-diff" (bit (> (edsl-vec-diff (hash-ref kchk "sky") (hash-ref garden "sky")) 0.04)))
+(show "knob-fog-diff" (bit (> (edsl-vec-diff (hash-ref kchk "fog") (hash-ref garden "fog")) 0.04)))
+(show "knob-road-diff" (bit (> (edsl-vec-diff (hash-ref kchk "road") (hash-ref garden "road")) 0.04)))
+(show "knob-curb-diff" (bit (> (edsl-vec-diff (hash-ref kchk "curb") (hash-ref garden "curb")) 0.04)))
+(show "knob-ground-diff" (bit (> (edsl-vec-diff (hash-ref kchk "ground") (hash-ref garden "ground")) 0.04)))
+(show "knob-mood-diff" (bit (> (edsl-abs (- (hash-ref kchk "mood") (hash-ref garden "mood"))) 0.04)))
+
+; 2. edsl-apply-op covers all 7 operators cleanly.
+(define op-sky (edsl-check (edsl-apply-op garden space "evo-osky" "sky" 7)))
+(define op-fog (edsl-check (edsl-apply-op garden space "evo-ofog" "fog" 7)))
+(define op-pal (edsl-check (edsl-apply-op garden space "evo-opal" "palette" 7)))
+(define op-bm (edsl-check (edsl-apply-op garden space "evo-obm" "body-mood" 7)))
+(define op-pm (edsl-check (edsl-apply-op garden space "evo-opm" "props-mix" 7)))
+(define op-sf (edsl-check (edsl-apply-op garden space "evo-osf" "surface" 7)))
+(define op-pk (edsl-check (edsl-apply-op garden space "evo-opk" "particles" 7)))
+
+(show "op-sky-ok" (bit (and (hash-ref op-sky "ok" #f)
+                            (> (edsl-vec-diff (hash-ref op-sky "sky") (hash-ref garden "sky")) 0.05))))
+(show "op-fog-ok" (bit (and (hash-ref op-fog "ok" #f)
+                            (> (edsl-vec-diff (hash-ref op-fog "fog") (hash-ref garden "fog")) 0.05))))
+(show "op-pal-ok" (bit (and (hash-ref op-pal "ok" #f)
+                            (> (edsl-vec-diff (hash-ref op-pal "ground") (hash-ref garden "ground")) 0.04))))
+(show "op-bm-ok" (bit (and (hash-ref op-bm "ok" #f)
+                           (not (string=? (hash-ref op-bm "body") (hash-ref garden "body"))))))
+(show "op-pm-ok" (bit (and (hash-ref op-pm "ok" #f)
+                           (>= (edsl-len (hash-ref op-pm "props")) 2)
+                           (<= (hash-ref op-pm "cost" 999.0) EDSL-BUDGET))))
+(show "op-sf-ok" (bit (and (hash-ref op-sf "ok" #f)
+                           (not (string=? (hash-ref op-sf "surface") (hash-ref garden "surface"))))))
+(show "op-pk-ok" (bit (and (hash-ref op-pk "ok" #f)
+                           (not (string=? (hash-ref op-pk "particles") (hash-ref garden "particles"))))))
+
+; 3. edsl-vary mutates across dimensions with evo-* id.
+(define vf (edsl-vary garden 19))
+(define vc (edsl-check vf))
+(show "vary-ok" (bit (and (hash? vc) (hash-ref vc "ok" #f))))
+(show "vary-id" (bit (string-prefix? (hash-ref vc "id" "") "evo-")))
+(show "vary-body-diff" (bit (not (string=? (hash-ref vc "body") (hash-ref garden "body")))))
+(show "vary-surface-diff" (bit (not (string=? (hash-ref vc "surface") (hash-ref garden "surface")))))
+(show "vary-sky-diff" (bit (> (edsl-vec-diff (hash-ref vc "sky") (hash-ref garden "sky")) 0.04)))
+
+; 4. Gradient backoff rescues an extreme low-contrast + dark-sky mutation without loosening edsl-check.
+(define rescued
+  (edsl-backoff
+    garden "evo-rescue"
+    (list 0.01 0.01 0.01 0.02 0.02 0.02)
+    (list 0.50 0.50 0.50 0.20)
+    "moon"
+    (list 0.50 0.50 0.50)
+    (list 0.40 0.40 0.40)
+    (list 0.50 0.50 0.50)
+    "stone" 0.80 0.45 "rain" 0.20
+    (hash-ref garden "props")))
+(define rchk (edsl-check rescued))
+(show "backoff-rescues" (bit (and (hash? rchk) (hash-ref rchk "ok" #f))))
+(show "backoff-moved" (bit (> (edsl-vec-diff (hash-ref rchk "sky") (hash-ref garden "sky")) 0.05)))
+
+; 5. Multi-seed edsl-evolve produces distinct evo-* worlds with noticeable visual divergence.
+(define e1 (edsl-check (edsl-evolve pool 11)))
+(define e2 (edsl-check (edsl-evolve pool 23)))
+(define e3 (edsl-check (edsl-evolve pool 37)))
+(show "evo-all-ok" (bit (and (hash-ref e1 "ok" #f) (hash-ref e2 "ok" #f) (hash-ref e3 "ok" #f))))
+(show "evo-ids-distinct" (bit (and (not (string=? (hash-ref e1 "id") (hash-ref e2 "id")))
+                                   (not (string=? (hash-ref e2 "id") (hash-ref e3 "id")))
+                                   (not (string=? (hash-ref e1 "id") (hash-ref e3 "id"))))))
+(show "evo-visual-spread" (bit (> (+ (edsl-vec-diff (hash-ref e1 "sky") (hash-ref e2 "sky"))
+                                     (edsl-vec-diff (hash-ref e2 "sky") (hash-ref e3 "sky")))
+                                  0.12)))

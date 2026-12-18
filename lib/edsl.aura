@@ -1054,6 +1054,9 @@
 (define (edsl-nudge n salt)
   (edsl-clamp (+ n (* (- (modulo salt 5.0) 2.0) 0.02)) 0.05 0.98))
 
+(define (edsl-nudge-wide n salt)
+  (edsl-clamp (+ n (* (- (modulo salt 7.0) 3.0) 0.06)) 0.06 0.98))
+
 (define (edsl-next-part name salt)
   (let ((names edsl-particles))
     (let loop ((xs names) (i 0) (at 0))
@@ -1072,6 +1075,15 @@
           (edsl-nth names (modulo (+ i 1 (modulo salt 3)) (edsl-len names)))
           (loop (cdr xs) (+ i 1)))))))
 
+(define (edsl-next-body name salt)
+  (let ((names edsl-bodies))
+    (let loop ((xs names) (i 0))
+      (if (or (not (pair? xs)) (null? xs))
+        (edsl-nth names (modulo salt (edsl-len names)))
+        (if (string=? (car xs) name)
+          (edsl-nth names (modulo (+ i 1 (modulo salt 3)) (edsl-len names)))
+          (loop (cdr xs) (+ i 1)))))))
+
 (define (edsl-ref xs i fallback)
   (if (and (pair? xs) (>= (length xs) (+ i 1)))
     (let ((v (list-ref xs i)))
@@ -1083,8 +1095,107 @@
     (exact->inexact (list-ref ind i))
     0.0))
 
-; Rebuild one checked biome. The id stays the seed id, so a later KEEP
-; still answers to the same name the pool test prints.
+(define (edsl-lerp a b t)
+  (+ (* (exact->inexact a) (- 1.0 t)) (* (exact->inexact b) t)))
+
+(define (edsl-lerp-list xs ys t)
+  (let loop ((a xs) (b ys) (acc (list)))
+    (if (or (not (pair? a)) (null? a) (not (pair? b)) (null? b))
+      (reverse acc)
+      (loop (cdr a) (cdr b)
+            (cons (edsl-lerp (car a) (car b) t) acc)))))
+
+(define (edsl-vec-diff xs ys)
+  (let loop ((a xs) (b ys) (sum 0.0) (n 0))
+    (if (or (not (pair? a)) (null? a) (not (pair? b)) (null? b))
+      (if (> n 0) (/ sum n) 0.0)
+      (loop (cdr a) (cdr b)
+            (+ sum (edsl-abs (- (exact->inexact (car a)) (exact->inexact (car b)))))
+            (+ n 1)))))
+
+(define (edsl-prop-has? props kind)
+  (let loop ((xs props))
+    (if (or (not (pair? xs)) (null? xs))
+      #f
+      (if (and (hash? (car xs)) (string=? (hash-ref (car xs) "kind" "") kind))
+        #t
+        (loop (cdr xs))))))
+
+; Build 2-4 props from both parents and the prop vocabulary without exceeding EDSL-BUDGET.
+(define (edsl-mix-props a-props b-props pamt seed)
+  (let* ((nk (edsl-len edsl-kinds))
+         (k1 (edsl-nth edsl-kinds (modulo (+ seed 3) nk)))
+         (k2 (edsl-nth edsl-kinds (modulo (+ seed 11) nk)))
+         (p-a (if (and (pair? a-props) (hash? (car a-props))) (car a-props) #f))
+         (p-b (if (and (pair? b-props) (hash? (car b-props))) (car b-props) #f))
+         (d1 (+ 0.14 (* (modulo seed 5) 0.03)))
+         (s1 (+ 0.88 (* (modulo (+ seed 2) 4) 0.08)))
+         (d2 (+ 0.12 (* (modulo (+ seed 1) 4) 0.03)))
+         (s2 (+ 0.82 (* (modulo (+ seed 3) 4) 0.08)))
+         (cands (list (hash "kind" k1 "density" d1 "scale" s1)
+                      (if (hash? p-b) p-b (hash "kind" k2 "density" d2 "scale" s2))
+                      (hash "kind" k2 "density" d2 "scale" s2)
+                      (if (hash? p-a) p-a (hash "kind" "rock" "density" 0.16 "scale" 0.95)))))
+    (let loop ((xs cands) (acc (list)))
+      (if (or (not (pair? xs)) (null? xs) (>= (edsl-len acc) 4))
+        (if (pair? acc) (reverse acc) (if (pair? a-props) a-props (list (hash "kind" "rock" "density" 0.18 "scale" 1.0))))
+        (let* ((item (car xs))
+               (k (hash-ref item "kind" "rock"))
+               (next (if (edsl-prop-has? acc k) acc (cons item acc))))
+          (if (<= (edsl-cost next pamt) EDSL-BUDGET)
+            (loop (cdr xs) next)
+            (loop (cdr xs) acc)))))))
+
+(define (edsl-copy-full found id sky fog body road curb ground surface light mood particles pamt props)
+  (edsl-emit id sky fog body road curb ground surface light mood particles pamt props "mix"))
+
+; Gradient backoff: try full mutation (1.0), then scale back toward the valid
+; parent (0.6 -> 0.3) so bold mutations that brush contrast/budget limits still
+; produce a valid, divergent world without ever loosening edsl-check.
+(define (edsl-backoff found id sky fog body road curb ground surface light mood particles pamt props)
+  (let* ((p-sky (hash-ref found "sky"))
+         (p-fog (hash-ref found "fog"))
+         (p-road (hash-ref found "road"))
+         (p-curb (hash-ref found "curb"))
+         (p-ground (hash-ref found "ground"))
+         (p-light (hash-ref found "light"))
+         (p-mood (hash-ref found "mood"))
+         (p-pamt (hash-ref found "pamt"))
+         (p-props (hash-ref found "props"))
+         (build (lambda (t use-props)
+                  (edsl-copy-full
+                    found id
+                    (edsl-lerp-list p-sky sky t)
+                    (edsl-lerp-list p-fog fog t)
+                    body
+                    (edsl-lerp-list p-road road t)
+                    (edsl-lerp-list p-curb curb t)
+                    (edsl-lerp-list p-ground ground t)
+                    surface
+                    (edsl-clamp (edsl-lerp p-light light t) 0.50 1.0)
+                    (edsl-clamp (edsl-lerp p-mood mood t) 0.08 0.98)
+                    particles
+                    (edsl-clamp (edsl-lerp p-pamt pamt t) 0.0 0.55)
+                    use-props)))
+         (f1 (build 1.0 props))
+         (c1 (edsl-check f1)))
+    (if (and (hash? c1) (hash-ref c1 "ok" #f))
+      f1
+      (let* ((f2 (build 0.6 props))
+             (c2 (edsl-check f2)))
+        (if (and (hash? c2) (hash-ref c2 "ok" #f))
+          f2
+          (let* ((f3 (build 0.3 props))
+                 (c3 (edsl-check f3)))
+            (if (and (hash? c3) (hash-ref c3 "ok" #f))
+              f3
+              (let* ((f4 (build 0.3 p-props))
+                     (c4 (edsl-check f4)))
+                (if (and (hash? c4) (hash-ref c4 "ok" #f))
+                  f4
+                  f1)))))))))
+
+; Rebuild one checked biome. Backward-compatible helper.
 (define (edsl-copy found id surface particles pamt light fog-amt road props)
   (let ((fog (hash-ref found "fog")))
     (edsl-emit id
@@ -1102,40 +1213,118 @@
                props
                "mix")))
 
+(define EDSL-PSO-DIM 7)
+(define edsl-ant-ops
+  (list "sky" "fog" "palette" "body-mood" "props-mix" "surface" "particles"))
+
 (define (edsl-knob found id ind)
   (let ((k0 (edsl-k ind 0))
         (k1 (edsl-k ind 1))
         (k2 (edsl-k ind 2))
+        (k3 (edsl-k ind 3))
+        (k4 (edsl-k ind 4))
+        (k5 (edsl-k ind 5))
+        (k6 (edsl-k ind 6))
+        (sky (hash-ref found "sky"))
+        (fog (hash-ref found "fog"))
         (road (hash-ref found "road"))
-        (fog (hash-ref found "fog")))
-    (edsl-copy found id
-               (hash-ref found "surface")
-               (hash-ref found "particles")
-               (edsl-clamp (+ (hash-ref found "pamt") (* k2 0.08)) 0.0 0.55)
-               (edsl-clamp (+ (hash-ref found "light") (* k0 0.08)) 0.50 1.0)
-               (edsl-clamp (+ (edsl-ref fog 3 0.16) (* k1 0.05)) 0.08 0.32)
-               (list (edsl-clamp (+ (edsl-ref road 0 0.5) (* k0 0.025)) 0.05 0.98)
-                     (edsl-clamp (+ (edsl-ref road 1 0.5) (* k2 0.025)) 0.05 0.98)
-                     (edsl-clamp (+ (edsl-ref road 2 0.5) (* k1 0.02)) 0.05 0.98))
-               (hash-ref found "props"))))
+        (curb (hash-ref found "curb"))
+        (ground (hash-ref found "ground")))
+    (edsl-backoff
+      found id
+      (list (edsl-clamp (+ (edsl-ref sky 0 0.5) (* k0 0.18)) 0.06 0.98)
+            (edsl-clamp (+ (edsl-ref sky 1 0.5) (* k6 0.18)) 0.06 0.98)
+            (edsl-clamp (+ (edsl-ref sky 2 0.5) (* (- 0.0 k0) 0.15)) 0.06 0.98)
+            (edsl-clamp (+ (edsl-ref sky 3 0.5) (* k2 0.18)) 0.06 0.98)
+            (edsl-clamp (+ (edsl-ref sky 4 0.5) (* (- 0.0 k6) 0.16)) 0.06 0.98)
+            (edsl-clamp (+ (edsl-ref sky 5 0.5) (* k0 0.15)) 0.06 0.98))
+      (list (edsl-clamp (+ (edsl-ref fog 0 0.5) (* k1 0.16)) 0.06 0.98)
+            (edsl-clamp (+ (edsl-ref fog 1 0.5) (* k2 0.14)) 0.06 0.98)
+            (edsl-clamp (+ (edsl-ref fog 2 0.5) (* (- 0.0 k1) 0.15)) 0.06 0.98)
+            (edsl-clamp (+ (edsl-ref fog 3 0.16) (* k1 0.08)) 0.08 0.32))
+      (hash-ref found "body")
+      (list (edsl-clamp (+ (edsl-ref road 0 0.5) (* k3 0.14)) 0.06 0.98)
+            (edsl-clamp (+ (edsl-ref road 1 0.5) (+ (* (- 0.0 k3) 0.10) (* k2 0.08))) 0.06 0.98)
+            (edsl-clamp (+ (edsl-ref road 2 0.5) (* k1 0.12)) 0.06 0.98))
+      (list (edsl-clamp (+ (edsl-ref curb 0 0.5) (* k5 0.14)) 0.06 0.98)
+            (edsl-clamp (+ (edsl-ref curb 1 0.5) (* k3 0.10)) 0.06 0.98)
+            (edsl-clamp (+ (edsl-ref curb 2 0.5) (* (- 0.0 k5) 0.12)) 0.06 0.98))
+      (list (edsl-clamp (+ (edsl-ref ground 0 0.5) (* k4 0.16)) 0.06 0.98)
+            (edsl-clamp (+ (edsl-ref ground 1 0.5) (+ (* (- 0.0 k4) 0.12) (* k0 0.08))) 0.06 0.98)
+            (edsl-clamp (+ (edsl-ref ground 2 0.5) (* k5 0.14)) 0.06 0.98))
+      (hash-ref found "surface")
+      (edsl-clamp (+ (hash-ref found "light") (* k0 0.14)) 0.50 1.0)
+      (edsl-clamp (+ (hash-ref found "mood") (* k5 0.22)) 0.08 0.98)
+      (hash-ref found "particles")
+      (edsl-clamp (+ (hash-ref found "pamt") (* k2 0.12)) 0.0 0.55)
+      (hash-ref found "props"))))
 
 (define (edsl-apply-op found other id op seed)
-  (let ((surface (hash-ref found "surface"))
-        (particles (hash-ref found "particles"))
-        (pamt (hash-ref found "pamt"))
-        (light (hash-ref found "light"))
-        (fog-amt (edsl-ref (hash-ref found "fog") 3 0.16))
-        (road (hash-ref found "road"))
-        (props (hash-ref found "props")))
+  (let* ((sky (hash-ref found "sky"))
+         (fog (hash-ref found "fog"))
+         (body (hash-ref found "body"))
+         (road (hash-ref found "road"))
+         (curb (hash-ref found "curb"))
+         (ground (hash-ref found "ground"))
+         (surface (hash-ref found "surface"))
+         (light (hash-ref found "light"))
+         (mood (hash-ref found "mood"))
+         (particles (hash-ref found "particles"))
+         (pamt (hash-ref found "pamt"))
+         (props (hash-ref found "props"))
+         (o-sky (if (hash? other) (hash-ref other "sky" sky) sky))
+         (o-fog (if (hash? other) (hash-ref other "fog" fog) fog))
+         (o-road (if (hash? other) (hash-ref other "road" road) road))
+         (o-curb (if (hash? other) (hash-ref other "curb" curb) curb))
+         (o-ground (if (hash? other) (hash-ref other "ground" ground) ground))
+         (o-props (if (hash? other) (hash-ref other "props" props) props))
+         (sid (modulo (+ seed 5) 9000)))
     (cond
+      ((string=? op "sky")
+       (let ((new-sky (list (edsl-nudge-wide (edsl-lerp (edsl-ref sky 0 0.5) (edsl-ref o-sky 0 0.5) 0.55) sid)
+                            (edsl-nudge-wide (edsl-lerp (edsl-ref sky 1 0.5) (edsl-ref o-sky 1 0.5) 0.55) (+ sid 1))
+                            (edsl-nudge-wide (edsl-lerp (edsl-ref sky 2 0.5) (edsl-ref o-sky 2 0.5) 0.55) (+ sid 2))
+                            (edsl-nudge-wide (edsl-lerp (edsl-ref sky 3 0.5) (edsl-ref o-sky 3 0.5) 0.55) (+ sid 3))
+                            (edsl-nudge-wide (edsl-lerp (edsl-ref sky 4 0.5) (edsl-ref o-sky 4 0.5) 0.55) (+ sid 4))
+                            (edsl-nudge-wide (edsl-lerp (edsl-ref sky 5 0.5) (edsl-ref o-sky 5 0.5) 0.55) (+ sid 5)))))
+         (edsl-backoff found id new-sky fog (edsl-next-body body sid) road curb ground surface light mood particles pamt props)))
+      ((string=? op "fog")
+       (let ((new-fog (list (edsl-nudge-wide (edsl-lerp (edsl-ref fog 0 0.5) (edsl-ref o-fog 0 0.5) 0.55) (+ sid 2))
+                            (edsl-nudge-wide (edsl-lerp (edsl-ref fog 1 0.5) (edsl-ref o-fog 1 0.5) 0.55) (+ sid 3))
+                            (edsl-nudge-wide (edsl-lerp (edsl-ref fog 2 0.5) (edsl-ref o-fog 2 0.5) 0.55) (+ sid 4))
+                            (edsl-clamp (+ (edsl-ref fog 3 0.16) (* (- (modulo sid 5) 2) 0.04)) 0.08 0.32))))
+         (edsl-backoff found id sky new-fog body road curb ground surface light mood particles pamt props)))
+      ((string=? op "palette")
+       (let ((new-road (list (edsl-nudge-wide (edsl-lerp (edsl-ref road 0 0.5) (edsl-ref o-road 0 0.5) 0.5) (+ sid 1))
+                             (edsl-nudge-wide (edsl-lerp (edsl-ref road 1 0.5) (edsl-ref o-road 1 0.5) 0.5) (+ sid 2))
+                             (edsl-nudge-wide (edsl-lerp (edsl-ref road 2 0.5) (edsl-ref o-road 2 0.5) 0.5) (+ sid 3))))
+             (new-curb (list (edsl-nudge-wide (edsl-lerp (edsl-ref curb 0 0.5) (edsl-ref o-curb 0 0.5) 0.5) (+ sid 4))
+                             (edsl-nudge-wide (edsl-lerp (edsl-ref curb 1 0.5) (edsl-ref o-curb 1 0.5) 0.5) (+ sid 5))
+                             (edsl-nudge-wide (edsl-lerp (edsl-ref curb 2 0.5) (edsl-ref o-curb 2 0.5) 0.5) (+ sid 6))))
+             (new-ground (list (edsl-nudge-wide (edsl-lerp (edsl-ref ground 0 0.5) (edsl-ref o-ground 0 0.5) 0.5) (+ sid 7))
+                               (edsl-nudge-wide (edsl-lerp (edsl-ref ground 1 0.5) (edsl-ref o-ground 1 0.5) 0.5) (+ sid 8))
+                               (edsl-nudge-wide (edsl-lerp (edsl-ref ground 2 0.5) (edsl-ref o-ground 2 0.5) 0.5) (+ sid 9)))))
+         (edsl-backoff found id sky fog body new-road new-curb new-ground surface light mood particles pamt props)))
+      ((string=? op "body-mood")
+       (let ((new-body (edsl-next-body body (+ sid 1)))
+             (new-mood (edsl-clamp (+ mood (* (- (modulo sid 5) 2) 0.11)) 0.10 0.96))
+             (new-light (edsl-clamp (+ light (* (- (modulo (+ sid 2) 5) 2) 0.07)) 0.52 1.0)))
+         (edsl-backoff found id sky fog new-body road curb ground surface new-light new-mood particles pamt props)))
+      ((string=? op "props-mix")
+       (edsl-backoff found id sky fog body road curb ground surface light mood particles pamt (edsl-mix-props props o-props pamt sid)))
       ((string=? op "particles")
-       (edsl-copy found id surface (edsl-next-part particles (+ seed 2)) pamt light fog-amt road props))
+       (let ((new-part (edsl-next-part particles (+ seed 2)))
+             (new-pamt (edsl-clamp (+ pamt (* (- (modulo sid 5) 2) 0.06)) 0.08 0.52)))
+         (edsl-backoff found id sky fog body road curb ground surface light mood new-part new-pamt props)))
       ((string=? op "surface")
-       (edsl-copy found id (edsl-next-surface surface seed) particles pamt light fog-amt road props))
+       (let ((new-ground (list (edsl-nudge-wide (edsl-ref ground 0 0.5) (+ sid 10))
+                               (edsl-nudge-wide (edsl-ref ground 1 0.5) (+ sid 11))
+                               (edsl-nudge-wide (edsl-ref ground 2 0.5) (+ sid 12)))))
+         (edsl-backoff found id sky fog body road curb new-ground (edsl-next-surface surface seed) light mood particles pamt props)))
       ((string=? op "props")
-       (edsl-copy found id surface particles pamt light fog-amt road (hash-ref other "props" props)))
+       (edsl-backoff found id sky fog body road curb ground surface light mood particles pamt o-props))
       (else
-       (edsl-copy found id surface particles pamt light fog-amt road props)))))
+       (edsl-backoff found id sky fog body road curb ground surface light mood particles pamt props)))))
 
 (define (edsl-prop-kind props)
   (if (and (pair? props) (hash? (car props)))
@@ -1154,15 +1343,17 @@
                       acc))
           (loop (cdr xs) acc))))))
 
-; Higher is better. 0 means edsl-check refused the form. A surface or
-; particle pair already in the pool is a little less interesting, so
-; the step keeps a different combination when both are legal.
+; Higher is better. 0 means edsl-check refused the form. Rewards visual
+; divergence across sky, fog, road, ground, body, mood, surface, particles,
+; and props while keeping contrast and budget margins intact.
 (define (edsl-fit found a b seen)
   (if (not (and (hash? found) (hash-ref found "ok" #f)
                 (hash? a) (hash? b)))
     0.0
     (let* ((road (hash-ref found "road"))
            (ground (hash-ref found "ground"))
+           (sky (hash-ref found "sky"))
+           (fog (hash-ref found "fog"))
            (rr (edsl-ref road 0 0.0))
            (rg (edsl-ref road 1 0.0))
            (rb (edsl-ref road 2 0.0))
@@ -1174,24 +1365,41 @@
            (margin (+ (max 0.0 (- sum 0.34)) (max 0.0 (- gap 0.07))))
            (sf (hash-ref found "surface" ""))
            (pk (hash-ref found "particles" ""))
+           (bd (hash-ref found "body" ""))
+           (md (exact->inexact (hash-ref found "mood" 0.5)))
            (as (hash-ref a "surface" ""))
            (bs (hash-ref b "surface" ""))
            (ap (hash-ref a "particles" ""))
            (bp (hash-ref b "particles" ""))
+           (ab (hash-ref a "body" ""))
+           (bb (hash-ref b "body" ""))
            (fk (edsl-prop-kind (hash-ref found "props" (list))))
            (ak (edsl-prop-kind (hash-ref a "props" (list))))
            (bk (edsl-prop-kind (hash-ref b "props" (list))))
+           (sky-d (min (edsl-vec-diff sky (hash-ref a "sky"))
+                       (edsl-vec-diff sky (hash-ref b "sky"))))
+           (gnd-d (min (edsl-vec-diff ground (hash-ref a "ground"))
+                       (edsl-vec-diff ground (hash-ref b "ground"))))
+           (road-d (min (edsl-vec-diff road (hash-ref a "road"))
+                        (edsl-vec-diff road (hash-ref b "road"))))
+           (fog-d (min (edsl-vec-diff fog (hash-ref a "fog"))
+                       (edsl-vec-diff fog (hash-ref b "fog"))))
+           (mood-d (min (edsl-abs (- md (exact->inexact (hash-ref a "mood" 0.5))))
+                        (edsl-abs (- md (exact->inexact (hash-ref b "mood" 0.5))))))
+           (visual (+ (* sky-d 1.4) (* gnd-d 1.1) (* road-d 0.9) (* fog-d 0.8) (* mood-d 0.5)))
            (novel (+ (if (and (not (string=? sf as)) (not (string=? sf bs))) 0.35
                        (if (or (not (string=? sf as)) (not (string=? sf bs))) 0.12 0.0))
                      (if (and (not (string=? pk ap)) (not (string=? pk bp))) 0.25
                        (if (or (not (string=? pk ap)) (not (string=? pk bp))) 0.08 0.0))
+                     (if (and (not (string=? bd ab)) (not (string=? bd bb))) 0.18
+                       (if (or (not (string=? bd ab)) (not (string=? bd bb))) 0.07 0.0))
                      (if (and (not (string=? fk "")) (not (string=? fk ak)) (not (string=? fk bk))) 0.20
                        (if (and (not (string=? fk ""))
                                 (or (not (string=? fk ak)) (not (string=? fk bk))))
                          0.08 0.0))))
            (echo (if (edsl-member? seen (string-append sf "|" pk)) 0.30 0.0))
            (room (max 0.0 (/ (- EDSL-BUDGET (hash-ref found "cost" 0.0)) EDSL-BUDGET))))
-      (- (+ 1.0 (* 2.0 margin) novel (* 0.1 room)) echo))))
+      (+ 1.0 (* margin 0.4) (* room 0.3) visual novel (- 0.0 echo)))))
 
 (define (edsl-better text score best best-score)
   (if (and (string? text) (> score best-score) (> score 0.0))
@@ -1199,45 +1407,55 @@
     (list best best-score)))
 
 (define (edsl-vary found seed)
-  (let ((sky (hash-ref found "sky"))
-        (fog (hash-ref found "fog"))
-        (road (hash-ref found "road"))
-        (curb (hash-ref found "curb"))
-        (ground (hash-ref found "ground"))
-        (sid (modulo seed 9000)))
-    (edsl-emit
+  (let* ((sky (hash-ref found "sky"))
+         (fog (hash-ref found "fog"))
+         (road (hash-ref found "road"))
+         (curb (hash-ref found "curb"))
+         (ground (hash-ref found "ground"))
+         (pamt (hash-ref found "pamt"))
+         (sid (modulo seed 9000))
+         (new-sky (list (edsl-nudge-wide (car sky) sid)
+                        (edsl-nudge-wide (car (cdr sky)) (+ sid 1))
+                        (edsl-nudge-wide (car (cdr (cdr sky))) (+ sid 2))
+                        (edsl-nudge-wide (car (cdr (cdr (cdr sky)))) (+ sid 3))
+                        (edsl-nudge-wide (car (cdr (cdr (cdr (cdr sky))))) (+ sid 4))
+                        (edsl-nudge-wide (car (cdr (cdr (cdr (cdr (cdr sky)))))) (+ sid 5))))
+         (new-fog (list (edsl-nudge-wide (car fog) (+ sid 6))
+                        (edsl-nudge-wide (car (cdr fog)) (+ sid 7))
+                        (edsl-nudge-wide (car (cdr (cdr fog))) (+ sid 8))
+                        (edsl-clamp (+ (car (cdr (cdr (cdr fog)))) (* (- (modulo sid 5) 2) 0.04)) 0.08 0.32)))
+         (new-road (list (edsl-nudge-wide (car road) (+ sid 9))
+                         (edsl-nudge-wide (car (cdr road)) (+ sid 10))
+                         (edsl-nudge-wide (car (cdr (cdr road))) (+ sid 11))))
+         (new-curb (list (edsl-nudge-wide (car curb) (+ sid 15))
+                         (edsl-nudge-wide (car (cdr curb)) (+ sid 16))
+                         (edsl-nudge-wide (car (cdr (cdr curb))) (+ sid 17))))
+         (new-ground (list (edsl-nudge-wide (car ground) (+ sid 12))
+                           (edsl-nudge-wide (car (cdr ground)) (+ sid 13))
+                           (edsl-nudge-wide (car (cdr (cdr ground))) (+ sid 14))))
+         (new-light (edsl-clamp (+ (hash-ref found "light") (* (- (modulo (+ sid 1) 5) 2) 0.06)) 0.50 1.0))
+         (new-mood (edsl-clamp (+ (hash-ref found "mood") (* (- (modulo (+ sid 3) 5) 2) 0.10)) 0.08 0.98))
+         (new-props (edsl-mix-props (hash-ref found "props") (hash-ref found "props") pamt sid)))
+    (edsl-backoff
+      found
       (string-append "evo-" (edsl-int sid))
-      (list (edsl-nudge (car sky) sid)
-            (edsl-nudge (car (cdr sky)) (+ sid 1))
-            (edsl-nudge (car (cdr (cdr sky))) (+ sid 2))
-            (edsl-nudge (car (cdr (cdr (cdr sky)))) (+ sid 3))
-            (edsl-nudge (car (cdr (cdr (cdr (cdr sky))))) (+ sid 4))
-            (edsl-nudge (car (cdr (cdr (cdr (cdr (cdr sky)))))) (+ sid 5)))
-      (list (edsl-nudge (car fog) (+ sid 6))
-            (edsl-nudge (car (cdr fog)) (+ sid 7))
-            (edsl-nudge (car (cdr (cdr fog))) (+ sid 8))
-            (edsl-clamp (car (cdr (cdr (cdr fog)))) 0.08 0.32))
-      (hash-ref found "body")
-      (list (edsl-nudge (car road) (+ sid 9))
-            (edsl-nudge (car (cdr road)) (+ sid 10))
-            (edsl-nudge (car (cdr (cdr road))) (+ sid 11)))
-      curb
-      (list (edsl-nudge (car ground) (+ sid 12))
-            (edsl-nudge (car (cdr ground)) (+ sid 13))
-            (edsl-nudge (car (cdr (cdr ground))) (+ sid 14)))
-      (hash-ref found "surface")
-      (hash-ref found "light")
-      (hash-ref found "mood")
+      new-sky
+      new-fog
+      (edsl-next-body (hash-ref found "body") (+ sid 2))
+      new-road
+      new-curb
+      new-ground
+      (edsl-next-surface (hash-ref found "surface") (+ sid 1))
+      new-light
+      new-mood
       (edsl-next-part (hash-ref found "particles") sid)
-      (hash-ref found "pamt")
-      (hash-ref found "props")
-      "mix")))
+      pamt
+      new-props)))
 
-; Recombine two kept forms, then one PSO step on light, fog, and
-; density and one ant step on particle, surface, and props. Fitness is
-; edsl-check plus a nudge toward a combination the pool does not already
-; hold. The winner is still one form string. The caller records a single
-; evo:trial. A miss falls back to a particle swap on the first form.
+; Recombine two kept forms, then one 7D PSO step across sky, fog, palette,
+; light, mood, and density and one 7-op ant step across sky, fog, palette,
+; body-mood, props-mix, surface, and particles. Fitness rewards visual
+; divergence while keeping edsl-check strict.
 (define (edsl-evolve pool seed)
   (let ((n (edsl-len pool)))
     (if (< n 1)
@@ -1269,14 +1487,14 @@
                    (seen (edsl-seen pool))
                    (score-of (lambda (text) (edsl-fit (edsl-check text) a b seen)))
                    (slot (edsl-better mixed (score-of mixed) #f -1.0))
-                   (ind (evolve-pso seed 3 4
+                   (ind (evolve-pso seed EDSL-PSO-DIM 4
                                     (lambda (knob) (score-of (edsl-knob base id knob)))))
                    (pso-text (if (pair? ind) (edsl-knob base id ind) #f))
                    (slot2 (edsl-better pso-text
                                        (if (string? pso-text) (score-of pso-text) 0.0)
                                        (car slot) (car (cdr slot))))
                    (op (evolve-ant (+ seed 17)
-                                   (list "hold" "particles" "surface" "props")
+                                   edsl-ant-ops
                                    (lambda (name)
                                      (score-of (edsl-apply-op base b id name seed)))))
                    (ant-text (if (string? op) (edsl-apply-op base b id op seed) #f))
@@ -1309,7 +1527,7 @@
       (list #t #f)
       (list #f (hash "pool" pool "seed" seed "n" n "phase" "a"
                      "seen" (list) "si" 0 "scored" (list) "pgen" 0
-                     "ops" (list "hold" "particles" "surface" "props"))))))
+                     "ops" edsl-ant-ops)))))
 
 (define (edsl-pso-fit job knob)
   (let ((score-of (hash-ref job "score" (lambda (t) 0.0)))
@@ -1404,7 +1622,7 @@
               (mixed (hash-ref job "mixed" ""))
               (score-of (lambda (text) (edsl-fit (edsl-check text) a b seen)))
               (slot (edsl-better mixed (score-of mixed) #f -1.0)))
-         (edsl-pso-init seed 3 4)
+         (edsl-pso-init seed EDSL-PSO-DIM 4)
          (list #f (hash-set (hash-set (hash-set (hash-set job "score" score-of)
                                                "slot" slot)
                                       "scored" (list))
