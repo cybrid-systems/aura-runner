@@ -267,10 +267,45 @@ export function createInput(el, opts) {
   el.addEventListener("touchend", (e) => endTouch(e, false), { passive: true });
   el.addEventListener("touchcancel", (e) => endTouch(e, true), { passive: true });
 
+  function firstPad(pads) {
+    if (!pads) return null;
+    for (let i = 0; i < pads.length; i++) {
+      if (pads[i]) return pads[i];
+    }
+    return null;
+  }
+
+  const hasPadEvents = typeof window !== "undefined" && "ongamepadconnected" in window;
+  let padConnected = !hasPadEvents || !!(
+    typeof navigator !== "undefined" &&
+    navigator.getGamepads &&
+    firstPad(navigator.getGamepads())
+  );
+
+  if (hasPadEvents && window.addEventListener) {
+    window.addEventListener("gamepadconnected", () => {
+      padConnected = true;
+    });
+    window.addEventListener("gamepaddisconnected", () => {
+      const pads = typeof navigator !== "undefined" && navigator.getGamepads ? navigator.getGamepads() : null;
+      padConnected = !!firstPad(pads);
+      if (!padConnected) {
+        padPrev = null;
+        padJump = 0;
+      }
+    });
+  }
+
   function pollPad() {
-    const pads = navigator.getGamepads ? navigator.getGamepads() : [];
-    const p = pads && pads[0];
-    if (!p) return;
+    if (hasPadEvents && !padConnected) return;
+    const pads = typeof navigator !== "undefined" && navigator.getGamepads ? navigator.getGamepads() : null;
+    const p = firstPad(pads);
+    if (!p) {
+      if (hasPadEvents) padConnected = false;
+      padPrev = null;
+      padJump = 0;
+      return;
+    }
     const read = samplePad(padPrev, p);
     padPrev = read.prev;
     const now = performance.now();

@@ -79,7 +79,7 @@ export function watchLongTasks(win, onEntry) {
 
 export function formatPerf(snapshot) {
   if (!snapshot) return "perf —";
-  const f = snapshot.frame || {};
+  const f = snapshot.frame || snapshot.frames || {};
   const s = snapshot.stages || {};
   const pct = (v) => (100 * (Number(v) || 0)).toFixed(1) + "%";
   const ms = (v) => (Number(v) || 0).toFixed(1);

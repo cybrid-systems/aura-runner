@@ -1,6 +1,6 @@
 import { DT, bodyLane, clearVarJump, makePlayer, praiseClear, pressJump, pressLane, pressSlide, rulesOf, step, useKernel } from "./sim.mjs";
 import { loadKernel } from "./kernel.mjs";
-import { gradeForPace, paceOnGrade } from "./road.mjs";
+import { gradeForPace, invalidateRoadIndex, paceOnGrade } from "./road.mjs";
 import { applyParamTable } from "./paramtable.mjs";
 import { applyPrototypes } from "./prototypes.mjs";
 import { shaderStats } from "./post.mjs";
@@ -963,6 +963,7 @@ function addChunk(msg) {
     pieces.push(copy);
     fresh.push(copy);
   }
+  invalidateRoadIndex(pieces);
   if (feverEnabled) stampCoinLines(fresh);
 }
 
@@ -975,6 +976,7 @@ function prune() {
       if (q[0] !== 0 && q[1] + q[2] >= z) pieces[w++] = q;
     }
     pieces.length = w;
+    invalidateRoadIndex(pieces);
     return;
   }
   const next = [];
@@ -2127,6 +2129,7 @@ function perfSnapshot() {
   };
   return snapshot;
 }
+let lastPerfPaint = 0;
 function paintPerf() {
   if (!perfEl) return;
   perfEl.hidden = false;
@@ -3100,7 +3103,7 @@ function frame(now) {
   syncRecord();
   paintMeter();
   if (showStats && frameN % 20 === 0) paintStats();
-  if (perfMode && frameN % 15 === 0) paintPerf();
+  if (perfMode && (lastPerfPaint === 0 || now - lastPerfPaint >= 500)) { lastPerfPaint = now; paintPerf(); }
   if (frameN % 30 === 0) paintQuality();
   if (benchMode && frameN === 180) finishBench();
   takeoffFrame = false;
@@ -3904,7 +3907,7 @@ window.addEventListener("keydown", (e) => {
 
 paintLaws();
 if (renderer) renderer.resize();
-window.addEventListener("resize", () => renderer && renderer.resize());
+window.addEventListener("resize", () => renderer && renderer.resize(true));
 let songSkips = 0;
 function requestSongSkip(text) {
   if (!mentionsSong(text)) return;
