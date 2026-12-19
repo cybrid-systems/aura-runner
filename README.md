@@ -124,7 +124,7 @@ The synthesized tune is a `(tune ...)` form in [`lib/music.aura`](lib/music.aura
 
 ## Picture
 
-WebGL2 quality starts on Auto/Low and moves to Medium or High when frames stay in budget ([`lib/quality.aura`](lib/quality.aura)). Higher tiers add shadows, bloom, tonemapping, grade, reflections, and speed effects. Pick Auto, Low, Medium, or High in the corner; the browser remembers it. Without WebGL2 the page draws a flat garden.
+WebGL2 quality starts on Auto/Low and moves to Medium or High when frames stay in budget ([`lib/quality.aura`](lib/quality.aura)). Higher tiers add shadows, bloom, tonemapping, grade, reflections, and speed effects. Pick Auto, Low, Medium, or High in the corner; the browser remembers it. Medium and High use the display's native pixel ratio up to 3x, while Low stays at 2x; an explicit tier keeps that ratio. Without WebGL2 the page draws a flat garden.
 
 ## Layout
 

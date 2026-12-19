@@ -25,8 +25,8 @@ export const POLICY_TEXT = `(quality lumen
   (start low)
   (software-cap low)
   (reduced-auto low)
-  (dpr-medium 2)
-  (dpr-high 2)
+  (dpr-medium 3)
+  (dpr-high 3)
   (shadow-medium 256)
   (shadow-high 1024)
   (bloom-medium 0.12)
@@ -264,43 +264,56 @@ export function gapLimit(policy, refreshHz) {
   return (1000 / hz) * slack;
 }
 
-// Low's cap is the floor. Medium and High may match it or go higher, and
-// a software or slow-frame cap still applies to every tier.
+// Low stays at most 2x so 3x phones keep a cheap tier. Medium and High
+// may go to their policy DPR (3x on a native 3x screen), while a
+// software or slow-frame cap still applies to every tier.
 export function resolutionScale(tier, deviceDpr, baseCap, policy) {
   const use = policy || DEFAULT_POLICY;
   const device = deviceDpr > 0 ? deviceDpr : 1;
   const base = baseCap > 0 ? baseCap : device;
-  const low = Math.min(device, base);
-  const want = tier === "high" ? use.dprHigh : tier === "medium" ? use.dprMedium : low;
-  const raised = Math.max(low, Number(want) || low);
-  return Math.min(device, base, raised);
+  const cap = Math.min(device, base);
+  if (tier === "high") return Math.min(cap, Math.max(2, Number(use.dprHigh) || 2));
+  if (tier === "medium") return Math.min(cap, Math.max(1, Number(use.dprMedium) || 1));
+  return Math.min(cap, 2);
 }
 
 // The page caps a gap at 50 ms. A sample at or above this is that stall,
 // not the cost of the pixels, so it does not vote the buffer down.
 export const DPR_STALL_MS = 49;
 
-// Framebuffer cap. A late window (slower than a 60 Hz refresh) drops 2×
-// to 1×. A window that is back on that refresh may restore 2× once.
-// The second drop stays at 1× so a machine that cannot hold the pixels
-// does not flicker. Quiet used to demand a median under 6 ms, which a
-// 60 Hz or 120 Hz panel never reports, so one hitch left the picture
-// stretched for the rest of the page.
-export function nextDprCap(cap, drops, calm, p50, p95) {
-  const late = p50 > 18 && p95 > 22;
-  const quiet = p50 < 18 && p95 < 22;
-  let nextCap = cap > 1 ? 2 : 1;
+// Framebuffer cap. On a 3x screen a late window steps 3x to 2x first,
+// then to 1x; on a 2x screen it drops 2x to 1x. A window whose median is
+// back on the 60 Hz refresh can climb back (2x recovers after two calm
+// windows, 3x after two more), while the second drop at 2x stays at 1x
+// so a machine that cannot hold the pixels does not flicker. Quiet used
+// to demand a median under 6 ms, which a 60 Hz or 120 Hz panel never
+// reports, so one hitch left the picture stretched for the rest of the
+// page. Recovery only checks the median: a few jitter frames on a 60 Hz
+// panel should not block a sharper buffer.
+export function nextDprCap(cap, drops, calm, p50, p95, ceiling = 2) {
+  const top = ceiling > 2 ? 3 : 2;
+  let nextCap = Math.max(1, Math.min(top, cap > 0 ? cap : 1));
   let nextDrops = drops > 0 ? (drops | 0) : 0;
   let nextCalm = calm > 0 ? (calm | 0) : 0;
+  const late = p50 > 18 && p95 > 22;
+  const quiet = p50 < 18;
   if (nextCap > 1) {
     if (late) {
-      nextCap = 1;
+      nextCap = nextCap > 2 ? 2 : 1;
       nextDrops += 1;
+      nextCalm = 0;
+    } else if (top > 2 && nextCap < top && quiet) {
+      nextCalm += 1;
+      if (nextCalm >= 2) {
+        nextCap += 1;
+        nextCalm = 0;
+      }
+    } else if (!quiet) {
       nextCalm = 0;
     }
     return { cap: nextCap, drops: nextDrops, calm: nextCalm };
   }
-  if (nextDrops >= 2) return { cap: 1, drops: nextDrops, calm: nextCalm };
+  if (top > 2 ? nextDrops >= 4 : nextDrops >= 2) return { cap: 1, drops: nextDrops, calm: nextCalm };
   if (quiet) nextCalm += 1;
   else nextCalm = 0;
   if (nextCalm >= 2) {

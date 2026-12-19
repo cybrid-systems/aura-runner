@@ -2281,9 +2281,18 @@ export function createRenderer(canvas, hooks) {
     ? `${gl.getParameter(gpuInfo.UNMASKED_VENDOR_WEBGL) || ""} ${gl.getParameter(gpuInfo.UNMASKED_RENDERER_WEBGL) || ""}`
     : "";
   const software = softwareFromRenderer(gpuName);
-  let dprCap = software ? 1 : 2;
+  const readDeviceDpr = () => (typeof window !== "undefined" && window.devicePixelRatio) || 1;
+  const dprCeiling = () => (software ? 1 : Math.max(2, Math.min(3, readDeviceDpr())));
+  let deviceSeenDpr = readDeviceDpr();
+  let dprCap = dprCeiling();
   let dprDrops = 0;
   let dprCalm = 0;
+  function resetDpr() {
+    deviceSeenDpr = readDeviceDpr();
+    dprCap = dprCeiling();
+    dprDrops = 0;
+    dprCalm = 0;
+  }
   const msaa = gl.getParameter(gl.SAMPLES) || 0;
   const maxTex = gl.getParameter(gl.MAX_TEXTURE_SIZE) || 0;
   let floatFb = false;
@@ -2735,7 +2744,11 @@ export function createRenderer(canvas, hooks) {
   const resizeCtrl = createCanvasResize(
     canvas,
     gl,
-    () => resolutionScale(quality.tier, (typeof window !== "undefined" && window.devicePixelRatio) || 1, dprCap, quality.policy),
+    () => {
+      const device = readDeviceDpr();
+      if (device !== deviceSeenDpr) resetDpr();
+      return resolutionScale(quality.tier, device, dprCap, quality.policy);
+    },
     (nw, nh) => { w = nw; h = nh; },
   );
   function resize(force = false) {
@@ -2748,7 +2761,7 @@ export function createRenderer(canvas, hooks) {
   // down. Samples at the 50 ms gap cap are stalls and do not vote.
   const dprScratch = new Float64Array(1024);
   function noteFrameTime(buf, count) {
-    if (software || !buf) return;
+    if (software || !buf || quality.mode !== "auto") return;
     const n = Math.min(count | 0, buf.length);
     if (n < 120) return;
     let kept = 0;
@@ -2761,7 +2774,7 @@ export function createRenderer(canvas, hooks) {
     copy.sort();
     const p50 = copy[Math.floor(0.5 * (copy.length - 1))];
     const p95 = copy[Math.min(copy.length - 1, Math.floor(0.95 * (copy.length - 1)))];
-    const step = nextDprCap(dprCap, dprDrops, dprCalm, p50, p95);
+    const step = nextDprCap(dprCap, dprDrops, dprCalm, p50, p95, dprCeiling());
     dprCap = step.cap;
     dprDrops = step.drops;
     dprCalm = step.calm;
@@ -5590,7 +5603,7 @@ export function createRenderer(canvas, hooks) {
     frame,
     timing,
     noteFrameTime,
-    setQualityMode(mode) { setMode(quality, mode, performance.now()); },
+    setQualityMode(mode) { resetDpr(); setMode(quality, mode, performance.now()); },
     setReduced(v) { noteReduced(quality, v, performance.now()); },
     setVisible(v) { noteVisibility(quality, v, performance.now()); },
     qualitySnapshot,

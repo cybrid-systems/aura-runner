@@ -65,6 +65,7 @@ assert(softwareFromRenderer("WARP") === true, "warp");
 assert(DEFAULT_POLICY.gapSlack >= 1.5, "a miss is a dropped refresh");
 assert(DEFAULT_POLICY.repromoteMs >= 60000, "a dropped tier stays down");
 assert(DEFAULT_POLICY.dprMedium >= 2 && DEFAULT_POLICY.dprHigh >= DEFAULT_POLICY.dprMedium, "policy dpr is monotonic");
+assert(DEFAULT_POLICY.dprHigh >= 3, "high can run at a native 3x buffer");
 assert(10.3 < gapLimit(DEFAULT_POLICY, 120), "120 Hz jitter is inside the budget");
 assert(16.7 >= gapLimit(DEFAULT_POLICY, 120), "a missed 120 Hz vsync is outside the budget");
 
@@ -332,6 +333,10 @@ for (const row of [scales(1, 2), scales(2, 2), scales(3, 2), scales(2, 1)]) {
 }
 const retina = scales(2, 2);
 assert(retina[0] === 2 && retina[1] === 2 && retina[2] === 2, "medium keeps the retina buffer " + retina.join(","));
+const hidpi = scales(3, 3);
+assert(hidpi[0] === 2 && hidpi[1] === 3 && hidpi[2] === 3, "a native 3x screen stays sharp " + hidpi.join(","));
+const lowHidpi = scales(3, 2);
+assert(lowHidpi[0] === 2 && lowHidpi[1] === 2 && lowHidpi[2] === 2, "a slow 3x screen still shares the 2x cap " + lowHidpi.join(","));
 assert(scales(2, 1).every((v) => v === 1), "software stays at 1x on every tier");
 const renderSrc = readFileSync(new URL("../web/render.mjs", import.meta.url), "utf8");
 const qualitySrc = readFileSync(new URL("../web/quality.mjs", import.meta.url), "utf8");
@@ -355,6 +360,12 @@ assert(pixel.cap === 1 && pixel.drops === 2, "the return can drop again");
 pixel = nextDprCap(1, 2, 5, 8.3, 10);
 pixel = nextDprCap(pixel.cap, pixel.drops, pixel.calm, 8.3, 10);
 assert(pixel.cap === 1, "the second drop stays down");
+pixel = nextDprCap(1, 1, 1, 16.7, 30);
+assert(pixel.cap === 2 && pixel.drops === 1, "60 Hz jitter does not block a sharp buffer");
+pixel = nextDprCap(3, 0, 0, 30, 40, 3);
+assert(pixel.cap === 2 && pixel.drops === 1, "a late 3x window steps down to 2x first");
+pixel = nextDprCap(2, 1, 1, 16.7, 30, 3);
+assert(pixel.cap === 3 && pixel.drops === 1, "a quiet 3x screen climbs back to native");
 
 const mem = {
   bag: new Map(),
