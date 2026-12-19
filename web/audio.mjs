@@ -649,7 +649,7 @@ export function createAudio() {
   }
   function pop() { tone(180, 0.09, "sine", 0.4); tone(520, 0.12, "triangle", 0.28); }
   function portalFall() {
-    if (!canPlaySfx()) return;
+    if (!ctx || muted) return;
     const now = ctx.currentTime;
     const osc = ctx.createOscillator();
     const g = ctx.createGain();
@@ -660,13 +660,13 @@ export function createAudio() {
     g.gain.linearRampToValueAtTime(0.18, now + 0.03);
     g.gain.exponentialRampToValueAtTime(0.001, now + 0.46);
     osc.connect(g);
-    g.connect(sfxGain);
+    g.connect(master);
     osc.start(now);
     osc.stop(now + 0.48);
   }
 
   function portalEmerge() {
-    if (!canPlaySfx()) return;
+    if (!ctx || muted) return;
     const now = ctx.currentTime;
     const notes = [392, 523.25, 659.25, 783.99];
     for (let i = 0; i < notes.length; i++) {
@@ -679,7 +679,7 @@ export function createAudio() {
       g.gain.linearRampToValueAtTime(0.11, t0 + 0.03);
       g.gain.exponentialRampToValueAtTime(0.001, t0 + 0.34);
       osc.connect(g);
-      g.connect(sfxGain);
+      g.connect(master);
       osc.start(t0);
       osc.stop(t0 + 0.36);
     }

@@ -140,6 +140,7 @@ jobs:
           node --check scripts/check-feel-polish.mjs
           node --check scripts/check-wish-edsl.mjs
           node --check scripts/check-otherworld.mjs
+          node --check scripts/check-stall-coins.mjs
       - name: Physics parity with the Aura golden
         run: node scripts/check-sim.mjs
       - name: Feel table, tune rollback, and the twin trace
@@ -246,6 +247,8 @@ jobs:
         run: node scripts/check-wish-edsl.mjs
       - name: Otherworld differentiated physics, return buffs, and world-exclusive tunes
         run: node scripts/check-otherworld.mjs
+      - name: Portal sounds, portal stall, and coins past the law plaza
+        run: node scripts/check-stall-coins.mjs
       - name: Rebind refusal falls back to set-code
         run: node scripts/check-setcode.mjs
       - name: A quiet client keeps the run

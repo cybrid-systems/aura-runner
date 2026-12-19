@@ -4064,17 +4064,21 @@
   (and evolver-on
        (or (= law-phase 1) (= law-phase 2))
        (> level-x1 level-x0)
-       (> x1 (law-plaza-start))))
+       (> x1 (law-plaza-start))
+       ; 广场只属于本关终点前的一段。视野前方会提前生成下一关的
+       ; chunk，它们不能被清空，否则过关后很长一段路上金币和障碍都没了。
+       (< x0 level-x1)))
 
 (define (law-plaza-pieces pieces x0 x1)
   (let* ((cut (law-plaza-start))
          (kept (let loop ((xs pieces) (out (list)))
                  (if (or (not (pair? xs)) (null? xs))
                    (reverse out)
-                   (if (< (piece-x (car xs)) cut)
+                   (if (or (< (piece-x (car xs)) cut)
+                           (>= (piece-x (car xs)) level-x1))
                      (loop (cdr xs) (cons (car xs) out))
                      (loop (cdr xs) out))))))
-    (append kept (list (piece 1.0 cut (max 0.1 (- x1 cut)) 0.45 0.0)))))
+    (append kept (list (piece 1.0 cut (max 0.1 (- (min x1 level-x1) cut)) 0.45 0.0)))))
 
 (define (law-gap-now)
   (let ((raw (try (getenv "LUMEN_LAW_EVERY") (catch (e) ""))))
@@ -7747,19 +7751,17 @@
         (consider-edsl! preset (edsl-say target lang) #t #t)
         ; 应用异世界差异化物理法则（或返回主世界时恢复基线物理）
         (if (hash? ph)
-          (let* ((g-v (hash-ref ph "gravity" g-now))
-                 (j-v (hash-ref ph "jump" jump-now))
-                 (cand-rules (hash-set (hash-set (law-base-rules) "g" g-v) "jump" j-v))
-                 (laid (layout-form (pattern-form seed next-id band) cand-rules)))
-            (if (autopilot-clear? (hash-ref laid "pieces") cand-rules)
-              (begin
-                (set! g-now g-v)
-                (set! jump-now j-v)
-                (set! published-g g-now)
-                (set! published-jump jump-now)
-                (set! tick-rules #f)
-                (set! rules-dirty #t))
-              #f))
+          ; 预设的异世界物理已由 edsl-check 限定在可达范围内。这里不再
+          ; 同步 layout + autopilot 预演：那一步在切换世界的消息里阻塞
+          ; 读循环约 1.8s，画面会停住。
+          (let ((g-v (hash-ref ph "gravity" g-now))
+                (j-v (hash-ref ph "jump" jump-now)))
+            (set! g-now g-v)
+            (set! jump-now j-v)
+            (set! published-g g-now)
+            (set! published-jump jump-now)
+            (set! tick-rules #f)
+            (set! rules-dirty #t))
           (let ((base (law-active-compose (law-base-rules) law-active)))
             (set! g-now (hash-ref base "g" g-now))
             (set! jump-now (hash-ref base "jump" jump-now))
