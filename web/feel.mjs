@@ -366,8 +366,9 @@ function juiceOn(on) {
 
 // A second hit while a freeze is running does not extend it.
 // light / medium / heavy are success pauses, counted in sim steps and
-// capped at 200 ms. slow is the gate and combo-cap highlight, capped
-// at 400 ms. Neither changes the hurt pause or the rare pickup pause.
+// capped at 200 ms. Light defaults to 0 so an ordinary coin does not
+// pause the run. slow is the gate and combo-cap highlight, capped at
+// 400 ms. Neither changes the hurt pause or the rare pickup pause.
 export function armFreeze(left, kind, on) {
   const enable = juiceOn(on);
   let want = 0;

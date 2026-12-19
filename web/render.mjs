@@ -5077,7 +5077,7 @@ export function createRenderer(canvas, hooks) {
         const fade = 1 - t / (trailN + 1);
         const s = 0.12 * fade;
         const puff = spot(-0.45 - t * (0.28 + speed * 0.02), lean * 0.1 * t);
-        push(puff.x, floorDraw + 0.35 + fade * 0.15, puff.z, s, s, s, capeShape, capeRgb, 0.15, 0.35 + fade * 0.5);
+        push(puff.x, heroY + 0.35 + fade * 0.15, puff.z, s, s, s, capeShape, capeRgb, 0.15, 0.35 + fade * 0.5);
       }
       if (usePost && !reduced) {
         const extra = activeProfile.trail | 0;
@@ -5091,7 +5091,7 @@ export function createRenderer(canvas, hooks) {
           const emit0 = highTrail ? (0.55 + fade * 0.4) * (0.8 + speedK * 0.85 + combo * 0.06) : 0.55 + fade * 0.4;
           const emit = feverTrailEmit(emit0, !!st.fever);
           const depth = highTrail ? (0.34 * fade + 0.12) * (1 + speedK * 0.7) : 0.34 * fade + 0.12;
-          push(ribbon.x, floorDraw + 0.28 + fade * 0.22, ribbon.z, 0.05, 0.04 + fade * 0.06, depth, 0, capeRgb, 0.18, emit, feet.psi);
+          push(ribbon.x, heroY + 0.28 + fade * 0.22, ribbon.z, 0.05, 0.04 + fade * 0.06, depth, 0, capeRgb, 0.18, emit, feet.psi);
         }
       }
       }

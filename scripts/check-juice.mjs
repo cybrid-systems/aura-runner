@@ -260,6 +260,7 @@ assert(heavy.steps <= 12, "heavy hit stop can pass 12 steps");
 const slowSteps = Math.round(feelNum("slow-steps"));
 assert(slowSteps <= 24 && slowSteps / 60 <= 0.4 + 1e-9, "slow motion is past 400 ms");
 assert(armFreeze(0, "slow") > armFreeze(0, "heavy"), "the slow window is not longer than the heavy pause");
+assert(armFreeze(0, "light") === 0, "an ordinary coin pauses the run");
 
 const reducedMask = feedbackMask({ tier: "high", reduced: true });
 assert(!reducedMask.shake && !reducedMask.zoom && !reducedMask.slow && !reducedMask.vignette, "reduced motion still moves");

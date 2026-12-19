@@ -53,7 +53,7 @@ export const FEEL_TEXT = `(feel
 (lane-omega-high present 10 4 16 per-s tuned)
 (lane-omega-low present 8 4 16 per-s tuned)
 (lane-zeta present 0.9 0.4 1.4 ul tuned)
-(grade-light-stop present 3 0 12 step tuned)
+(grade-light-stop present 0 0 12 step tuned)
 (grade-medium-stop present 5 0 12 step tuned)
 (grade-heavy-stop present 8 0 12 step tuned)
 (grade-light-trauma present 0.04 0 1 ul tuned)
