@@ -55,6 +55,10 @@
   "(biome lava-canyon (label Lava-Canyon) (sky 0.42 0.16 0.18 0.86 0.40 0.22) (fog 0.55 0.28 0.22 0.18) (body sun) (road 0.70 0.42 0.28) (curb 0.42 0.24 0.16) (ground 0.22 0.16 0.16) (surface lava) (light 0.78) (mood 0.84) (particles embers 0.36) (props (rock 0.32 1.05) (arch 0.18 0.95)) (recipe mix))")
 (define edsl-ice
   "(biome aurora-ice (label Aurora-Ice) (sky 0.16 0.28 0.48 0.62 0.86 0.78) (fog 0.70 0.86 0.92 0.16) (body aurora) (road 0.72 0.84 0.92) (curb 0.55 0.72 0.84) (ground 0.28 0.42 0.62) (surface ice) (light 0.78) (mood 0.28) (particles snow 0.30) (props (crystal 0.30 1.15) (ring 0.12 0.85) (pine 0.10 0.95)) (recipe mix))")
+(define edsl-halloween
+  "(biome halloween (label Halloween) (sky 0.12 0.06 0.20 0.55 0.24 0.10) (fog 0.32 0.16 0.36 0.20) (body moon) (road 0.46 0.30 0.52) (curb 0.95 0.52 0.12) (ground 0.16 0.12 0.20) (surface dust) (light 0.74) (mood 0.30) (particles embers 0.26) (props (bush 0.30 1.05) (cypress 0.28 1.20) (arch 0.12 1.00)) (recipe mix))")
+(define edsl-christmas
+  "(biome christmas (label Christmas) (sky 0.10 0.16 0.36 0.62 0.18 0.22) (fog 0.82 0.88 0.96 0.16) (body moon) (road 0.74 0.84 0.93) (curb 0.74 0.16 0.18) (ground 0.24 0.40 0.58) (surface ice) (light 0.80) (mood 0.55) (particles snow 0.42) (props (pine 0.36 1.25) (crystal 0.10 0.80)) (recipe mix))")
 (define edsl-candy
   "(biome candy-clouds (label Candy-Clouds) (sky 0.95 0.72 0.88 0.99 0.86 0.94) (fog 0.98 0.86 0.92 0.16) (body sun) (road 0.96 0.55 0.72) (curb 0.92 0.42 0.58) (ground 0.30 0.62 0.42) (surface cloud) (light 0.90) (mood 0.70) (particles sparkles 0.34) (props (arch 0.22 1.00) (ring 0.16 0.90) (mushroom 0.10 0.85)) (recipe mix))")
 (define edsl-coral
@@ -192,6 +196,8 @@
     ((string=? name "coast") edsl-coast)
     ((string=? name "lava-canyon") edsl-lava)
     ((string=? name "aurora-ice") edsl-ice)
+    ((string=? name "christmas") edsl-christmas)
+    ((string=? name "halloween") edsl-halloween)
     ((string=? name "candy-clouds") edsl-candy)
     ((string=? name "coral-reef") edsl-coral)
     ((string=? name "cyber-rain") edsl-cyber)
@@ -397,6 +403,8 @@
     ((string=? id "coast") "海边")
     ((string=? id "lava-canyon") "火山峡谷")
     ((string=? id "aurora-ice") "极光冰原")
+    ((string=? id "christmas") "圣诞小镇")
+    ((string=? id "halloween") "万圣节")
     ((string=? id "candy-clouds") "糖果云")
     ((string=? id "coral-reef") "珊瑚礁")
     ((string=? id "cyber-rain") "赛博雨")
@@ -1094,6 +1102,10 @@
              (edsl-word? low "volcano")
              (edsl-word? low "lava"))
          "lava-canyon")
+        ((or (string-contains? text "圣诞")
+             (edsl-word? low "christmas")
+             (edsl-word? low "xmas"))
+         "christmas")
         ((or (string-contains? text "极光")
              (string-contains? text "冰原")
              (string-contains? text "冰宫")
@@ -2153,11 +2165,63 @@
 
 ; A named place comes back unchanged. Anything else is a legal world
 ; whose colours follow the sentence, stable for that same sentence.
+
+; Offline style wishes name weather or a look the hash does not keep.
+; Overlay the named weather, and pick a base that already looks like
+; the named style, so 下雪 / 赛博 / 万圣节 are visible without a model.
+(define (edsl-has-any? text words)
+  (let loop ((ws words))
+    (if (null? ws)
+      #f
+      (if (string-contains? text (car ws))
+        #t
+        (loop (cdr ws))))))
+
+(define (edsl-weather text)
+  (if (not (string? text))
+    #f
+    (let ((low (string-downcase text)))
+      (cond
+        ((or (edsl-has-any? text (list "雪" "暴雪")) (edsl-has-any? low (list "snow" "blizzard"))) "snow")
+        ((or (edsl-has-any? text (list "雨")) (edsl-has-any? low (list "rain"))) "rain")
+        ((or (edsl-has-any? text (list "火星" "余烬" "火山灰")) (edsl-has-any? low (list "ember" "embers"))) "embers")
+        (else #f)))))
+
+(define (edsl-style-base text)
+  (if (not (string? text))
+    #f
+    (let ((low (string-downcase text)))
+      (cond
+        ((or (edsl-has-any? text (list "赛博" "朋克" "霓虹"))
+             (edsl-has-any? low (list "cyber" "punk" "neon")))
+         (edsl-preset "cyber-rain"))
+        ((or (edsl-has-any? text (list "万圣" "南瓜" "幽灵"))
+             (edsl-has-any? low (list "halloween" "pumpkin")))
+         (edsl-preset "halloween"))
+        ((or (edsl-has-any? text (list "雪" "冰雪" "冬天" "冬季"))
+             (edsl-has-any? low (list "snow" "winter" "blizzard")))
+         (edsl-preset "aurora-ice"))
+        (else #f)))))
+
+(define (edsl-style-world text pool)
+  (let* ((base0 (edsl-style-base text))
+         (weather (edsl-weather text))
+         (base (if (string? base0) base0 (edsl-hash-world (if (string? text) text "") pool))))
+    (if (not (string? weather))
+      (if (string? base0) base0 #f)
+      (let ((painted (if (string? base) (edsl-with-particles base weather (if (string=? weather "snow") 0.42 0.30)) #f)))
+        (if (and (string? painted) (edsl-checked painted))
+          painted
+          (if (string? base0) base0 #f))))))
+
 (define (edsl-offline text pool)
   (let ((shaped (edsl-free-form text)))
     (if (string? shaped)
       shaped
-      (edsl-hash-world (if (string? text) text "") pool))))
+      (let ((styled (edsl-style-world text pool)))
+        (if (string? styled)
+          styled
+          (edsl-hash-world (if (string? text) text "") pool))))))
 
 (define (edsl-warm? found)
   (let ((g (hash-ref found "ground"))

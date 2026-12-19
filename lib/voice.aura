@@ -150,11 +150,14 @@
 
 (define (voice-speed-ask? text low)
   (or (voice-has? text "快点") (voice-has? text "加速") (voice-has? text "跑快")
-      (voice-has? text "更快") (voice-word? low "faster")))
+      (voice-has? text "快一点") (voice-has? text "快一些") (voice-has? text "快些")
+      (voice-has? text "更快") (voice-word? low "faster")
+      (voice-word? low "speed up") (voice-word? low "quicker")))
 
 (define (voice-slow-ask? text low)
   (or (voice-has? text "慢点") (voice-has? text "减速") (voice-has? text "更慢")
-      (voice-has? text "慢一") (voice-word? low "slower")))
+      (voice-has? text "慢一") (voice-has? text "慢一些") (voice-has? text "慢些")
+      (voice-word? low "slower") (voice-word? low "slow down")))
 
 (define (voice-hard-ask? text low)
   (or (voice-has? text "难一点") (voice-has? text "更难") (voice-has? text "难度高")
@@ -163,6 +166,33 @@
 (define (voice-easy-ask? text low)
   (or (voice-has? text "简单一点") (voice-has? text "更简单") (voice-has? text "容易一点")
       (voice-has? text "难度低") (voice-word? low "easier")))
+
+; 多一点陷阱 / 多些障碍 / more traps: a road wish, not a new world.
+; Without this the sentence fell through to the hashed world path and
+; only recoloured the sky, so the road kept the same obstacles.
+(define (voice-trap-noun? text low)
+  (or (voice-has? text "陷阱") (voice-has? text "障碍") (voice-has? text "机关")
+      (voice-word? low "trap") (voice-word? low "traps")
+      (voice-word? low "obstacle") (voice-word? low "obstacles")
+      (voice-word? low "hazard") (voice-word? low "hazards")))
+
+(define (voice-less-ask? text low)
+  (or (voice-has? text "少") (voice-has? text "减少") (voice-has? text "不要")
+      (voice-word? low "fewer") (voice-word? low "less") (voice-word? low "reduce")))
+
+(define (voice-more-ask? text low)
+  (or (voice-has? text "多") (voice-has? text "增加") (voice-has? text "加")
+      (voice-word? low "more") (voice-word? low "extra") (voice-word? low "add")))
+
+; +1 more traps, -1 fewer traps, 0 not a trap wish.
+(define (voice-trap-dir text low)
+  (if (not (voice-trap-noun? text low))
+    0
+    (cond
+      ((voice-less-ask? text low) -1)
+      ((voice-more-ask? text low) 1)
+      ((voice-has? text "来点") 1)
+      (else 0))))
 
 ; A colour wish such as "sunny garden" still falls through. A bare
 ; venue word, or 换场景, switches at once and does not wait for a model.
@@ -249,6 +279,23 @@
 
 ; A known sky object, a friend to send home, a pace, the finish, or a venue.
 ; Anything else is #f and the garden wish still answers.
+(define (voice-count-in text words)
+  (let loop ((ws words) (n 0))
+    (if (null? ws)
+      n
+      (loop (cdr ws) (if (voice-has? text (car ws)) (+ n 1) n)))))
+
+; A sentence such as 下雪的赛博朋克夜景 names a mood word, but it is a whole style.
+; A bare night / neon stays a mood switch.
+(define (voice-style-compound? text low)
+  (or (>= (+ (voice-count-in text (list "雪" "赛博" "朋克" "霓虹" "夜晚" "夜景" "黑夜" "晚上"
+                                        "圣诞" "万圣" "节日" "风格" "雨" "日落" "黄昏"))
+             (voice-count-in low (list "snow" "cyber" "punk" "neon" "night" "style"
+                                        "rain" "sunset" "christmas" "halloween")))
+          2)
+      (voice-has? text "风格")
+      (voice-word? low "style")))
+
 (define (voice-intent text)
   (if (or (not (string? text)) (= (string-length text) 0))
     #f
@@ -278,6 +325,10 @@
          (voice-row "speed" "" 1 "跑得更快了" "Faster now"))
         ((voice-slow-ask? text low)
          (voice-row "speed" "" -1 "跑得慢一点了" "A gentler pace"))
+        ((> (voice-trap-dir text low) 0)
+         (voice-row "traps" "" 1 "陷阱多了一点" "More traps ahead"))
+        ((< (voice-trap-dir text low) 0)
+         (voice-row "traps" "" -1 "陷阱少了一点" "Fewer traps ahead"))
         ((voice-hard-ask? text low)
          (voice-row "form" "" 1 "难度高了一点" "A little harder"))
         ((voice-easy-ask? text low)
@@ -315,10 +366,12 @@
         ((and (not (voice-venue-soft? text low)) (voice-next-venue? text low))
          (voice-row "biome-next" "next" 1 "换了一个场景" "A new place"))
         ((and (not (voice-venue-soft? text low))
+              (not (voice-style-compound? text low))
               (not (string=? (voice-biome-name text low) "")))
          (let ((name (voice-biome-name text low)))
            (voice-row "biome" name 1 (biome-say name "zh") (biome-say name "en"))))
         ((and (not (voice-venue-soft? text low))
+              (not (voice-style-compound? text low))
               (not (string=? (voice-mood-name text low) "")))
          (let ((name (voice-mood-name text low)))
            (voice-row "mood" name 1 (mood-say name "zh") (mood-say name "en"))))

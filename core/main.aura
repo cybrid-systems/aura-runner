@@ -6307,7 +6307,9 @@
 (define (edsl-hear! theme)
   (load-slow!)
   (let ((preset (edsl-preset theme))
-        (city? (edsl-tour-city? theme)))
+        ; 圣诞小镇 has one authored look. A model refinement would drift
+        ; away from the snow and pines the sentence asked for.
+        (city? (or (edsl-tour-city? theme) (string=? theme "christmas"))))
     (if (and city? (not (string? preset)))
       #f
       (if (and (not city?)
@@ -7503,7 +7505,26 @@
            (begin
              (set! speed-lock #t)
              (set! speed-now next)
-             (apply-feel! "voice" (voice-hear intent))))))
+             (apply-feel! "voice" (voice-hear intent))
+             ; A locked speed can leave the feel cue empty. Say the step.
+             (note! "KEEP" "fair" "voice" (voice-hear intent))))))
+      ; Trap density rides the same pace band as 难一点 / 简单一点, so the
+      ; next chunks come from a denser (or calmer) pattern table.
+      ((string=? act "traps")
+       (let ((next (voice-form-step form dir)))
+         (if (= next form)
+           (note! "KEEP" "same" "voice"
+                  (if (string=? wish-locale "zh")
+                    (if (> dir 0) "陷阱已经很多了" "陷阱已经很少了")
+                    (if (> dir 0) "There are already lots of traps" "There are already very few traps")))
+           (begin
+             (set! form next)
+             (set! pace next)
+             (set! band next)
+             (apply-feel! "voice" (voice-hear intent))
+             ; apply-feel! only notes when gravity, jump, slide or speed
+             ; moved. Say the trap change itself so the corner shows it.
+             (note! "KEEP" "fair" "voice" (voice-hear intent))))))
       ((string=? act "form")
        (let ((next (voice-form-step form dir)))
          (if (= next form)
@@ -7695,11 +7716,30 @@
       (set! rules-thin #f)
       #t)))
 
+(define wish-said "")
+
+; A hashed world id such as w99472 means nothing to the player. Name the
+; sentence they said instead.
+(define wish-styled #f)
+
+(define (wish-world-cue id text)
+  (if (and wish-styled (string? text) (> (string-length text) 0))
+    (if (string=? wish-locale "zh")
+      (string-append "按「" (if (> (string-length text) 16) (substring text 0 16) text) "」换了一个新世界")
+      (string-append "A new world for \"" (if (> (string-length text) 24) (substring text 0 24) text) "\""))
+  (if (and (string? id) (string-prefix? id "w") (> (string-length id) 1)
+           (>= (string-ref id 1) 48) (<= (string-ref id 1) 57)
+           (string? text) (> (string-length text) 0))
+    (if (string=? wish-locale "zh")
+      (string-append "按「" (if (> (string-length text) 16) (substring text 0 16) text) "」换了一个新世界")
+      (string-append "A new world for \"" (if (> (string-length text) 24) (substring text 0 24) text) "\""))
+    (edsl-say id wish-locale))))
+
 (define (wish-commit! text)
   (let ((found (edsl-check text)))
     (if (not (and (hash? found) (hash-ref found "ok" #f)))
       #f
-      (consider-edsl! text (edsl-say (hash-ref found "id" "") wish-locale) #t #t))))
+      (consider-edsl! text (wish-world-cue (hash-ref found "id" "") wish-said) #t #t))))
 
 ; The offline world is already kept. A model may refine a named place
 ; or an open 去. Gibberish stays on the hash, so a key cannot change it.
@@ -7719,6 +7759,10 @@
       (set! edsl-theme-now ""))))
 
 (define (wish-world! c text)
+  (set! wish-said (if (string? text) text ""))
+  ; A style stand-in (cyber-rain for a cyber snow wish) must not announce
+  ; the stand-in's own name.
+  (set! wish-styled (and (not (edsl-free-form text)) (string? (edsl-style-base text))))
   (load-slow!)
   (let ((full (edsl-offline text (if (pair? edsl-pool) edsl-pool (list)))))
     (let ((found (if (string? full) (edsl-check full) #f)))
@@ -7904,6 +7948,13 @@
                "tune")
         #f))))
 
+(define (wish-hero-also! c text)
+  (load-slow!)
+  (let ((h (wish-hero-edsl text wish-locale)))
+    (if (and (hash? h) (string=? (hash-ref h "domain" "") "hero"))
+      (apply-hero-edsl! c (hash-ref h "form" "") (hash-ref h "say" ""))
+      #f)))
+
 (define (wish-edsl-dispatch! c raw text)
   (load-slow!)
   (let* ((direct? (and (string? raw) (<= (string-length raw) 700) (not (banned? raw))
@@ -7920,12 +7971,229 @@
             (form (hash-ref routed "form" ""))
             (say (hash-ref routed "say" "")))
         (cond
-          ((string=? dom "hero") (begin (apply-hero-edsl! c form say) #t))
-          ((string=? dom "law") (begin (apply-wish-law! c (hash-ref routed "id" "") form say) #t))
+          ((string=? dom "hero")
+           (begin
+             (apply-hero-edsl! c form say)
+             (let ((l (wish-law-edsl text wish-locale)))
+               (if (and (hash? l) (not (hash-ref l "direct" #f)))
+                 (apply-wish-law! c (hash-ref l "id" "") (hash-ref l "form" "") (hash-ref l "say" ""))
+                 #f))
+             #t))
+          ; 给我戴个红色披风跳得更高 asks for two things. The law route used
+          ; to win and the cape was dropped.
+          ((string=? dom "law")
+           (begin
+             (apply-wish-law! c (hash-ref routed "id" "") form say)
+             (if (not (string-prefix? (trim-edges (if (string? raw) raw "")) "(law "))
+               (wish-hero-also! c text)
+               #f)
+             #t))
           ((string=? dom "tune") (begin (apply-wish-tune! c form say) #t))
           (else #f))))))
 
+
+; ---- general free-wish router (LLM) ----
+; With a key, a sentence no local rule claims goes to the model with
+; WISH-ROUTE-SYS. The reply may carry several forms (biome, hero, law,
+; tune, road, seq); each one goes through its own gate. If the model
+; fails or returns nothing usable, the old local path runs on the same
+; sentence, so the offline behaviour stays the fallback.
+(define wr-text "")
+(define wr-raw "")
+(define wr-pending #f)
+(define wr-token -1)
+(define wr-sent-at 0.0)
+(define wr-fallback #f)
+(define wr-local-only #f)
+(define wr-fallback-msg #f)
+
+(define (wr-direct? raw)
+  (let ((t (trim-edges (if (string? raw) raw ""))))
+    (or (string-prefix? t "(hero ") (string-prefix? t "(law ")
+        (string-prefix? t "(tune ") (string-prefix? t "(biome "))))
+
+(define (wr-ask! text raw)
+  (load-slow!)
+  (let ((tok (+ edsl-token 1))
+        (user (string-append "Player wish: " text
+                             "\nCurrent world: " biome-now
+                             ". Current runner: " (if (> (string-length hero-edsl-form) 0) hero-edsl-form "(hero lumen)")
+                             ". Reply in " (if (string=? wish-locale "zh") "Chinese" "English") ".")))
+    (set! edsl-token tok)
+    (set! edsl-accept tok)
+    (set! edsl-asked-at (exact->inexact (monotonic-ms)))
+    (set! edsl-busy #t)
+    (set! edsl-theme-now "wish-route")
+    (set! edsl-enter? #f)
+    (set! wr-text text)
+    (set! wr-raw raw)
+    (set! wr-pending #t)
+    (set! wr-token tok)
+    (set! wr-sent-at (exact->inexact (monotonic-ms)))
+    (channel:send edsl-req (hash "token" tok "user" user "sys" WISH-ROUTE-SYS))
+    (sync-llm-busy!)
+    (note! "SAY" "think" "wish"
+           (if (string=? wish-locale "zh") "听到了，正在想想怎么变…" "Got it, thinking about how to change…")
+           "" "wish")
+    #t))
+
+; Try the router. #f means the caller should use the local path now.
+(define (wr-try! text raw)
+  (if (and llm-on edsl-req (not wr-pending) (not edsl-busy) (not edsl-working)
+           (not (llm-posting?)) (not (wr-direct? raw)))
+    (wr-ask! text raw)
+    #f))
+
+(define (wr-forms text)
+  (let loop ((rest (if (string? text) text "")) (acc (list)) (n 0))
+    (let ((i (string-index rest "(" 0)))
+      (if (or (< i 0) (>= n 6))
+        (reverse acc)
+        (let* ((tail (substring rest i (string-length rest)))
+               (form (extract-balanced tail "(")))
+          (if (and (string? form) (> (string-length form) 0))
+            (loop (substring tail (string-length form) (string-length tail)) (cons form acc) (+ n 1))
+            (loop (substring tail 1 (string-length tail)) acc n)))))))
+
+(define (wr-coin! dir)
+  (let ((zh (string=? wish-locale "zh")))
+    (cond
+      ((> dir 0)
+       (if (string=? loot-now "gem")
+         (note! "KEEP" "same" "loot" (if zh "金币已经是双倍啦" "Coins are already doubled"))
+         (begin
+           (set! loot-now "gem")
+           (set! rules-dirty #t)
+           (set! rules-thin #f)
+           (note! "KEEP" "fair" "loot" (if zh "金币变成双倍啦" "Coins are worth double now")))))
+      ((< dir 0)
+       (if (string=? loot-now "coin")
+         (note! "KEEP" "same" "loot" (if zh "金币已经是原来的样子" "Coins are already normal"))
+         (begin
+           (set! loot-now "coin")
+           (set! rules-dirty #t)
+           (set! rules-thin #f)
+           (note! "KEEP" "fair" "loot" (if zh "金币恢复原来的样子" "Coins are normal again")))))
+      (else #f))))
+
+(define (wr-traps! dir)
+  (let ((next (voice-form-step form dir))
+        (zh (string=? wish-locale "zh")))
+    (if (= next form)
+      (note! "KEEP" "same" "voice"
+             (if (> dir 0)
+               (if zh "陷阱已经很多了" "There are already lots of traps")
+               (if zh "陷阱已经很少了" "There are already very few traps")))
+      (begin
+        (set! form next)
+        (set! pace next)
+        (set! band next)
+        (apply-feel! "voice" "")
+        (note! "KEEP" "fair" "voice"
+               (if (> dir 0)
+                 (if zh "陷阱多了一点" "More traps ahead")
+                 (if zh "陷阱少了一点" "Fewer traps ahead")))))))
+
+(define (wr-speed! dir)
+  (let ((next (voice-speed-next speed-now dir))
+        (zh (string=? wish-locale "zh")))
+    (if (< (voice-abs (- next speed-now)) 0.05)
+      (note! "KEEP" "same" "voice" (if zh "速度已经到头了" "The speed is already at the limit"))
+      (begin
+        (set! speed-lock #t)
+        (set! speed-now next)
+        (apply-feel! "voice" (if (> dir 0)
+                               (if zh "跑得更快了" "Faster now")
+                               (if zh "跑得慢一点了" "A gentler pace")))
+        (note! "KEEP" "fair" "voice" (if (> dir 0)
+                                      (if zh "跑得更快了" "Faster now")
+                                      (if zh "跑得慢一点了" "A gentler pace")))))))
+
+(define (wr-road! c form say)
+  (let ((arg (wr-road-arg form)))
+    (cond
+      ((string=? arg "traps more") (begin (wr-traps! 1) #t))
+      ((string=? arg "traps less") (begin (wr-traps! -1) #t))
+      ((string=? arg "coins double") (begin (wr-coin! 1) #t))
+      ((string=? arg "coins normal") (begin (wr-coin! -1) #t))
+      ((string=? arg "speed faster") (begin (wr-speed! 1) #t))
+      ((string=? arg "speed slower") (begin (wr-speed! -1) #t))
+      (else #f))))
+
+; Apply one returned form through its gate. #t when it was kept.
+(define (wr-apply! c form say)
+  (let ((t (trim-edges form)))
+    (cond
+      ((string-prefix? t "(biome ")
+       (let* ((fixed (wr-repair-biome (wr-complete-biome t (if (> (string-length edsl-form) 0) edsl-form (edsl-preset "garden")))))
+              (found (if (string? fixed) (edsl-check fixed) #f)))
+         (if (and (hash? found) (hash-ref found "ok" #f))
+           (if (consider-edsl! fixed (if (> (string-length say) 0) say (edsl-say (hash-ref found "id" "") wish-locale)) #t #t)
+             #t #f)
+           #f)))
+      ; A refused extra form stays quiet here. The wish as a whole falls
+      ; back to the local routes only when nothing at all was kept.
+      ((string-prefix? t "(hero ")
+       (let ((res (edsl-hero-check t)))
+         (if (and (hash? res) (hash-ref res "ok" #f))
+           (if (apply-hero-edsl! c t say) #t #f)
+           #f)))
+      ((string-prefix? t "(law ")
+       (let ((f (wr-law-form t)))
+         (if (string? f)
+           (if (apply-wish-law! c (if (string=? f "clear") "clear" (wr-law-id t)) f say) #t #f)
+           #f)))
+      ((string-prefix? t "(tune ")
+       (let ((g (music-gate t)))
+         (if (and (hash? g) (string=? (hash-ref g "verdict" "") "KEEP"))
+           (if (apply-wish-tune! c t say) #t #f)
+           #f)))
+      ((string-prefix? t "(road ") (wr-road! c t say))
+      ((string-prefix? t "(seq ") (if (consider-form! t say "wish") #t #f))
+      (else #f))))
+
+(define (wr-apply-all! c forms say)
+  (let loop ((fs forms) (kept 0))
+    (if (or (not (pair? fs)) (null? fs))
+      kept
+      (loop (cdr fs) (if (wr-apply! c (car fs) say) (+ kept 1) kept)))))
+
+
+(define (take-wish-route! c msg)
+  (let ((tok (hash-ref msg "token" -1)))
+    (if (not (and wr-pending (accept-reply! tok edsl-accept)))
+      #f
+      (let* ((ans (hash-ref msg "ans" #f))
+             (text (if (and (hash? ans) (hash-ref ans "ok" #f)) (hash-ref ans "content" "") ""))
+             (body (if (string? text) text ""))
+             (say (wr-say body))
+             (forms (if (banned? body) (list) (wr-forms body)))
+             (kept (wr-apply-all! c forms say)))
+        (set! wr-pending #f)
+        (set! edsl-busy #f)
+        (set! edsl-accept -1)
+        (set! edsl-theme-now "")
+        (if (> kept 0)
+          (begin
+            (if (and (> (string-length say) 0) (= kept 0)) #f #f)
+            (set! rules-dirty #t))
+          (begin
+            ; Nothing usable came back. Keep the sentence, use local routes.
+            (wish-route-fallback! c (hash "text" wr-text "lang" (if (string=? wish-locale "zh") "zh-CN" "en") "source" "voice"))))
+        (flush-notes! c)
+        (if rules-dirty (send-rules! c) #f)))))
+
 (define (on-wish c msg)
+  (set! wr-fallback #f)
+  (on-wish-body c msg))
+
+; The model did not deliver. Run the local routes on the same sentence.
+(define (wish-route-fallback! c msg)
+  (set! wr-local-only #t)
+  (on-wish-body c msg)
+  (set! wr-local-only #f))
+
+(define (on-wish-body c msg)
   (set! wish-locale (wish-lang (hash-ref msg "lang" "")))
   (if (wish-has-audio? msg)
     (wish-note! "ROLLBACK" "audio")
@@ -7942,7 +8210,13 @@
          (if (or (llm-posting?) (chat-open?) trial-open)
            (note! "ROLLBACK" "busy" "biome" (world-stay) "world")
            (archive-offer! #t)))
+        ; With a key, every free sentence goes to the wish router first, so
+        ; a compound wish (cape + higher jump) is not cut to its first
+        ; keyword. Direct EDSL forms and the local routes stay as they are
+        ; when there is no key, and as the fallback when the model fails.
+        ((and llm-on (not wr-local-only) (wr-try! text raw)) #t)
         ((wish-edsl-dispatch! c raw text) #t)
+        ((not (= (wish-coin-dir text) 0)) (wr-coin! (wish-coin-dir text)))
         ((edsl-free-form text) (wish-world! c text))
         (else
          ; A named city comes before the built-in voice. 下一个城市
@@ -8007,7 +8281,18 @@
         #f)
       (if edsl-busy
         (let ((biome-msg (reply-hash (channel:try-recv edsl-res))))
-          (if (hash? biome-msg) (take-edsl! c biome-msg) #f))
+          (if (hash? biome-msg)
+            (if wr-pending (take-wish-route! c biome-msg) (take-edsl! c biome-msg))
+            #f))
+        #f)
+      (if (and wr-pending (> wr-sent-at 0.0)
+               (> (- (exact->inexact (monotonic-ms)) wr-sent-at) 20000.0))
+        (begin
+          (set! wr-pending #f)
+          (set! edsl-busy #f)
+          (set! edsl-accept -1)
+          (set! edsl-theme-now "")
+          (wish-route-fallback! c (hash "text" wr-text "lang" (if (string=? wish-locale "zh") "zh-CN" "en") "source" "voice")))
         #f)
       (sync-llm-busy!)
       ; The take above may be the moment the slot freed. Score the waiting
@@ -10732,7 +11017,10 @@
             (channel:recv stall-ch)
             (set! stall-waiting #f))
           #f)
-        (let* ((ans (call-llm! sys user (phrase-slot kind) posted))
+        (let* ((ans (call-llm! (if (and (hash? job) (string? (hash-ref job "sys" #f)))
+                                  (hash-ref job "sys")
+                                  sys)
+                               user (phrase-slot kind) posted))
                (pre (if (and (or (string=? kind "scene") (string=? kind "pals"))
                              (hash? rules) (number? rev))
                       (worker-pre kind ans rules rev)

@@ -297,3 +297,24 @@
                   (<= (hash-ref laid "geometry" 1.0) 0.0)
                   (<= (hash-ref laid "budget" 1.0) 0.0)
                   (>= (hash-ref laid "margin" 0.0) 0.25)))))))))
+
+; double coins wish. 0 = not a coin wish, 1 = double, -1 = normal.
+(define (wish-coin-dir text)
+  (if (not (string? text))
+    0
+    (let ((low (string-downcase text)))
+      (if (not (or (string-contains? text "金币") (string-contains? text "硬币")
+                   (string-contains? low "coin")))
+        0
+        (cond
+          ((or (string-contains? text "恢复") (string-contains? text "正常")
+               (string-contains? low "normal"))
+           -1)
+          ((or (string-contains? text "双倍") (string-contains? text "两倍")
+               (string-contains? text "翻倍") (string-contains? text "加倍")
+               (string-contains? text "2倍") (string-contains? text "三倍")
+               (string-contains? text "值钱")
+               (string-contains? low "double") (string-contains? low "twice")
+               (string-contains? low "triple"))
+           1)
+          (else 0))))))

@@ -49,37 +49,59 @@
      "lumen")
     (else "")))
 
+(define (wish-color text low)
+  (cond
+    ((or (we-has? text (list "红")) (we-has? low (list "red"))) "0.92 0.16 0.18")
+    ((or (we-has? text (list "橙")) (we-has? low (list "orange"))) "0.98 0.52 0.16")
+    ((or (we-has? text (list "黄" "金色")) (we-has? low (list "yellow" "gold"))) "0.98 0.84 0.28")
+    ((or (we-has? text (list "绿")) (we-has? low (list "green"))) "0.28 0.78 0.38")
+    ((or (we-has? text (list "蓝")) (we-has? low (list "blue"))) "0.30 0.52 0.96")
+    ((or (we-has? text (list "紫")) (we-has? low (list "purple" "violet"))) "0.66 0.34 0.90")
+    ((or (we-has? text (list "粉")) (we-has? low (list "pink"))) "0.98 0.56 0.76")
+    ((or (we-has? text (list "白")) (we-has? low (list "white"))) "0.96 0.96 0.98")
+    ((or (we-has? text (list "黑")) (we-has? low (list "black"))) "0.12 0.12 0.16")
+    (else #f)))
+
+(define (wish-recolor decor col)
+  (if (not (string? col))
+    decor
+    (let ((parts (wr-split (substring decor 1 (- (string-length decor) 1)))))
+      (if (< (length parts) 5)
+        decor
+        (string-append "(" (car parts) " " (car (cdr parts)) " " (car (cdr (cdr parts))) " " col ")")))))
+
 (define (wish-hero-decors text low)
+  (let ((col (wish-color text low)))
   (let ((acc (list)))
     (if (or (we-has? text (list "王冠" "皇冠" "冠冕"))
             (we-has? low (list "crown" "tiara")))
-      (set! acc (cons "(crown 1.05 1.00 0.98 0.82 0.42)" acc)) #f)
+      (set! acc (cons (wish-recolor "(crown 1.05 1.00 0.98 0.82 0.42)" col) acc)) #f)
     (if (or (we-has? text (list "披风" "斗篷"))
             (we-has? low (list "cape" "cloak")))
-      (set! acc (cons "(cape 1.05 0.95 0.36 0.56 0.98)" acc)) #f)
+      (set! acc (cons (wish-recolor "(cape 1.05 0.95 0.36 0.56 0.98)" col) acc)) #f)
     (if (or (we-has? text (list "围巾" "丝巾"))
             (we-has? low (list "scarf")))
-      (set! acc (cons "(scarf 1.05 0.90 0.96 0.42 0.38)" acc)) #f)
+      (set! acc (cons (wish-recolor "(scarf 1.05 0.90 0.96 0.42 0.38)" col) acc)) #f)
     (if (or (we-has? text (list "光环" "天使环"))
             (we-has? low (list "halo")))
-      (set! acc (cons "(halo 1.00 0.95 0.78 0.92 1.00)" acc)) #f)
+      (set! acc (cons (wish-recolor "(halo 1.00 0.95 0.78 0.92 1.00)" col) acc)) #f)
     (if (or (we-has? text (list "灵角" "龙角" "犄角" "恶魔角"))
             (we-has? low (list "horns" "horn")))
-      (set! acc (cons "(horns 1.05 0.95 0.98 0.52 0.24)" acc)) #f)
+      (set! acc (cons (wish-recolor "(horns 1.05 0.95 0.98 0.52 0.24)" col) acc)) #f)
     (if (or (we-has? text (list "羽翼" "翅膀" "光翼"))
             (we-has? low (list "wings" "wing")))
-      (set! acc (cons "(wings 1.10 0.95 0.58 0.88 1.00)" acc)) #f)
+      (set! acc (cons (wish-recolor "(wings 1.10 0.95 0.58 0.88 1.00)" col) acc)) #f)
     (if (or (we-has? text (list "浮游灵" "星轨" "浮游"))
             (we-has? low (list "orbit" "wisps" "wisp")))
-      (set! acc (cons "(orbit 1.00 0.90 0.62 0.90 1.00)" acc)) #f)
+      (set! acc (cons (wish-recolor "(orbit 1.00 0.90 0.62 0.90 1.00)" col) acc)) #f)
     (if (or (we-has? text (list "光痕" "星尘拖尾" "拖尾"))
             (we-has? low (list "trail" "ribbon")))
-      (set! acc (cons "(trail 1.05 0.90 0.52 0.94 1.00)" acc)) #f)
-    (we-take (reverse acc) EDSL-HERO-DECOR-CAP)))
+      (set! acc (cons (wish-recolor "(trail 1.05 0.90 0.52 0.94 1.00)" col) acc)) #f)
+    (we-take (reverse acc) EDSL-HERO-DECOR-CAP))))
 
 (define (wish-hero-ask? text low)
-  (or (we-has? text (list "变成" "换成" "换装" "装扮" "戴上" "穿上" "配上" "造型" "角色"))
-      (we-has? low (list "become" "turn into" "wear" "equip" "outfit" "hero" "costume"))))
+  (or (we-has? text (list "变成" "换成" "换装" "装扮" "戴上" "戴个" "戴一" "给我戴" "给我" "给我一" "来个" "来一" "要个" "要一" "穿上" "披上" "配上" "造型" "角色"))
+      (we-has? low (list "become" "turn into" "wear" "equip" "outfit" "hero" "costume" "give me" "put on"))))
 
 (define (wish-hero-edsl text lang)
   (if (not (string? text))
@@ -121,11 +143,15 @@
              (we-has? low (list "double jump" "double-jump" "air jump")))
          (hash "domain" "law" "id" "double.1" "form" (law-form "double.1")
                "say" (if zh "获得二段跳法则" "Double jump enabled")))
-        ((or (we-has? trimmed (list "重力轻" "低重力" "轻一点" "飘一点" "失重" "浮空"))
+        ((or (and (we-has? trimmed (list "重力")) (we-has? trimmed (list "小" "轻" "低" "弱")))
+             (we-has? trimmed (list "重力轻" "低重力" "轻一点" "飘一点" "失重" "浮空"))
+             (and (we-has? low (list "gravity")) (we-has? low (list "lower" "low" "less" "lighter" "weak" "smaller")))
              (we-has? low (list "low gravity" "lighter gravity" "less gravity" "floatier" "feather gravity")))
          (hash "domain" "law" "id" "feather.2" "form" (law-form "feather.2")
                "say" (if zh "重力变轻了" "Gravity is lighter")))
-        ((or (we-has? trimmed (list "重力重" "高重力" "重一点" "沉一点"))
+        ((or (and (we-has? trimmed (list "重力")) (we-has? trimmed (list "大" "重" "高" "强")))
+             (we-has? trimmed (list "重力重" "高重力" "重一点" "沉一点"))
+             (and (we-has? low (list "gravity")) (we-has? low (list "higher" "more" "heavier" "stronger" "bigger")))
              (we-has? low (list "heavy gravity" "more gravity" "heavier")))
          (hash "domain" "law" "id" "boot.2" "form" (law-form "boot.2")
                "say" (if zh "重力变沉了" "Gravity is heavier")))
@@ -229,3 +255,286 @@
     ((string=? biome-id "mirror-sea") TUNE-OW-MIRROR)
     ((string=? biome-id "star-sanctum") TUNE-OW-SANCTUM)
     (else music-home)))
+
+; ---- 5. general free wish router (when an LLM is configured) ----
+(define WISH-ROUTE-SYS
+  "You are the wish router for Lumen Run, a children's 3D endless runner. The player says one free wish in Chinese or English. Decide which parts of the game it changes and reply with one short cheerful sentence in the player's language (no parentheses), then one or more s-expressions, one per change, at most 4. Allowed forms:
+(biome ID (label WORD) (sky ZR ZG ZB HR HG HB) (fog FR FG FB AMT) (body BODY) (road R G B) (curb R G B) (ground R G B) (surface SURFACE) (light L) (mood M) (particles KIND DENSITY) (props (PROP DENSITY SCALE) ...) (recipe mix)) for any place, festival, season, weather or visual style (Christmas, Halloween, cyberpunk snowy night, underwater...). ID and WORD are lowercase hyphenated ASCII words that name the theme, never random letters or numbers. BODY is sun, moon, stars, aurora, or none. SURFACE is grass, stone, dust, sand, ice, cloud, lava, reef, or plank. KIND is fireflies, stardust, snow, embers, rain, sparkles, or none. PROP is tree, tower, arch, crystal, rock, coral, ring, pagoda, palace-gate, pearl-tower, spire, bridge-tower, eiffel-tower, clock-tower, colonnade, bamboo, palm, stone-bridge, battlement, willow, cypress, sakura, pine, bush, fern, mushroom, cactus, or reed (one to four props). Colours are 0 to 1, fog AMT at most 0.38, light 0.50 to 1, density 0.05 to 0.55, and the road colour must differ from the ground.
+(hero STYLE [(primary R G B)] [(accent R G B)] [(glow R G B)] [(decor (KIND SCALE INTENSITY R G B) ...)]) for the runner look or outfit. STYLE is lumen, mecha, kitsune, origami, knight, or keep (keep keeps the current style). KIND is cape, scarf, halo, crown, horns, wings, orbit, or trail, at most 4 unique kinds, SCALE 0.5..1.5, INTENSITY 0.2..1.5, bright colours.
+(law ID) for physics or moves. ID is feather.1, feather.2, boot.1, boot.2, spring.1, spring.2, spring.3, magnet.1, magnet.2, slide.1, slide.2, double.1, cushion.1, pocket.1, bounce.1, or clear. feather is lighter gravity, boot heavier gravity, spring a higher jump, magnet pulls coins, slide a longer slide, double a double jump.
+(tune ID (key K MODE) (tempo T) (chords ...) (motif ...) (tone WAVE HZ A R) (pad WAVE HZ A R) (kick ...) (snare ...) (hat ...) (swing S) (layers N) (gain G)) for music. ID is lowercase letters and hyphens. MODE is major, minor, dorian, pentatonic, or mixolydian. T is 60 to 160. WAVE is sine, triangle, or square.
+(road traps more) or (road traps less) for more or fewer obstacles, traps, or difficulty.
+(road coins double) or (road coins normal) for coin value.
+(road speed faster) or (road speed slower) for running speed.
+(seq ...) for a new obstacle phrase, using only (ground W) (gap W) (hurdle H W) (gate BOTTOM W) (coin Y) (block LANE DEPTH), starting and ending with ground.
+If the wish cannot change the game, reply with the sentence only. No markdown, no code fences.")
+
+(define (wr-law-ids)
+  (list "feather.1" "feather.2" "feather.3" "boot.1" "boot.2" "boot.3"
+        "spring.1" "spring.2" "spring.3" "magnet.1" "magnet.2" "magnet.3"
+        "slide.1" "slide.2" "slide.3" "double.1" "double.2" "double.3"
+        "cushion.1" "cushion.2" "cushion.3" "pocket.1" "pocket.2" "pocket.3"
+        "bounce.1" "bounce.2" "bounce.3"))
+
+(define (wr-law-id form)
+  (if (not (string? form))
+    ""
+    (let ((t (trim-edges form)))
+      (if (and (string-prefix? t "(law ") (> (string-length t) 6))
+        (let ((body (trim-edges (substring t 5 (- (string-length t) 1)))))
+          (let ((sp (string-index body " " 0)))
+            (if (< sp 0) body (substring body 0 sp))))
+        ""))))
+
+; "(law spring.2)" -> the table form. A full table form stays as written.
+(define (wr-law-form form)
+  (let ((t (trim-edges (if (string? form) form ""))))
+    (if (string-contains? t "(tier")
+      t
+      (let ((id (wr-law-id t)))
+        (cond
+          ((string=? id "clear") "clear")
+          ((has-word? id (wr-law-ids))
+           (let ((f (law-form id)))
+             (if (and (string? f) (> (string-length f) 0)) f #f)))
+          (else #f))))))
+
+(define (wr-road-arg form)
+  (let ((t (trim-edges (if (string? form) form ""))))
+    (if (and (string-prefix? t "(road ") (> (string-length t) 7))
+      (trim-edges (substring t 6 (- (string-length t) 1)))
+      "")))
+
+; The sentence before the first form, one line, at most 60 chars.
+(define (wr-say text)
+  (if (not (string? text))
+    ""
+    (let ((i (string-index text "(" 0)))
+      (let ((head (if (< i 0) text (substring text 0 i))))
+        (let ((clean (trim-edges (string-replace (string-replace head "\n" " ") "`" ""))))
+          (if (> (string-length clean) 60) (substring clean 0 60) clean))))))
+
+; ---- model biome repair ----
+; Models write looks the gate refuses: a night sky under the luma floor,
+; (surface snow), a word for mood, fog past 0.38. Repair those in the
+; text, then re-check. Nothing is installed unless edsl-check passes.
+(define (wr-ok? form)
+  (let ((r (if (string? form) (edsl-check form) #f)))
+    (and (hash? r) (hash-ref r "ok" #f) #t)))
+
+(define (wr-replace-all text from to)
+  (if (string-contains? text from) (string-replace text from to) text))
+
+(define (wr-num2 x)
+  (let* ((v (floor (+ (* x 100.0) 0.5)))
+         (n (exact->inexact (/ v 100.0)))
+         (t (number->string n)))
+    (if (string-contains? t ".") t (string-append t ".0"))))
+
+(define (wr-clamp01 x) (if (< x 0.0) 0.0 (if (> x 1.0) 1.0 x)))
+
+(define (wr-list3 xs)
+  (string-append (wr-num2 (car xs)) " " (wr-num2 (car (cdr xs))) " " (wr-num2 (car (cdr (cdr xs))))))
+
+(define (wr-scale3 xs k)
+  (list (wr-clamp01 (* (car xs) k)) (wr-clamp01 (* (car (cdr xs)) k)) (wr-clamp01 (* (car (cdr (cdr xs))) k))))
+
+(define (wr-lift3 xs add)
+  (list (wr-clamp01 (+ (car xs) add)) (wr-clamp01 (+ (car (cdr xs)) add)) (wr-clamp01 (+ (car (cdr (cdr xs))) add))))
+
+(define (wr-luma3 xs)
+  (+ (* 0.25 (car xs)) (* 0.5 (car (cdr xs))) (* 0.25 (car (cdr (cdr xs))))))
+
+; Replace clause HEAD's argument text.
+(define (wr-clause-set form head args)
+  (let ((cl (extract-balanced form (string-append "(" head " "))))
+    (if (and (string? cl) (> (string-length cl) 0))
+      (string-replace form cl (string-append "(" head " " args ")"))
+      form)))
+
+(define (wr-clause-nums form head n)
+  (let ((cl (extract-balanced form (string-append "(" head " "))))
+    (if (not (and (string? cl) (> (string-length cl) (+ (string-length head) 2))))
+      #f
+      (let* ((inner (substring cl (+ (string-length head) 2) (- (string-length cl) 1)))
+             (parts (wr-split inner)))
+        (if (= (length parts) n) parts #f)))))
+
+(define (wr-split s)
+  (let loop ((rest s) (cur "") (acc (list)))
+    (if (= (string-length rest) 0)
+      (reverse (if (> (string-length cur) 0) (cons cur acc) acc))
+      (let ((ch (substring rest 0 1)))
+        (if (string=? ch " ")
+          (loop (substring rest 1 (string-length rest)) "" (if (> (string-length cur) 0) (cons cur acc) acc))
+          (loop (substring rest 1 (string-length rest)) (string-append cur ch) acc))))))
+
+(define (wr-to-nums xs)
+  (let loop ((ys xs) (acc (list)))
+    (if (null? ys)
+      (reverse acc)
+      (let ((n (string->number (car ys))))
+        (if (number? n)
+          (loop (cdr ys) (cons (exact->inexact n) acc))
+          #f)))))
+
+(define (wr-fix-mood form)
+  (let ((cl (extract-balanced form "(mood ")))
+    (if (not (string? cl))
+      form
+      (let ((arg (trim-edges (substring cl 6 (- (string-length cl) 1)))))
+        (if (number? (string->number arg))
+          form
+          (wr-clause-set form "mood"
+            (cond
+              ((we-has? arg (list "night" "dark" "spooky" "eerie" "mysterious" "moody")) "0.25")
+              ((we-has? arg (list "sunset" "dusk" "warm" "cozy" "romantic")) "0.60")
+              ((we-has? arg (list "neon" "cyber" "party" "festive" "cheerful" "bright" "happy")) "0.80")
+              (else "0.50"))))))))
+
+(define (wr-fix-surface form)
+  (let ((f form))
+    (set! f (wr-replace-all f "(surface snow)" "(surface ice)"))
+    (set! f (wr-replace-all f "(surface water)" "(surface reef)"))
+    (set! f (wr-replace-all f "(surface ice-snow)" "(surface ice)"))
+    (set! f (wr-replace-all f "(surface dirt)" "(surface dust)"))
+    (set! f (wr-replace-all f "(surface rock)" "(surface stone)"))
+    (set! f (wr-replace-all f "(surface metal)" "(surface stone)"))
+    (set! f (wr-replace-all f "(surface wood)" "(surface plank)"))
+    f))
+
+(define (wr-fix-fog form)
+  (let ((ns (wr-clause-nums form "fog" 4)))
+    (let ((v (if ns (wr-to-nums ns) #f)))
+      (if (and v (> (car (cdr (cdr (cdr v)))) 0.38))
+        (wr-clause-set form "fog" (string-append (wr-list3 v) " 0.36"))
+        form))))
+
+(define (wr-fix-dark form)
+  (let* ((ns (wr-clause-nums form "sky" 6))
+         (v (if ns (wr-to-nums ns) #f)))
+    (if (not v)
+      form
+      (let* ((zen (list (car v) (car (cdr v)) (car (cdr (cdr v)))))
+             (l (wr-luma3 zen)))
+        (if (>= l 0.09)
+          form
+          (let* ((k (if (> l 0.005) (/ 0.11 l) 1.0))
+                 (up (if (> l 0.005) (wr-scale3 zen k) (wr-lift3 zen 0.11))))
+            (wr-clause-set form "sky"
+              (string-append (wr-list3 up) " "
+                             (wr-num2 (car (cdr (cdr (cdr v))))) " "
+                             (wr-num2 (car (cdr (cdr (cdr (cdr v)))))) " "
+                             (wr-num2 (car (cdr (cdr (cdr (cdr (cdr v)))))))))))))))
+
+(define (wr-road-ground form)
+  (let* ((r (wr-clause-nums form "road" 3))
+         (g (wr-clause-nums form "ground" 3))
+         (rv (if r (wr-to-nums r) #f))
+         (gv (if g (wr-to-nums g) #f)))
+    (if (and rv gv) (list rv gv) #f)))
+
+; Road and shoulders too close, or road too dark: push them apart.
+(define (wr-fix-contrast form)
+  (let ((rg (wr-road-ground form)))
+    (if (not rg)
+      form
+      (let* ((rv (car rg)) (gv (car (cdr rg)))
+             (rl (wr-luma3 rv)) (gl (wr-luma3 gv))
+             (f1 (if (< (+ (car rv) (car (cdr rv)) (car (cdr (cdr rv)))) 0.36)
+                   (wr-clause-set form "road" (wr-list3 (wr-lift3 rv 0.14)))
+                   form)))
+        (if (< (abs (- rl gl)) 0.08)
+          (if (>= rl gl)
+            (wr-clause-set f1 "ground" (wr-list3 (wr-scale3 gv 0.55)))
+            (wr-clause-set f1 "ground" (wr-list3 (wr-lift3 gv 0.22))))
+          f1)))))
+
+
+; Scaling a night sky up can push its saturation past the 0.82 gate.
+; Pull the channels toward their own luma until it is under 0.74.
+(define (wr-sat3 xs)
+  (let ((mx (max (car xs) (max (car (cdr xs)) (car (cdr (cdr xs))))))
+        (mn (min (car xs) (min (car (cdr xs)) (car (cdr (cdr xs)))))))
+    (if (> mx 0.0001) (/ (- mx mn) mx) 0.0)))
+
+(define (wr-desat3 xs)
+  (if (<= (wr-sat3 xs) 0.74)
+    xs
+    (let* ((y (wr-luma3 xs))
+           (mx (max (car xs) (max (car (cdr xs)) (car (cdr (cdr xs))))))
+           (mn (min (car xs) (min (car (cdr xs)) (car (cdr (cdr xs))))))
+           (span (- mx mn))
+           (k (if (> span 0.0001) (/ (* 0.70 mx) span) 1.0))
+           (k2 (if (> k 1.0) 1.0 k)))
+      (list (+ y (* (- (car xs) y) k2))
+            (+ y (* (- (car (cdr xs)) y) k2))
+            (+ y (* (- (car (cdr (cdr xs))) y) k2))))))
+
+(define (wr-fix-sat form)
+  (let* ((ns (wr-clause-nums form "sky" 6))
+         (v (if ns (wr-to-nums ns) #f)))
+    (if (not v)
+      form
+      (let ((zen (list (car v) (car (cdr v)) (car (cdr (cdr v))))))
+        (if (<= (wr-sat3 zen) 0.80)
+          form
+          (wr-clause-set form "sky"
+            (string-append (wr-list3 (wr-desat3 zen)) " "
+                           (wr-num2 (car (cdr (cdr (cdr v))))) " "
+                           (wr-num2 (car (cdr (cdr (cdr (cdr v)))))) " "
+                           (wr-num2 (car (cdr (cdr (cdr (cdr (cdr v))))))))))))))
+
+(define (wr-repair-biome form)
+  (if (wr-ok? form)
+    form
+    (let* ((f1 (wr-fix-contrast (wr-fix-sat (wr-fix-dark (wr-fix-fog (wr-fix-mood (wr-fix-surface form))))))))
+      (if (wr-ok? f1)
+        f1
+        (let ((f2 (wr-fix-contrast f1)))
+          (if (wr-ok? f2)
+            f2
+            ; Still refused: a dark road the fog swallows, a road the
+            ; colour of an obstacle. Use a road and ground pair that
+            ; reads, and keep the model's sky, props and particles.
+            (let* ((f3 (wr-clause-set (wr-clause-set f2 "road" "0.62 0.66 0.74") "ground" "0.16 0.18 0.26")))
+              (if (wr-ok? f3)
+                f3
+                (let ((f4 (wr-clause-set (wr-clause-set f2 "road" "0.86 0.80 0.62") "ground" "0.30 0.42 0.30")))
+                  (if (wr-ok? f4) f4 #f))))))))))
+
+; A model sometimes answers a weather wish with a partial biome, e.g.
+; (biome christmas-village (particles snow 0.35) (light 0.68) (mood cozy)).
+; Fill the missing clauses from the world that is showing, then repair.
+(define wr-biome-heads (list "sky" "fog" "body" "road" "curb" "ground" "surface" "light" "mood" "particles" "props"))
+
+(define (wr-head-of clause)
+  (let ((i (string-find clause " ")))
+    (if (> i 1) (substring clause 1 i) (substring clause 1 (- (string-length clause) 1)))))
+
+(define (wr-clause-of form head)
+  (let ((cl (extract-balanced form (string-append "(" head " "))))
+    (if (and (string? cl) (> (string-length cl) 0)) cl #f)))
+
+(define (wr-biome-id form)
+  (let* ((t (trim-edges form))
+         (rest (if (string-prefix? t "(biome ") (substring t 7 (string-length t)) ""))
+         (sp (string-find rest " "))
+         (rp (string-find rest ")"))
+         (end (cond ((and (>= sp 0) (>= rp 0)) (if (< sp rp) sp rp))
+                    ((>= sp 0) sp)
+                    ((>= rp 0) rp)
+                    (else -1))))
+    (if (> end 0) (substring rest 0 end) "")))
+
+(define (wr-complete-biome form base)
+  (if (or (not (string? base)) (= (string-length base) 0) (wr-ok? form))
+    form
+    (let loop ((hs wr-biome-heads) (out (string-append "(biome " (let ((id (wr-biome-id form))) (if (> (string-length id) 0) id "wish-world")))))
+      (if (null? hs)
+        (string-append out ")")
+        (let* ((h (car hs))
+               (mine (wr-clause-of form h))
+               (theirs (wr-clause-of base h))
+               (use (if mine mine theirs)))
+          (loop (cdr hs) (if use (string-append out " " use) out)))))))
