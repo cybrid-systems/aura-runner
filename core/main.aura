@@ -7639,7 +7639,7 @@
   (set! wish-think #f)
   (wish-note! "SAY" "soon"))
 
-(define (offer-wish! text)
+(define (offer-wish! text start-thing)
   (if (and llm-on
            (string=? (wish-arm text) "scene")
            (not (wish-preset text))
@@ -7657,7 +7657,7 @@
   ; That compose is a tree-walker pass and cost 0.5-1.4 s; with a model
   ; up the round's own reply is the cake, so let it land instead.
   (if (and (compose-wanted? text) (not llm-on)) (thing-show! text) #f)
-  (thing-start! text))
+  (if start-thing (thing-start! text) #f))
 
 ; The line a child reads when a place does not change.
 (define (world-stay)
@@ -8214,7 +8214,10 @@
         ; a compound wish (cape + higher jump) is not cut to its first
         ; keyword. Direct EDSL forms and the local routes stay as they are
         ; when there is no key, and as the fallback when the model fails.
-        ((and llm-on (not wr-local-only) (wr-try! text raw)) #t)
+        ; The spoken toy round still starts now: the router reply answers
+        ; the wish later, while its placeholder goes out on this tick.
+        ((and llm-on (not wr-local-only) (wr-try! text raw))
+         (begin (thing-start! text) #t))
         ((wish-edsl-dispatch! c raw text) #t)
         ((not (= (wish-coin-dir text) 0)) (wr-coin! (wish-coin-dir text)))
         ((edsl-free-form text) (wish-world! c text))
@@ -8231,7 +8234,7 @@
                    (if theme
                      (edsl-hear! theme)
                      (if (wish-keep? text)
-                       (offer-wish! text)
+                       (offer-wish! text (not wr-local-only))
                        (wish-world! c text))))))))))))
   (flush-notes! c)
   (if rules-dirty

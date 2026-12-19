@@ -85,10 +85,16 @@ function startMock() {
     req.on("data", (c) => chunks.push(c));
     req.on("end", () => {
       const body = Buffer.concat(chunks).toString("utf8");
+      const router = body.includes("You are the wish router");
       const scene = body.includes("(flower KIND") || body.includes("Suggest a different bright garden");
       const pals = body.includes("friendly companion") || body.includes("Add one new gentle friend");
-      const content = scene ? `${SCENE_SAY} ${SCENE}` : pals ? `${PAL_SAY} ${PAL}` : `${MOTIF_SAY} ${MOTIF}`;
-      if (scene) hits.scene += 1;
+      // The free-wish router gets no form here, so the core falls back to
+      // the arm prompts below (scene, pals, motif) that this mock covers.
+      const content = router
+        ? "The garden will change with your wish."
+        : scene ? `${SCENE_SAY} ${SCENE}` : pals ? `${PAL_SAY} ${PAL}` : `${MOTIF_SAY} ${MOTIF}`;
+      if (router) hits.other += 1;
+      else if (scene) hits.scene += 1;
       else if (pals) hits.pals += 1;
       else if (body.includes("obstacle") || body.includes("hurdle")) hits.motif += 1;
       else hits.other += 1;
