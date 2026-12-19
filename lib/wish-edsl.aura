@@ -1,0 +1,209 @@
+; 一句话自然语言 / EDSL 许愿解析器（支持中英文）：
+; 将自然语言或直接输入的 (hero ...) / (law ...) / (tune ...) 转为规范 EDSL 表单，
+; 所有结果均必须经由 core 对应的门禁（edsl-hero-check / law-form-parse+autopilot / music-gate）校验。
+(require "std/string" all:)
+(require "lib/edsl")
+(require "lib/law")
+(require "lib/music")
+
+(define (we-has? text words)
+  (let loop ((ws words))
+    (if (null? ws)
+      #f
+      (if (string-contains? text (car ws))
+        #t
+        (loop (cdr ws))))))
+
+(define (we-join xs sep)
+  (let loop ((ys xs) (acc ""))
+    (if (or (not (pair? ys)) (null? ys))
+      acc
+      (loop (cdr ys)
+            (if (string=? acc "")
+              (car ys)
+              (string-append acc sep (car ys)))))))
+
+(define (we-take xs n)
+  (let loop ((ys xs) (k n) (acc (list)))
+    (if (or (<= k 0) (not (pair? ys)) (null? ys))
+      (reverse acc)
+      (loop (cdr ys) (- k 1) (cons (car ys) acc)))))
+
+; ---- 1. Hero EDSL 自然语言解析 ----
+(define (wish-hero-style text low)
+  (cond
+    ((or (we-has? text (list "骑士" "铠甲" "圣骑"))
+         (we-has? low (list "knight" "paladin" "armor")))
+     "knight")
+    ((or (we-has? text (list "机甲" "机器人" "高达" "铁甲"))
+         (we-has? low (list "mecha" "mech" "cyber")))
+     "mecha")
+    ((or (we-has? text (list "灵狐" "狐狸" "九尾"))
+         (we-has? low (list "kitsune" "fox")))
+     "kitsune")
+    ((or (we-has? text (list "折纸" "纸鹤"))
+         (we-has? low (list "origami" "paper")))
+     "origami")
+    ((or (we-has? text (list "光灵" "守光" "默认造型" "原样"))
+         (we-has? low (list "lumen" "keeper")))
+     "lumen")
+    (else "")))
+
+(define (wish-hero-decors text low)
+  (let ((acc (list)))
+    (if (or (we-has? text (list "王冠" "皇冠" "冠冕"))
+            (we-has? low (list "crown" "tiara")))
+      (set! acc (cons "(crown 1.05 1.00 0.98 0.82 0.42)" acc)) #f)
+    (if (or (we-has? text (list "披风" "斗篷"))
+            (we-has? low (list "cape" "cloak")))
+      (set! acc (cons "(cape 1.05 0.95 0.36 0.56 0.98)" acc)) #f)
+    (if (or (we-has? text (list "围巾" "丝巾"))
+            (we-has? low (list "scarf")))
+      (set! acc (cons "(scarf 1.05 0.90 0.96 0.42 0.38)" acc)) #f)
+    (if (or (we-has? text (list "光环" "天使环"))
+            (we-has? low (list "halo")))
+      (set! acc (cons "(halo 1.00 0.95 0.78 0.92 1.00)" acc)) #f)
+    (if (or (we-has? text (list "灵角" "龙角" "犄角" "恶魔角"))
+            (we-has? low (list "horns" "horn")))
+      (set! acc (cons "(horns 1.05 0.95 0.98 0.52 0.24)" acc)) #f)
+    (if (or (we-has? text (list "羽翼" "翅膀" "光翼"))
+            (we-has? low (list "wings" "wing")))
+      (set! acc (cons "(wings 1.10 0.95 0.58 0.88 1.00)" acc)) #f)
+    (if (or (we-has? text (list "浮游灵" "星轨" "浮游"))
+            (we-has? low (list "orbit" "wisps" "wisp")))
+      (set! acc (cons "(orbit 1.00 0.90 0.62 0.90 1.00)" acc)) #f)
+    (if (or (we-has? text (list "光痕" "星尘拖尾" "拖尾"))
+            (we-has? low (list "trail" "ribbon")))
+      (set! acc (cons "(trail 1.05 0.90 0.52 0.94 1.00)" acc)) #f)
+    (we-take (reverse acc) EDSL-HERO-DECOR-CAP)))
+
+(define (wish-hero-ask? text low)
+  (or (we-has? text (list "变成" "换成" "换装" "装扮" "戴上" "穿上" "配上" "造型" "角色"))
+      (we-has? low (list "become" "turn into" "wear" "equip" "outfit" "hero" "costume"))))
+
+(define (wish-hero-edsl text lang)
+  (if (not (string? text))
+    #f
+    (let* ((trimmed (trim-edges text))
+           (low (string-downcase trimmed))
+           (zh (string=? lang "zh")))
+      (if (string-prefix? trimmed "(hero ")
+        (hash "domain" "hero" "form" trimmed "direct" #t
+              "say" (if zh "角色造型已更新" "Runner look updated"))
+        (let ((st (wish-hero-style trimmed low))
+              (ds (wish-hero-decors trimmed low)))
+          (if (or (and (not (string=? st "")) (or (wish-hero-ask? trimmed low) (pair? ds)))
+                  (and (pair? ds) (wish-hero-ask? trimmed low)))
+            (let* ((use-st (if (string=? st "") "keep" st))
+                   (form (if (pair? ds)
+                           (string-append "(hero " use-st " (decor " (we-join ds " ") "))")
+                           (string-append "(hero " use-st ")"))))
+              (hash "domain" "hero" "form" form "style" use-st
+                    "say" (if zh "换成新造型啦" "New runner look applied")))
+            #f))))))
+
+; ---- 2. Law EDSL 自然语言解析 ----
+(define (wish-law-edsl text lang)
+  (if (not (string? text))
+    #f
+    (let* ((trimmed (trim-edges text))
+           (low (string-downcase trimmed))
+           (zh (string=? lang "zh")))
+      (cond
+        ((string-prefix? trimmed "(law ")
+         (hash "domain" "law" "form" trimmed "direct" #t
+               "say" (if zh "物理法则已更新" "World law updated")))
+        ((or (we-has? trimmed (list "恢复默认法则" "取消法则" "清除法则" "重置法则"))
+             (we-has? low (list "reset law" "clear law" "normal gravity" "default physics")))
+         (hash "domain" "law" "id" "clear" "form" ""
+               "say" (if zh "物理法则已恢复默认" "World laws reset")))
+        ((or (we-has? trimmed (list "二段跳" "空中再跳" "两段跳" "双跳"))
+             (we-has? low (list "double jump" "double-jump" "air jump")))
+         (hash "domain" "law" "id" "double.1" "form" (law-form "double.1")
+               "say" (if zh "获得二段跳法则" "Double jump enabled")))
+        ((or (we-has? trimmed (list "重力轻" "低重力" "轻一点" "飘一点" "失重" "浮空"))
+             (we-has? low (list "low gravity" "lighter gravity" "less gravity" "floatier" "feather gravity")))
+         (hash "domain" "law" "id" "feather.2" "form" (law-form "feather.2")
+               "say" (if zh "重力变轻了" "Gravity is lighter")))
+        ((or (we-has? trimmed (list "重力重" "高重力" "重一点" "沉一点"))
+             (we-has? low (list "heavy gravity" "more gravity" "heavier")))
+         (hash "domain" "law" "id" "boot.2" "form" (law-form "boot.2")
+               "say" (if zh "重力变沉了" "Gravity is heavier")))
+        ((or (we-has? trimmed (list "跳更高" "跳得更高" "弹跳" "弹簧跳"))
+             (we-has? low (list "jump higher" "higher jump" "spring jump" "super jump")))
+         (hash "domain" "law" "id" "spring.2" "form" (law-form "spring.2")
+               "say" (if zh "跳跃更有力了" "Higher jump active")))
+        ((or (we-has? trimmed (list "吸金币" "磁铁" "吸附"))
+             (we-has? low (list "magnet" "pull coins" "coin magnet")))
+         (hash "domain" "law" "id" "magnet.2" "form" (law-form "magnet.2")
+               "say" (if zh "金币磁铁生效" "Coin magnet active")))
+        ((or (we-has? trimmed (list "滑得更远" "滑铲更久" "长滑铲"))
+             (we-has? low (list "longer slide" "slide farther" "super slide")))
+         (hash "domain" "law" "id" "slide.2" "form" (law-form "slide.2")
+               "say" (if zh "滑铲更流畅了" "Longer slide active")))
+        (else #f)))))
+
+; ---- 3. Tune EDSL 自然语言解析 ----
+(define TUNE-WISH-TENSE
+  "(tune wish-tense (key D minor) (tempo 118) (chords vi IV I V) (motif 0 2 3 5 7 5 3 2) (tone triangle 920 0.01 0.18) (pad sine 540 0.03 0.28) (kick 1 0 0 0 1 0 1 0) (snare 0 0 1 0 0 0 1 0) (hat 1 0 1 0 1 0 1 0) (swing 0.04) (layers 4) (gain 0.14))")
+
+(define TUNE-WISH-CALM
+  "(tune wish-calm (key F pentatonic) (tempo 84) (chords I IV vi V) (motif 0 2 4 5 4 2 0 2) (tone sine 760 0.03 0.28) (pad sine 480 0.06 0.36) (kick 1 0 0 0 0 0 0 0) (snare 0 0 0 0 1 0 0 0) (hat 0 0 1 0 0 0 1 0) (swing 0.08) (layers 2) (gain 0.10))")
+
+(define TUNE-WISH-BRIGHT
+  "(tune wish-bright (key G major) (tempo 108) (chords I V vi IV) (motif 0 2 4 7 5 4 2 4) (tone triangle 980 0.02 0.20) (pad triangle 640 0.04 0.28) (kick 1 0 0 0 1 0 0 0) (snare 0 0 1 0 0 0 1 0) (hat 1 0 1 0 1 0 1 0) (swing 0.06) (layers 3) (gain 0.13))")
+
+(define TUNE-WISH-MYSTIC
+  "(tune wish-mystic (key E dorian) (tempo 94) (chords ii V I vi) (motif 0 3 5 7 5 3 2 0) (tone sine 820 0.03 0.26) (pad sine 520 0.06 0.34) (kick 1 0 0 0 0 0 1 0) (snare 0 0 0 0 1 0 0 0) (hat 0 1 0 1 0 1 0 1) (swing 0.07) (layers 3) (gain 0.11))")
+
+(define TUNE-WISH-RETRO
+  "(tune wish-retro (key A mixolydian) (tempo 114) (chords I IV V IV) (motif 0 4 5 7 4 5 2 0) (tone square 760 0.01 0.16) (pad triangle 580 0.03 0.24) (kick 1 0 0 0 1 0 1 0) (snare 0 0 1 0 0 0 1 0) (hat 1 0 1 0 1 0 1 0) (swing 0.02) (layers 3) (gain 0.12))")
+
+(define (wish-music-mention? text low)
+  (or (we-has? text (list "音乐" "配乐" "曲子" "旋律" "BGM" "bgm" "节奏"))
+      (we-has? low (list "music" "tune" "song" "bgm" "beat" "melody" "soundtrack"))))
+
+(define (wish-tune-edsl text lang)
+  (if (not (string? text))
+    #f
+    (let* ((trimmed (trim-edges text))
+           (low (string-downcase trimmed))
+           (zh (string=? lang "zh")))
+      (cond
+        ((string-prefix? trimmed "(tune ")
+         (hash "domain" "tune" "form" trimmed "direct" #t
+               "say" (if zh "配乐将在下一小节切换" "Tune queued for next bar")))
+        ((not (wish-music-mention? trimmed low)) #f)
+        ((or (we-has? trimmed (list "紧张" "燃" "激动" "战斗" "史诗" "刺激"))
+             (we-has? low (list "tense" "intense" "epic" "dramatic" "boss" "action")))
+         (hash "domain" "tune" "form" TUNE-WISH-TENSE
+               "say" (if zh "紧张配乐将在下一小节切入" "Tense tune queued for next bar")))
+        ((or (we-has? trimmed (list "轻松" "舒缓" "温柔" "安静" "放松" "治愈"))
+             (we-has? low (list "calm" "chill" "gentle" "relax" "soft" "peaceful")))
+         (hash "domain" "tune" "form" TUNE-WISH-CALM
+               "say" (if zh "舒缓配乐将在下一小节切入" "Calm tune queued for next bar")))
+        ((or (we-has? trimmed (list "欢快" "开心" "明亮" "阳光" "轻快"))
+             (we-has? low (list "happy" "upbeat" "bright" "cheerful" "joy")))
+         (hash "domain" "tune" "form" TUNE-WISH-BRIGHT
+               "say" (if zh "欢快配乐将在下一小节切入" "Bright tune queued for next bar")))
+        ((or (we-has? trimmed (list "神秘" "梦幻" "星空" "宇宙" "奇幻"))
+             (we-has? low (list "mystic" "dreamy" "cosmic" "space" "mystery")))
+         (hash "domain" "tune" "form" TUNE-WISH-MYSTIC
+               "say" (if zh "神秘配乐将在下一小节切入" "Mystic tune queued for next bar")))
+        ((or (we-has? trimmed (list "复古" "像素" "电子" "芯片" "街机"))
+             (we-has? low (list "retro" "chiptune" "synth" "arcade" "8bit")))
+         (hash "domain" "tune" "form" TUNE-WISH-RETRO
+               "say" (if zh "复古电子配乐将在下一小节切入" "Retro tune queued for next bar")))
+        (else #f)))))
+
+; 统一路由：优先匹配直接 EDSL 或明确的角色/物理法则/配乐许愿
+(define (wish-edsl-route text lang)
+  (let ((h (wish-hero-edsl text lang)))
+    (if h h
+      (let ((l (wish-law-edsl text lang)))
+        (if l l
+          (wish-tune-edsl text lang))))))
+
+; 统一 Hero EDSL 的 LLM 系统提示词（取代旧的 (hero KIND R G B)）
+(define HERO-EDSL-SYS
+  "You style the runner in Lumen Run. Reply with one short cheerful sentence, then one (hero STYLE [(primary R G B)] [(accent R G B)] [(glow R G B)] [(decor (KIND SCALE INTENSITY R G B) ...)]) s-expression. STYLE is one of lumen, mecha, kitsune, origami, knight, keep. KIND is one of cape, scarf, halo, crown, horns, wings, orbit, trail (at most 4 unique kinds, SCALE 0.5..1.5, INTENSITY 0.2..1.5, channels 0..1, bright primary and glow). No markdown.")

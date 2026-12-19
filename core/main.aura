@@ -159,7 +159,7 @@
     ((= slow-step 3)
      (begin (require "lib/evolve") (set! slow-step 4)))
     ((= slow-step 4)
-     (begin (require "lib/wish") (set! slow-step 5)))
+     (begin (require "lib/wish") (require "lib/wish-edsl") (set! slow-step 5)))
     ; Sky, the archive, and the mix used to compile on the first clear.
     ; That require sat inside the crossing tick. Load each one here,
     ; and set the flag the later call checks, so the gate does not.
@@ -262,6 +262,8 @@
 (define pals-rows (list))
 ; #f is the light-keeper. A hash is a hero clause the view draws instead.
 (define hero-now #f)
+(define hero-edsl-now #f)
+(define hero-edsl-form "")
 ; Consecutive pickups inside 2.4s. A shield block and a level clear
 ; share the same roster step, and the latch stops a streak of three
 ; from firing on every later tick.
@@ -2779,6 +2781,11 @@
     hero-now
     (hash "kind" "keeper" "plan" "keeper" "r" 0.95 "g" 0.72 "b" 0.45)))
 
+(define (hero-edsl-public)
+  (if (hash? hero-edsl-now)
+    (edsl-hero-pub hero-edsl-now)
+    #f))
+
 (define (runner-kind)
   (if (hash? hero-now)
     (hash-ref hero-now "kind" "keeper")
@@ -2817,7 +2824,7 @@
         "bend" bend-now "loot" loot-now
         "worth" (loot-worth loot-now)
         "motif" motif-now "scene" scene-now
-        "pals" pals-rows "hero" (hero-public) "provider" llm-provider
+        "pals" pals-rows "hero" (hero-public) "heroEdsl" (hero-edsl-public) "provider" llm-provider
         "model" (active-model) "providers" (ready-providers)
         "props" props "proto" (proto-table props) "sun-hide" sun-hide "shown" shown
         "level" level-n "goal" level-x1 "level0" level-x0
@@ -2885,7 +2892,7 @@
         "pace" pace "points" (floor (player-score player))
         "pressure" pressure-now
         "motif" motif-now "scene" scene-now
-        "pals" pals-rows "hero" (hero-public) "provider" llm-provider
+        "pals" pals-rows "hero" (hero-public) "heroEdsl" (hero-edsl-public) "provider" llm-provider
         "model" (active-model) "providers" (ready-providers)
         "world" (hash-ref world-tree "tip" "")
         "thing" (if (hash? thing-live) (hash-ref thing-live "public" #f) #f)
@@ -3026,7 +3033,7 @@
         "scene" scene-now
         "ahead" (obstacles-ahead)
         "pals" pals-rows
-        "hero" (hero-public)
+        "hero" (hero-public) "heroEdsl" (hero-edsl-public)
         "provider" llm-provider
         "model" (active-model)
         "providers" (ready-providers)
@@ -5282,7 +5289,8 @@
 
 (define (model-sys domain)
   (cond
-    ((or (string=? domain "npc") (string=? domain "hero")) PALS-SYS)
+    ((string=? domain "npc") PALS-SYS)
+    ((string=? domain "hero") HERO-EDSL-SYS)
     ((string=? domain "world") BIOME-SYS)
     (else SYS)))
 
@@ -5290,8 +5298,8 @@
   (cond
     ((string=? domain "npc") (llm-prompt "pals"))
     ((string=? domain "hero")
-     (string-append "The runner is now " (runner-kind)
-                    ". Change the runner. Reply with one short sentence, then one (hero KIND R G B). Keep every friend."))
+     (string-append "The runner is now " (if (> (string-length hero-edsl-form) 0) hero-edsl-form "(hero lumen)")
+                    ". Change the runner look. Reply with one short sentence, then one (hero STYLE (decor ...)) form."))
     ((string=? domain "world")
      (string-append "Invent a different bright place. Current id is " biome-now
                     ". Start with one short sentence, then one (biome ...) form."))
@@ -7742,11 +7750,160 @@
           #f))
       #f)))
 
+(define (apply-hero-edsl! c form say)
+  (load-slow!)
+  (let ((clean (if (string? form) (trim-edges form) "")))
+    (if (= (string-length clean) 0)
+      (begin
+        (set! hero-edsl-now #f)
+        (set! hero-edsl-form "")
+        (set! rules-dirty #t)
+        (note! "KEEP" "reset" "hero" (if (string=? wish-locale "zh") "已恢复默认角色造型" "Runner look reset") "hero")
+        (set! rules-thin #f)
+        (send-rules! c)
+        #t)
+      (let ((res (edsl-hero-check clean)))
+        (if (and (hash? res) (hash-ref res "ok" #f))
+          (begin
+            (set! hero-edsl-now (hash-ref res "hero" #f))
+            (set! hero-edsl-form clean)
+            (set! rules-dirty #t)
+            (note! "KEEP" "fair" "hero"
+                   (if (and (string? say) (> (string-length say) 0)) say
+                     (if (string=? wish-locale "zh") "角色造型留下了" "Runner look kept"))
+                   "hero")
+            (set! rules-thin #f)
+            (send-rules! c)
+            #t)
+          (begin
+            (note! "ROLLBACK" (if (hash? res) (hash-ref res "why" "hero") "hero") "hero"
+                   (if (string=? wish-locale "zh") "这个角色造型没有通过校验" "That runner look did not pass the gate")
+                   "hero")
+            #f))))))
+
+(define (on-hero c msg)
+  (load-slow!)
+  (let ((text (hash-ref msg "text" "")))
+    (if (or (not (string? text)) (> (string-length text) 700))
+      (note! "ROLLBACK" "shape" "hero" "角色造型没有换" "hero")
+      (apply-hero-edsl! c text "")))
+  (flush-notes! c))
+
+(define (apply-wish-law! c id form say)
+  (load-slow!)
+  (if (and (string? id) (string=? id "clear"))
+    (let ((base (law-base-rules)))
+      (law-set-cells! base)
+      (set! published-g g-now)
+      (set! published-jump jump-now)
+      (set! published-slide slide-now)
+      (set! published-speed speed-now)
+      (set! published-air air-now)
+      (set! published-magnet magnet-now)
+      (set! law-active (list))
+      (set! rule-rev (+ rule-rev 1))
+      (set! rules-dirty #t)
+      (note! "KEEP" "fair" "laws" (if (string? say) say "物理法则已恢复默认") "laws")
+      (send c (hash "op" "laws" "active" law-active
+                    "titles" (resonance-titles law-active (law-locale))))
+      (set! rules-thin #f)
+      (send-rules! c)
+      #t)
+    (let ((parsed (if (string? form) (law-form-parse form) #f)))
+      (if (not (and (hash? parsed) (hash-ref parsed "ok" #f)))
+        (begin
+          (note! "ROLLBACK" (if (hash? parsed) (hash-ref parsed "why" "shape") "shape") "laws"
+                 (if (string=? wish-locale "zh") "这条物理法则没有通过校验" "That world law did not pass the gate")
+                 "laws")
+          #f)
+        (let* ((cid (let ((sp (hash-ref parsed "spec" #f))) (if (hash? sp) (hash-ref sp "id" "") (if (string? id) id ""))))
+               (active (law-active-join law-active cid))
+               (rules (law-active-compose (law-base-rules) active))
+               (laid (layout-form (pattern-form seed next-id band) rules))
+               (fair (and (layout-fair? laid) (autopilot-clear? (hash-ref laid "pieces") rules)))
+               (cand (evo:candidate (law-join (law-active-ids active))
+                                    (hash "id" (string-append "wl-" cid) "target" "rule-gravity")))
+               (trial (evo:trial cand
+                                 (hash "timeout-ms" 1200
+                                       "apply" (lambda (x) #t)
+                                       "evaluate"
+                                       (lambda (x)
+                                         (hash "status" "ok"
+                                               "objectives" (hash "fair" (if fair 1.0 0.0))
+                                               "constraints" (hash "reachable" (if fair 0.0 1.0) "safe" 0.0)
+                                               "behavior" (hash "band" (exact->inexact band))))))))
+          (if (and fair trial (evo:trial-ok? trial) (evo:feasible? trial))
+            (begin
+              (law-set-cells! rules)
+              (set! published-g g-now)
+              (set! published-jump jump-now)
+              (set! published-slide slide-now)
+              (set! published-speed speed-now)
+              (set! published-air air-now)
+              (set! published-magnet magnet-now)
+              (set! law-active active)
+              (set! rule-rev (+ rule-rev 1))
+              (set! rules-dirty #t)
+              (note! "KEEP" "fair" "laws" (if (string? say) say cid) "laws")
+              (send c (hash "op" "laws" "active" law-active
+                            "titles" (resonance-titles law-active (law-locale))))
+              (set! rules-thin #f)
+              (send-rules! c)
+              #t)
+            (begin
+              (note! "ROLLBACK" "reachable" "laws"
+                     (if (string=? wish-locale "zh") "这条法则组合过不去，已回滚" "That law combination is not reachable")
+                     "laws")
+              #f)))))))
+
+(define (apply-wish-tune! c form say)
+  (load-slow!)
+  (let ((gate (music-gate form)))
+    (if (and (hash? gate) (string=? (hash-ref gate "verdict" "") "KEEP"))
+      (begin
+        (set! tune-prev tune-now)
+        (set! tune-now form)
+        (set! tune-pub-ready #f)
+        (tune-send! "KEEP" "fair" form)
+        (set! rules-dirty #t)
+        (note! "KEEP" "fair" "tune"
+               (if (and (string? say) (> (string-length say) 0)) say
+                 (if (string=? wish-locale "zh") "配乐将在下一小节切换" "Tune queued for next bar"))
+               "tune")
+        #t)
+      (begin
+        (note! "ROLLBACK" (if (hash? gate) (hash-ref gate "why" "shape") "shape") "tune"
+               (if (string=? wish-locale "zh") "这段配乐没有通过门禁" "That tune did not pass the gate")
+               "tune")
+        #f))))
+
+(define (wish-edsl-dispatch! c raw text)
+  (load-slow!)
+  (let* ((direct? (and (string? raw) (<= (string-length raw) 700) (not (banned? raw))
+                       (let ((t (trim-edges raw)))
+                         (or (string-prefix? t "(hero ")
+                             (string-prefix? t "(law ")
+                             (string-prefix? t "(tune ")))))
+         (routed (if direct?
+                   (wish-edsl-route (trim-edges raw) wish-locale)
+                   (wish-edsl-route text wish-locale))))
+    (if (not (hash? routed))
+      #f
+      (let ((dom (hash-ref routed "domain" ""))
+            (form (hash-ref routed "form" ""))
+            (say (hash-ref routed "say" "")))
+        (cond
+          ((string=? dom "hero") (begin (apply-hero-edsl! c form say) #t))
+          ((string=? dom "law") (begin (apply-wish-law! c (hash-ref routed "id" "") form say) #t))
+          ((string=? dom "tune") (begin (apply-wish-tune! c form say) #t))
+          (else #f))))))
+
 (define (on-wish c msg)
   (set! wish-locale (wish-lang (hash-ref msg "lang" "")))
   (if (wish-has-audio? msg)
     (wish-note! "ROLLBACK" "audio")
-    (let ((text (wish-clean (hash-ref msg "text" "")))
+    (let ((raw (hash-ref msg "text" ""))
+          (text (wish-clean (hash-ref msg "text" "")))
           (source (wish-source (hash-ref msg "source" ""))))
       (cond
         ((string=? source "") (wish-note! "ROLLBACK" "hear"))
@@ -7758,6 +7915,7 @@
          (if (or (llm-posting?) (chat-open?) trial-open)
            (note! "ROLLBACK" "busy" "biome" (world-stay) "world")
            (archive-offer! #t)))
+        ((wish-edsl-dispatch! c raw text) #t)
         ((edsl-free-form text) (wish-world! c text))
         (else
          ; A named city comes before the built-in voice. 下一个城市
@@ -10095,6 +10253,7 @@
       ((string=? op "portal") (on-portal c msg))
       ((string=? op "grade") (on-grade c msg))
       ((string=? op "dress") (on-dress c msg))
+      ((string=? op "hero") (on-hero c msg))
       ((string=? op "thing-bad") (on-thing-bad c msg))
       ((string=? op "provider") (on-provider c msg))
       ((string=? op "audit") (on-audit c msg))

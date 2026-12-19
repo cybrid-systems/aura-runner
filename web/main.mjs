@@ -2,7 +2,7 @@ import { DT, bodyLane, clearVarJump, makePlayer, praiseClear, pressJump, pressLa
 import { loadKernel } from "./kernel.mjs";
 import { gradeForPace, invalidateRoadIndex, paceOnGrade, roadGrade, roadHeight } from "./road.mjs";
 import { cancelPortal, createPortalState, portalBanner, portalMessage, portalVisual, startPortal, stepPortal } from "./portal.mjs";
-import { DEFAULT_HERO_FORM, formatHeroEdsl, heroStyleLabel, isHeroStyle, parseHeroEdsl, readHeroStyle, resolveHeroLook, writeHeroStyle } from "./hero.mjs";
+import { DEFAULT_HERO_FORM, acceptHeroSpec, formatHeroEdsl, heroStyleLabel, isHeroStyle, parseHeroEdsl, readHeroStyle, resolveHeroLook, writeHeroStyle } from "./hero.mjs";
 import { applyParamTable } from "./paramtable.mjs";
 import { applyPrototypes } from "./prototypes.mjs";
 import { shaderStats } from "./post.mjs";
@@ -690,6 +690,18 @@ const HERO_PLANS = new Set([
 ]);
 
 function applyHero(msg) {
+  if (msg && msg.heroEdsl && typeof msg.heroEdsl === "object") {
+    const valid = acceptHeroSpec(msg.heroEdsl);
+    if (valid) {
+      heroEdslSpec = valid;
+      if (valid.style && valid.style !== "keep") {
+        heroStyle = valid.style;
+        writeHeroStyle(localStorage, heroStyle);
+      }
+      paintHeroPicker();
+      paintNotes();
+    }
+  }
   const row = msg.hero;
   if (!row || typeof row !== "object") return;
   const kind = typeof row.kind === "string" ? row.kind.toLowerCase() : "keeper";
@@ -913,6 +925,9 @@ function setHeroStyle(next) {
   }
   paintHeroPicker();
   paintNotes();
+  if (ws && ws.readyState === 1) {
+    ws.send(JSON.stringify({ op: "hero", text: activeHeroForm() }));
+  }
   return true;
 }
 
@@ -945,6 +960,9 @@ function applyHeroEdit() {
     note.textContent = result.ok
       ? (result.cleared ? "RESET  " + heroStyle : "KEEP  " + result.spec.style + " · " + result.spec.decor.length + " decor")
       : "ROLLBACK  " + (result.why || "hero");
+  }
+  if (result.ok && ws && ws.readyState === 1) {
+    ws.send(JSON.stringify({ op: "hero", text: result.cleared ? "" : result.form }));
   }
 }
 
@@ -4111,6 +4129,23 @@ if (dressApply) dressApply.addEventListener("click", applyDressEdit);
 window.__lumenSetDress = (text) => setActiveDress(text);
 const heroApply = document.getElementById("hero-apply");
 if (heroApply) heroApply.addEventListener("click", applyHeroEdit);
+const notesWishInput = document.getElementById("notes-wish-input");
+const notesWishSend = document.getElementById("notes-wish-send");
+const notesWishNote = document.getElementById("notes-wish-note");
+function sendNotesWish() {
+  if (!notesWishInput) return;
+  const text = notesWishInput.value.trim();
+  if (!text) return;
+  if (ws && ws.readyState === 1) {
+    ws.send(JSON.stringify({ op: "wish", text, lang: LANG === "zh" ? "zh-CN" : "en", source: "type" }));
+    if (notesWishNote) notesWishNote.textContent = "SENT  " + text;
+    notesWishInput.value = "";
+  } else if (notesWishNote) {
+    notesWishNote.textContent = "OFFLINE";
+  }
+}
+if (notesWishSend) notesWishSend.addEventListener("click", sendNotesWish);
+if (notesWishInput) notesWishInput.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); sendNotesWish(); } });
 window.__lumenSetHero = (text) => setActiveHeroEdsl(text);
 window.__lumenSetHeroStyle = (style) => setHeroStyle(style);
 const heroBtn = document.getElementById("hero-btn");
