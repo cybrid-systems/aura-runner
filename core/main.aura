@@ -451,58 +451,32 @@
   (if (and (number? n) (= (exact->inexact n) 0.0)) 0.0 1.0))
 
 (define thing-src-now "")
-; The thing is a cosmetic string. Read the live cell instead of
-; rebinding the define: a mutate:rebind recompiles the module for 1-2 s
-; on the install tick. The full source below carries the same reader so
-; a later rule publish keeps it.
-(define (thing-form) thing-src-now)
-(define (full-src)
-  (string-append
-    "(define (thing-form) thing-src-now)\n"
-    (hot-source g-now jump-now slide-now speed-now coyote-now forgive-now hue-now motif-now scene-now pals-now air-now magnet-now pad-now jump-buffer-now slide-buffer-now var-jump-now)))
+; True when core/hot.aura has been installed in the workspace.
+(define hot-loaded #f)
 
-; Play keeps go through the cell readers. Building and scanning the whole
-; hot source on that path was a visible slice of the publish. The set-code
-; fallback and a boot install still need the real text.
+(define (law-src-now)
+  (if (and (pair? law-active) (not (null? law-active)))
+    (law-join (law-active-ids law-active))
+    ""))
+
+(define (full-src)
+  (hot-source-all
+    g-now jump-now slide-now speed-now coyote-now forgive-now hue-now
+    motif-now scene-now pals-now air-now magnet-now pad-now
+    jump-buffer-now slide-buffer-now var-jump-now
+    thing-src-now edsl-form hero-edsl-form (law-src-now) loot-now tune-now))
+
+; Full live source for charter checks and the set-code fallback.
 (define (publish-src)
-  (if (and pub-on (not (env-on? "LUMEN_SKIP_REBIND")))
-    ""
-    (full-src)))
+  (full-src))
 
 (define (rule-body n)
   (string-append "(lambda () " (num-src n) ")"))
 
-; One rebind per hot define, before the port opens. Each body reads the
-; cell the tick already writes, so later keeps do not mutate. A numeric
-; lambda would freeze the value and the next publish would pay the
-; boundary again.
-(define (install-readers!)
-  (let ((ok (rebind-name! "rule-gravity" "(lambda () g-now)")))
-    (begin
-      (rebind-name! "rule-jump-v" "(lambda () jump-now)")
-      (rebind-name! "rule-slide-s" "(lambda () slide-now)")
-      (rebind-name! "rule-run-speed" "(lambda () speed-now)")
-      (rebind-name! "rule-coyote-s" "(lambda () coyote-now)")
-      (rebind-name! "rule-forgive" "(lambda () forgive-now)")
-      (rebind-name! "rule-pickup-pad" "(lambda () pad-now)")
-      (rebind-name! "rule-jump-buffer-s" "(lambda () jump-buffer-now)")
-      (rebind-name! "rule-slide-buffer-s" "(lambda () slide-buffer-now)")
-      (rebind-name! "rule-hue" "(lambda () hue-now)")
-      (rebind-name! "rule-double-jump" "(lambda () air-now)")
-      (rebind-name! "rule-magnet" "(lambda () magnet-now)")
-      (rebind-name! "rule-var-jump" "(lambda () var-jump-now)")
-      (rebind-name! "motif-form" "(lambda () motif-now)")
-      (rebind-name! "scene-form" "(lambda () scene-now)")
-      (rebind-name! "pals-form" "(lambda () pals-now)")
-      (rebind-name! "thing-form" "(lambda () thing-src-now)")
-      (if ok "rebind" "fail"))))
-
 (define (publish-all!)
-  ; The skip-rebind test still has to report set-code. Readers would
-  ; publish "rebind" and hide that path. A normal boot installs readers.
-  (let ((how (if (env-on? "LUMEN_SKIP_REBIND")
-               (publish-rule! "rule-gravity" (rule-body g-now) (full-src))
-               (install-readers!))))
+  ; Boot verification through the real publish-rule! path (mutate:rebind,
+  ; or set-code when LUMEN_SKIP_REBIND is set).
+  (let ((how (publish-rule! "rule-gravity" (rule-body g-now) (full-src))))
     (set! publish-via how)
     (set! rule-rev (+ rule-rev 1))
     how))
@@ -707,6 +681,36 @@
         (set! rules-dirty #t)
         (param-start!)))
     how))
+
+(define (publish-edsl-form! name body)
+  (if (not hot-loaded)
+    "rebind"
+    (let ((how (publish-rule! name body (publish-src))))
+      (if (string=? how "charter")
+        (note! "ROLLBACK" (charter-why name) "rule" (charter-cue) "rule")
+        (begin
+          (set! publish-via how)
+          (set! rule-rev (+ rule-rev 1))
+          (set! rules-dirty #t)))
+      how)))
+
+(define (publish-biome! form)
+  (publish-edsl-form! "biome-form" (biome-body (if (string? form) form ""))))
+
+(define (publish-hero! form)
+  (publish-edsl-form! "hero-form" (hero-body (if (string? form) form ""))))
+
+(define (publish-law-form! active)
+  (let ((txt (if (and (pair? active) (not (null? active)))
+               (law-join (law-active-ids active))
+               "")))
+    (publish-edsl-form! "laws-form" (law-body txt))))
+
+(define (publish-loot! name)
+  (publish-edsl-form! "loot-form" (loot-body (if (and (string? name) (> (string-length name) 0)) name "coin"))))
+
+(define (publish-tune! form)
+  (publish-edsl-form! "tune-form" (tune-body (if (string? form) form ""))))
 
 ; A spare-time number rides along in rest. It stays inside the evidence
 ; hash. A separate decision would count as another trial and drag the mean.
@@ -1230,10 +1234,12 @@
           #f)))))
 
 (define (edsl-clear!)
-  (set! edsl-form "")
-  (set! edsl-spec #f)
-  (set! edsl-held #f)
-  (set! edsl-fallback-form ""))
+  (let ((had (and (string? edsl-form) (> (string-length edsl-form) 0))))
+    (set! edsl-form "")
+    (set! edsl-spec #f)
+    (set! edsl-held #f)
+    (set! edsl-fallback-form "")
+    (if had (publish-biome! "") #f)))
 
 ; A spoken built-in venue. Drop the mix and any dream that would
 ; replace it on the next reply or the next gate.
@@ -1305,6 +1311,7 @@
         (set! edsl-ready #f)
         (set! edsl-theme-now "")
         (set! edsl-hint "")
+        (publish-biome! edsl-form)
         (set! rules-dirty #t)
         (set! rules-thin #f)
         #t))))
@@ -1326,6 +1333,7 @@
         (set! edsl-ready #f)
         (set! edsl-theme-now "")
         (set! edsl-hint "")
+        (publish-biome! edsl-form)
         (set! rules-dirty #t)
         (set! rules-thin #f)
         #t))))
@@ -2817,6 +2825,7 @@
         "var-min" var-min-now
         "hue" hue-now "ph" (feel-num "ph") "pw" (feel-num "pw") "sh" (feel-num "sh")
         "via" publish-via
+        "rebindCount" rebind-count "rebindMs" rebind-last-ms
         "sky" (list sky-r sky-g sky-b)
         "ground" (list ground-r ground-g ground-b)
         "flower" flower-now "density" density-now "light" light-now
@@ -2844,6 +2853,7 @@
 (define (rules-thin-msg)
   (hash "op" "rules" "rev" rule-rev
         "via" publish-via
+        "rebindCount" rebind-count "rebindMs" rebind-last-ms
         "props" props "sun-hide" sun-hide "shown" shown))
 
 (define (send-rules! c)
@@ -2869,6 +2879,7 @@
   (hash "op" "welcome" "seed" seed
         "replay" (string-append "LUMEN-" (int-str seed))
         "rev" rule-rev "via" publish-via
+        "rebindCount" rebind-count "rebindMs" rebind-last-ms
         "g" g-now "jump" jump-now "speed" speed-now
         "air" air-now "magnet" magnet-now
         "slide" slide-now "coyote" coyote-now "forgive" forgive-now
@@ -3293,23 +3304,15 @@
     ((string=? target "pals-form") (pals-body text))
     (else (motif-body text))))
 
-; The async rebind lands a tick or two after the tick that queued it.
-; The KEEP decision compares this shadow, so it does not roll back just
-; because the define has not caught up. The cells (motif-now and the
-; rest) are what the picture and the physics read.
-(define land-shadow (hash))
-
+; Read the live rebound binding directly from the incrementally compiled define.
 (define (live-for name)
-  (let ((shadow (hash-ref land-shadow name #f)))
-    (if (string? shadow)
-      shadow
-      (cond
-        ((string=? name "scene-form") (live-scene))
-        ((string=? name "pals-form") (live-pals))
-        (else (live-motif))))))
+  (cond
+    ((string=? name "scene-form") (live-scene))
+    ((string=? name "pals-form") (live-pals))
+    (else (live-motif))))
 
 ; The search only needs a yes. Publishing inside every sample rebinds the
-; live rules once per budget step. The one real publish is binding-landed!.
+; live rules once per budget step. The one real publish is binding-landed?.
 (define (phrase-apply target)
   (lambda (s c) #t))
 
@@ -3319,18 +3322,15 @@
           "target" target
           "apply" (phrase-apply target))))
 
-; Publish first. A cell reader already matches the phrase the caller
-; just stored, and returning before publish-rule! would keep a garden
-; that LUMEN_SKIP_SETCODE is supposed to refuse.
+; Execute real mutate:rebind (or set-code fallback) and verify the live
+; rebound procedure returns the expected phrase.
 (define (binding-landed? name body expected)
   (let ((how (publish-rule! name body (publish-src))))
     (if (or (not (string? how)) (string=? how "fail") (string=? how "charter"))
       #f
       (begin
         (set! publish-via how)
-        (if (string=? (live-for name) expected)
-          #t
-          (try (begin (hash-set! land-shadow name expected) #t) (catch (e) #t)))))))
+        (string=? (live-for name) expected)))))
 
 (define (try-tell-commit! search cand ev)
   (try (begin (evo:tell! search (list cand) (list ev))
@@ -3832,6 +3832,7 @@
                 (queue-tell! "motif-form" cand ev)
                 (if (binding-landed? "motif-form" (motif-body form) form)
                   (begin
+                    (if (not (string=? loot-now prev-loot)) (publish-loot! loot-now) #f)
                     (set! motif-pieces pieces)
                     (set! motif-span span)
                     (set! rules-dirty #t)
@@ -4088,6 +4089,7 @@
         2))))
 
 (define (law-reset!)
+  (let ((had-laws (and (pair? law-active) (not (null? law-active)))))
   (set! law-phase 0)
   (set! law-quiet 0)
   (set! law-wait-id "")
@@ -4103,7 +4105,8 @@
   (set! law-safe-wait 0.0)
   (set! law-gap (law-gap-now))
   (set! law-next law-gap)
-  (set! law-via "offer"))
+  (set! law-via "offer")
+  (if had-laws (publish-law-form! (list)) #f)))
 
 (define (law-base-rules)
   (let ((f (feel-for band)))
@@ -4500,9 +4503,8 @@
       (let* ((job law-safe)
              (active (hash-ref job "active"))
              (rules (hash-ref job "rules")))
-        ; The rule readers are cells. Writing the cells is the live update;
-        ; no mutate:rebind is needed, so the next tick never waits on a
-        ; workspace move.
+        ; Rebind all changed numeric rule-* bindings and law-form via mutate:rebind.
+        (law-publish! rules)
         (law-set-cells! rules)
         (set! published-g g-now)
         (set! published-jump jump-now)
@@ -4511,6 +4513,7 @@
         (set! published-air air-now)
         (set! published-magnet magnet-now)
         (set! law-active active)
+        (publish-law-form! active)
         (set! law-pending #f)
         (set! law-safe #f)
         (set! law-phase 0)
@@ -7287,12 +7290,20 @@
                 (thing-hud! "none" (hash "got" (length rows2) "passed" passed "ms" ms
                                          "why" "trial"))))))))))
 
-; Update the live thing cell. Returns "set-code" for the caller's log;
-; there is no mutate:rebind and no module recompile.
+; Incrementally compile and rebind thing-form via (mutate :rebind ...).
+; Used for both new thing installation and thing-rollback!.
 (define (thing-rebind! form)
-  (set! thing-src-now form)
-  (set! rule-rev (+ rule-rev 1))
-  "set-code")
+  (let ((prev thing-src-now))
+    (set! thing-src-now (if (string? form) form ""))
+    (let ((how (publish-rule! "thing-form" (thing-body thing-src-now) (publish-src))))
+      (if (or (not (string? how)) (string=? how "fail") (string=? how "charter"))
+        (begin
+          (set! thing-src-now prev)
+          "fail")
+        (begin
+          (set! publish-via how)
+          (set! rule-rev (+ rule-rev 1))
+          how)))))
 
 (define (thing-cue-zh role name)
   (cond
@@ -7492,6 +7503,7 @@
          (begin
            (set! pals-rows (list))
            (set! pals-now (roster-text (list) hero-now))
+           (publish-phrase! "pals-form" (pals-body pals-now))
            (set! guest-at 4)
            (set! rules-dirty #t)
            (set! rules-thin #f)
@@ -7696,6 +7708,7 @@
         (set! edsl-spec (if (string=? (hash-ref found "recipe" "") "mix")
                           (edsl-pub found)
                           #f))
+        (publish-biome! edsl-form)
         (set! rules-dirty #t)
         (set! rules-thin #f)
         #t))))
@@ -7712,6 +7725,7 @@
       (set! edsl-spec (car (cdr (cdr held))))
       (set! biome-pin (car (cdr (cdr (cdr held)))))
       (set! wish-hold #f)
+      (publish-biome! edsl-form)
       (set! rules-dirty #t)
       (set! rules-thin #f)
       #t)))
@@ -7828,6 +7842,7 @@
       (begin
         (set! hero-edsl-now #f)
         (set! hero-edsl-form "")
+        (publish-hero! "")
         (set! rules-dirty #t)
         (note! "KEEP" "reset" "hero" (if (string=? wish-locale "zh") "已恢复默认角色造型" "Runner look reset") "hero")
         (set! rules-thin #f)
@@ -7835,17 +7850,28 @@
         #t)
       (let ((res (edsl-hero-check clean)))
         (if (and (hash? res) (hash-ref res "ok" #f))
-          (begin
+          (let ((prev-hero hero-edsl-now)
+                (prev-form hero-edsl-form))
             (set! hero-edsl-now (hash-ref res "hero" #f))
             (set! hero-edsl-form clean)
-            (set! rules-dirty #t)
-            (note! "KEEP" "fair" "hero"
-                   (if (and (string? say) (> (string-length say) 0)) say
-                     (if (string=? wish-locale "zh") "角色造型留下了" "Runner look kept"))
-                   "hero")
-            (set! rules-thin #f)
-            (send-rules! c)
-            #t)
+            (let ((how (publish-hero! clean)))
+              (if (or (not (string? how)) (string=? how "fail") (string=? how "charter"))
+                (begin
+                  (set! hero-edsl-now prev-hero)
+                  (set! hero-edsl-form prev-form)
+                  (note! "ROLLBACK" "commit" "hero"
+                         (if (string=? wish-locale "zh") "角色造型发布失败，已回滚" "Runner look publish failed")
+                         "hero")
+                  #f)
+                (begin
+                  (set! rules-dirty #t)
+                  (note! "KEEP" "fair" "hero"
+                         (if (and (string? say) (> (string-length say) 0)) say
+                           (if (string=? wish-locale "zh") "角色造型留下了" "Runner look kept"))
+                         "hero")
+                  (set! rules-thin #f)
+                  (send-rules! c)
+                  #t))))
           (begin
             (note! "ROLLBACK" (if (hash? res) (hash-ref res "why" "hero") "hero") "hero"
                    (if (string=? wish-locale "zh") "这个角色造型没有通过校验" "That runner look did not pass the gate")
@@ -7864,6 +7890,7 @@
   (load-slow!)
   (if (and (string? id) (string=? id "clear"))
     (let ((base (law-base-rules)))
+      (law-publish! base)
       (law-set-cells! base)
       (set! published-g g-now)
       (set! published-jump jump-now)
@@ -7872,6 +7899,7 @@
       (set! published-air air-now)
       (set! published-magnet magnet-now)
       (set! law-active (list))
+      (publish-law-form! law-active)
       (set! rule-rev (+ rule-rev 1))
       (set! rules-dirty #t)
       (note! "KEEP" "fair" "laws" (if (string? say) say "物理法则已恢复默认") "laws")
@@ -7905,6 +7933,7 @@
                                                "behavior" (hash "band" (exact->inexact band))))))))
           (if (and fair trial (evo:trial-ok? trial) (evo:feasible? trial))
             (begin
+              (law-publish! rules)
               (law-set-cells! rules)
               (set! published-g g-now)
               (set! published-jump jump-now)
@@ -7913,6 +7942,7 @@
               (set! published-air air-now)
               (set! published-magnet magnet-now)
               (set! law-active active)
+              (publish-law-form! active)
               (set! rule-rev (+ rule-rev 1))
               (set! rules-dirty #t)
               (note! "KEEP" "fair" "laws" (if (string? say) say cid) "laws")
@@ -7935,6 +7965,7 @@
         (set! tune-prev tune-now)
         (set! tune-now form)
         (set! tune-pub-ready #f)
+        (publish-tune! form)
         (tune-send! "KEEP" "fair" form)
         (set! rules-dirty #t)
         (note! "KEEP" "fair" "tune"
@@ -8063,6 +8094,7 @@
          (note! "KEEP" "same" "loot" (if zh "金币已经是双倍啦" "Coins are already doubled"))
          (begin
            (set! loot-now "gem")
+           (publish-loot! "gem")
            (set! rules-dirty #t)
            (set! rules-thin #f)
            (note! "KEEP" "fair" "loot" (if zh "金币变成双倍啦" "Coins are worth double now")))))
@@ -8071,6 +8103,7 @@
          (note! "KEEP" "same" "loot" (if zh "金币已经是原来的样子" "Coins are already normal"))
          (begin
            (set! loot-now "coin")
+           (publish-loot! "coin")
            (set! rules-dirty #t)
            (set! rules-thin #f)
            (note! "KEEP" "fair" "loot" (if zh "金币恢复原来的样子" "Coins are normal again")))))
@@ -8669,7 +8702,13 @@
        (how-ok? (publish-named! "rule-slide-buffer-s" slide-buffer-now))
        (how-ok? (publish-phrase! "motif-form" (motif-body motif-now)))
        (how-ok? (publish-phrase! "scene-form" (scene-body scene-now)))
-       (how-ok? (publish-phrase! "pals-form" (pals-body pals-now)))))
+       (how-ok? (publish-phrase! "pals-form" (pals-body pals-now)))
+       (how-ok? (publish-biome! edsl-form))
+       (how-ok? (publish-hero! hero-edsl-form))
+       (how-ok? (publish-law-form! law-active))
+       (how-ok? (publish-loot! loot-now))
+       (how-ok? (publish-tune! tune-now))
+       (how-ok? (thing-rebind! thing-src-now))))
 
 (define (scene-install! text)
   (let ((form (if (and (string? text) (> (string-length text) 0)) text default-scene)))
@@ -9135,6 +9174,7 @@
                    (begin
                      (set! tune-prev tune-now)
                      (set! tune-now born)
+                     (publish-tune! born)
                      (tune-send! "KEEP" "fair" born))
                    (tune-send! "ROLLBACK" (hash-ref gate "why" "bounds") tune-now))
                  (set! tune-job #f))))))))))
@@ -11168,6 +11208,7 @@
   (if (llm-configured?) (arm-llm-workers!) #f)
   (set-code (read-file "core/hot.aura"))
   (eval-current)
+  (set! hot-loaded #t)
   (charter-boot!)
   (boot-pals!)
   (set! policy (make-policy))
@@ -11204,8 +11245,8 @@
        (catch (e) #f))
   (param-boot!)
   (boot-note! 95 "规则好了")
-  ; Readers are in. Later publishes must not mutate: the boundary
-  ; stalls the tick even from the other fiber.
+  ; Arm the publish/trial mutual-exclusion lock. Runtime publishes invoke
+  ; real (mutate :rebind ...) under this lock.
   (publish-boot!)
   ; Bind before the model fibers. A taken port used to exit while those
   ; three receivers were still blocked, and the runtime warned about them.

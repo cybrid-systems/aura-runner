@@ -7,16 +7,19 @@
 ; cybrid-systems/aura#6061 and #6062) enforces one-shot consumption
 ; directly on ticket-cell without eval workarounds or boolean shadow
 ; flags.
-
-(define ticket-cell (Linear #f))
-(linear-drop ticket-cell)
+;
+; Start with #f rather than a top-level dropped (Linear #f) so no stale
+; Moved root sits in the module frame and blocks runtime (mutate :rebind).
+(define ticket-cell #f)
 
 ; #t when an unconsumed linear ticket is currently held in ticket-cell.
 (define (ticket-open?)
   (try
-    (begin
-      (let ((b (borrow ticket-cell))) b)
-      #t)
+    (if (eq? ticket-cell #f)
+      #f
+      (begin
+        (let ((b (borrow ticket-cell))) b)
+        #t))
     (catch (e) #f)))
 
 ; Open a linear ticket for payload. #f when an unconsumed ticket is
@@ -32,7 +35,9 @@
 ; Returns (peek payload) when live, or (none) when already consumed.
 (define (ticket-peek)
   (try
-    (list 'peek (let ((b (borrow ticket-cell))) b))
+    (if (eq? ticket-cell #f)
+      (list 'none)
+      (list 'peek (let ((b (borrow ticket-cell))) b)))
     (catch (e) (list 'none))))
 
 ; Move the outstanding ticket out for adoption. Returns (adopt payload).
@@ -40,7 +45,9 @@
 ; and caught to return (spent).
 (define (ticket-adopt!)
   (try
-    (list 'adopt (move ticket-cell))
+    (if (eq? ticket-cell #f)
+      (list 'spent)
+      (list 'adopt (move ticket-cell)))
     (catch (e) (list 'spent))))
 
 ; Drop the outstanding ticket on reject, cancel, or rollback.
@@ -48,9 +55,11 @@
 ; linear ownership check and caught to return (spent).
 (define (ticket-discard!)
   (try
-    (let ((seen (let ((b (borrow ticket-cell))) b)))
-      (linear-drop ticket-cell)
-      (list 'drop seen))
+    (if (eq? ticket-cell #f)
+      (list 'spent)
+      (let ((seen (let ((b (borrow ticket-cell))) b)))
+        (linear-drop ticket-cell)
+        (list 'drop seen)))
     (catch (e) (list 'spent))))
 
 ; Gate verdict for an archive offer: "adopt", "wait", or "reject".

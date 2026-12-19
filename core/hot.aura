@@ -1,5 +1,6 @@
-; Live rules. Installed once with set-code + eval-current. After that,
-; (mutate :rebind) replaces any of these while a run is in progress.
+; Live rules and EDSL bindings. Installed once with set-code + eval-current.
+; After that, every runtime rule / EDSL publish and rollback invokes
+; (mutate :rebind ...) for true incremental compilation hot-rebinding.
 ; The trailing 0 keeps eval-current from warning about an uncalled
 ; procedure on stdout.
 (define (rule-gravity) 32.0)
@@ -27,5 +28,10 @@
 (define (scene-form) "(garden (sky 0.55 0.72 0.95) (ground 0.42 0.68 0.38) (flower daisy 0.45) (light 0.82))")
 (define (pals-form) "(pals (pal kitten mochi 0.95 0.62 0.35 hop) (pal car beep 0.3 0.55 0.95 pace) (pal van nori 0.98 0.78 0.32 pace) (pal racer vroom 0.96 0.45 0.32 follow))")
 (define (thing-form) "")
+(define (biome-form) "")
+(define (hero-form) "")
+(define (laws-form) "")
+(define (loot-form) "coin")
+(define (tune-form) "")
 (define (fork-offer) "")
 0

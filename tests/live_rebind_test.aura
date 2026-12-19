@@ -1,0 +1,120 @@
+; Verify runtime publish-rule! genuinely invokes (mutate :rebind ...) for every
+; EDSL and rule dimension (even with pub-on = #t and concurrent fibers active),
+; updates the live compiled procedure directly, supports rollback via rebind,
+; and preserves charter protection.
+(require "lib/live")
+
+(define (expect name ok)
+  (if ok
+    #t
+    (begin
+      (display "FAIL ")
+      (display name)
+      (newline)
+      (exit 1))))
+
+(set-code (read-file "core/hot.aura"))
+(eval-current)
+(charter-boot!)
+(publish-boot!)
+(rebind-reset-stats!)
+
+; Spawn 4 concurrent fibers to exercise runtime rebind under active concurrency (#6093).
+(define stop-ch (channel:create 4))
+(define done-ch (channel:create 4))
+(let spawn-loop ((i 0))
+  (if (< i 4)
+    (begin
+      (fiber:spawn
+        (lambda ()
+          (let loop ((n 0))
+            (if (channel:try-recv stop-ch)
+              (channel:send done-ch n)
+              (begin
+                (fiber:yield)
+                (loop (+ n 1)))))))
+      (spawn-loop (+ i 1)))
+    #t))
+
+(define (assert-rebind! label target body check-fn)
+  (let ((before rebind-count)
+        (how (publish-rule! target body "")))
+    (expect (string-append label "-via") (string=? how "rebind"))
+    (expect (string-append label "-count") (= rebind-count (+ before 1)))
+    (expect (string-append label "-live") (check-fn))))
+
+; 1. Numeric physics rule
+(assert-rebind! "gravity" "rule-gravity" "(lambda () 24.5)"
+                (lambda () (< (abs (- (rule-gravity) 24.5)) 0.001)))
+
+; 2. World / biome EDSL
+(define b-form "(biome neon-city (sky 0.10 0.12 0.25))")
+(assert-rebind! "biome" "biome-form" (biome-body b-form)
+                (lambda () (string=? (biome-form) b-form)))
+
+; 3. Obstacle / motif EDSL
+(define m-form "(seq (jump 1) (slide 2))")
+(assert-rebind! "motif" "motif-form" (motif-body m-form)
+                (lambda () (string=? (motif-form) m-form)))
+
+; 4. Scene EDSL
+(define s-form "(garden (sky 0.90 0.50 0.40) (ground 0.35 0.55 0.35) (flower tulip 0.50) (light 0.85))")
+(assert-rebind! "scene" "scene-form" (scene-body s-form)
+                (lambda () (string=? (scene-form) s-form)))
+
+; 5. Pals / NPC EDSL
+(define p-form "(pals (pal kitten mochi 0.95 0.62 0.35 hop))")
+(assert-rebind! "pals" "pals-form" (pals-body p-form)
+                (lambda () (string=? (pals-form) p-form)))
+
+; 6. Hero EDSL
+(define h-form "(hero lumen (cape red) (hat crown))")
+(assert-rebind! "hero" "hero-form" (hero-body h-form)
+                (lambda () (string=? (hero-form) h-form)))
+
+; 7. Law EDSL
+(define l-form "moon+magnet")
+(assert-rebind! "law" "laws-form" (law-body l-form)
+                (lambda () (string=? (laws-form) l-form)))
+
+; 8. Loot / coins
+(assert-rebind! "loot" "loot-form" (loot-body "gem")
+                (lambda () (string=? (loot-form) "gem")))
+
+; 9. Thing EDSL
+(define t-form "(thing rocket pickup (color 0.9 0.3 0.2))")
+(assert-rebind! "thing" "thing-form" (thing-body t-form)
+                (lambda () (string=? (thing-form) t-form)))
+
+; 10. Tune / music EDSL
+(define mu-form "(tune (bpm 128) (key C))")
+(assert-rebind! "tune" "tune-form" (tune-body mu-form)
+                (lambda () (string=? (tune-form) mu-form)))
+
+; 11. Rollback also invokes real mutate:rebind and restores prior live value
+(assert-rebind! "gravity-rollback" "rule-gravity" "(lambda () 32.0)"
+                (lambda () (< (abs (- (rule-gravity) 32.0)) 0.001)))
+(assert-rebind! "thing-rollback" "thing-form" (thing-body "")
+                (lambda () (string=? (thing-form) "")))
+(assert-rebind! "biome-rollback" "biome-form" (biome-body "")
+                (lambda () (string=? (biome-form) "")))
+
+; 12. Charter protection still blocks protected definitions without rebinding
+(define before-charter rebind-count)
+(expect "charter-step" (string=? (publish-rule! "step" "(lambda (p) p)" "") "charter"))
+(expect "charter-collide" (string=? (publish-rule! "collide" "(lambda (p) p)" "") "charter"))
+(expect "charter-no-rebind" (= rebind-count before-charter))
+
+; Stop concurrent fibers cleanly
+(let stop-loop ((i 0))
+  (if (< i 4)
+    (begin (channel:send stop-ch #t) (stop-loop (+ i 1)))
+    #t))
+(let join-loop ((i 0))
+  (if (< i 4)
+    (begin (channel:recv done-ch) (join-loop (+ i 1)))
+    #t))
+
+(display "live-rebind ok count=")
+(display rebind-count)
+(newline)
