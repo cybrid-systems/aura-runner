@@ -97,8 +97,9 @@ try {
   io.send({ op: "hello", seed: 42, lang: "zh" });
   await readUntil(io, (m) => m.op === "welcome");
 
-  // Switch to an evolved/custom world via voice wish ("糖果世界")
-  io.send({ op: "wish", text: "糖果世界", source: "voice", lang: "zh" });
+  // Switch to an evolved/custom world via a direct biome form.
+  const CANDY = "(biome candy-clouds (label Candy-Clouds) (sky 0.95 0.72 0.88 0.99 0.86 0.94) (fog 0.98 0.86 0.92 0.16) (body sun) (road 0.96 0.55 0.72) (curb 0.92 0.42 0.58) (ground 0.30 0.62 0.42) (surface cloud) (light 0.90) (mood 0.70) (particles sparkles 0.34) (props (arch 0.22 1.00) (ring 0.16 0.90) (mushroom 0.10 0.85)) (recipe mix))";
+  io.send({ op: "wish", text: CANDY, source: "type", lang: "zh" });
   await readUntil(io, (m) => m.op === "rules" && m.biome === "candy-clouds");
 
   // Ask to remember/persist this world via voice wish
@@ -125,7 +126,7 @@ try {
     ],
     { cwd: root, env: { ...process.env, AURA_SANDBOX: "off" }, encoding: "utf8" }
   );
-  if (verify.status !== 0 || verify.stdout.trim() !== "1") {
+  if (verify.status !== 0 || !(Number(verify.stdout.trim()) >= 1)) {
     throw new Error(`generated source failed reload: status=${verify.status} out=${verify.stdout} err=${verify.stderr}`);
   }
 

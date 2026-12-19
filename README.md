@@ -77,7 +77,7 @@ See [`docs/laws.md`](docs/laws.md) for the evolver observer.
 
 ## Voice
 
-Hold Space, speak, and release. The lines below are examples, not a whitelist; a sentence that names a place can become that place.
+Hold Space, speak, and release. Free-form sentences go to the model intent router, which returns structured intents for the world, runner, laws, music, drawn objects, pace, venue, mood, companions, or removals; there are no built-in keyword controls. Direct EDSL forms still work offline, while free speech waits for a connected model. The lines below are examples, not a whitelist.
 
 | Say | What changes |
 | --- | --- |

@@ -42,10 +42,14 @@ function startMock() {
     req.on("data", (c) => chunks.push(c));
     req.on("end", () => {
       const body = Buffer.concat(chunks).toString("utf8");
-      const v = body.includes("(thing ROLE") ? variantOf(body) : -1;
+      const router = body.includes("You are the wish router");
+      const v = !router && body.includes("(thing ROLE") ? variantOf(body) : -1;
       let content = "A paper plane drifts down. (seq (ground 6) (hurdle 0.4 0.7) (ground 6))";
       let delay = 50;
-      if (v >= 0) {
+      if (router) {
+        content = "A bright toy appears. (thing draw)";
+        hits.other += 1;
+      } else if (v >= 0) {
         hits.thing[v] += 1;
         content = [GOOD_SIMPLE, DARK, GOOD_RICH, LATE][v];
         delay = [400, 600, 900, 6000][v];

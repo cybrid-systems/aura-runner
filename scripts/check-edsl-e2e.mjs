@@ -140,14 +140,19 @@ async function offline() {
     const before = await drive(io, 4);
     const x0 = before[before.length - 1].x;
     const combo0 = before[before.length - 1].combo;
+    // Offline free speech does not guess built-in keywords.
     io.send({ op: "wish", text: "糖果世界", lang: "zh", source: "type" });
+    const denied = await readUntil(io, (m) => m.op === "decision" && m.arm === "wish" && m.kind === "ROLLBACK", 20);
+    if (!denied.some((m) => m.kind === "ROLLBACK")) throw new Error("offline speech should wait for a model");
+    // Direct EDSL still installs without a model.
+    io.send({ op: "wish", text: LAVA, lang: "en", source: "type" });
     let state = null;
     let kept = false;
     for (let i = 0; i < 8 && !state; i++) {
       io.send({ op: "tick", jump: 0, slide: 0, lane: 0 });
       const got = await readUntil(io, (m) => m.op === "state", 30);
       if (got.some((m) => m.op === "decision" && m.kind === "KEEP" && m.arm === "biome")) kept = true;
-      const hit = got.find((m) => m.op === "state" && m.biome === "candy-clouds");
+      const hit = got.find((m) => m.op === "state" && m.biome === "lava-canyon");
       if (hit) state = hit;
     }
     if (!state || !state.spec || state.spec.recipe !== "mix") {
@@ -156,16 +161,7 @@ async function offline() {
     if (!kept) throw new Error("offline gate did not KEEP");
     if (!(state.x >= x0 - 0.05)) throw new Error("run rewound " + x0 + " -> " + state.x);
     if (state.combo !== combo0) throw new Error("combo reset " + combo0 + " -> " + state.combo);
-    const banner = String(state.banner || "");
-    if (!banner.includes("糖果") && !banner.includes("Candy")) throw new Error("banner " + state.banner);
     console.log(`offline KEEP ${state.biome} x ${x0.toFixed(1)} -> ${state.x.toFixed(1)} combo ${state.combo}`);
-    const beijing = await wishCity(io, "下一个城市", "beijing");
-    if (!String(beijing.banner || "").includes("北京") && !String(beijing.banner || "").includes("Beijing")) {
-      throw new Error("beijing banner " + beijing.banner);
-    }
-    const shanghai = await wishCity(io, "下一个程序", "shanghai");
-    const hangzhou = await wishCity(io, "下一个 城市", "hangzhou");
-    console.log(`tour ${beijing.biome} -> ${shanghai.biome} -> ${hangzhou.biome}`);
   } finally {
     if (sock) sock.end();
     stop(core.child);

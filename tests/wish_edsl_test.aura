@@ -1,68 +1,52 @@
-; 一句话改世界（Hero / Law / Tune EDSL）解析与门禁集成测试
+; Intent-router schema and EDSL gate helpers. Natural-language keyword
+; routing lives in the model intent router, not in local parsers.
 (require "lib/wish-edsl")
+(require "lib/law")
+(require "lib/music")
 
 (define (assert-true label cond)
   (if (not cond)
     (begin (display "FAIL ") (display label) (newline) (exit 1))
     #t))
 
-; 1. 中文/英文 Hero 许愿统一产出规范 (hero STYLE (decor ...)) 并通过 edsl-hero-check
-(define h1 (wish-edsl-route "变成戴王冠的骑士" "zh"))
-(assert-true "h1-domain" (and (hash? h1) (string=? (hash-ref h1 "domain" "") "hero")))
-(define h1-chk (edsl-hero-check (hash-ref h1 "form" "")))
-(assert-true "h1-gate" (hash-ref h1-chk "ok" #f))
-(assert-true "h1-style" (string=? (hash-ref (hash-ref h1-chk "hero") "style" "") "knight"))
-(assert-true "h1-decor" (= (edsl-len (hash-ref (hash-ref h1-chk "hero") "decor" (list))) 1))
+; 1. The router prompt exposes object and road intents instead of
+;    built-in keyword handlers.
+(define prompt WISH-ROUTE-SYS)
+(assert-true "prompt-thing-draw" (string-contains? prompt "(thing draw)"))
+(assert-true "prompt-thing-drop" (string-contains? prompt "(thing drop"))
+(assert-true "prompt-road-speed" (string-contains? prompt "(road speed faster)"))
+(assert-true "prompt-road-difficulty" (string-contains? prompt "(road difficulty harder)"))
+(assert-true "prompt-goal" (string-contains? prompt "(goal farther)"))
+(assert-true "prompt-music" (string-contains? prompt "(music next)"))
+(assert-true "prompt-venue" (string-contains? prompt "(venue next)"))
+(assert-true "prompt-mood" (string-contains? prompt "(mood night)"))
+(assert-true "prompt-pals" (string-contains? prompt "(pals drop"))
 
-(define h2 (wish-edsl-route "become a mecha with wings and cape" "en"))
-(assert-true "h2-domain" (and (hash? h2) (string=? (hash-ref h2 "domain" "") "hero")))
-(define h2-chk (edsl-hero-check (hash-ref h2 "form" "")))
-(assert-true "h2-gate" (hash-ref h2-chk "ok" #f))
-(assert-true "h2-style" (string=? (hash-ref (hash-ref h2-chk "hero") "style" "") "mecha"))
-(assert-true "h2-decor" (= (edsl-len (hash-ref (hash-ref h2-chk "hero") "decor" (list))) 2))
+; 2. Form argument parsing handles the new intent forms.
+(assert-true "arg-thing"
+  (string=? (wr-form-arg "(thing drop sun)" "thing") "drop sun"))
+(assert-true "arg-road"
+  (string=? (wr-road-arg "(road speed faster)") "speed faster"))
+(assert-true "arg-goal"
+  (string=? (wr-form-arg "(goal farther)" "goal") "farther"))
+(assert-true "arg-missing"
+  (string=? (wr-form-arg "(mood night)" "goal") ""))
 
-(define h3 (wish-edsl-route "戴上光环和围巾" "zh"))
-(define h3-chk (edsl-hero-check (hash-ref h3 "form" "")))
-(assert-true "h3-keep-style" (and (hash-ref h3-chk "ok" #f) (string=? (hash-ref (hash-ref h3-chk "hero") "style" "") "keep")))
+; 3. Law ids map to valid table forms.
+(define law-id (wr-law-id "(law feather.2)"))
+(assert-true "law-id" (string=? law-id "feather.2"))
+(define law-form (wr-law-form "(law feather.2)"))
+(define parsed (law-form-parse law-form))
+(assert-true "law-form" (and (hash? parsed) (hash-ref parsed "ok" #f)))
+(assert-true "law-clear" (string=? (wr-law-form "(law clear)") "clear"))
 
-; 直接输入非法 hero EDSL 应被 edsl-hero-check 拒绝
-(define h-bad (wish-edsl-route "(hero invalid-kind (decor (halo 1.0 0.9)))" "en"))
-(assert-true "h-bad-routed" (and (hash? h-bad) (string=? (hash-ref h-bad "domain" "") "hero")))
-(assert-true "h-bad-rejected" (not (hash-ref (edsl-hero-check (hash-ref h-bad "form" "")) "ok" #t)))
+; 4. Hero EDSL still validates through its gate.
+(define hero-chk (edsl-hero-check "(hero knight (decor (crown 1.05 1.00 0.98 0.82 0.42)))"))
+(assert-true "hero-gate" (hash-ref hero-chk "ok" #f))
+(assert-true "hero-style" (string=? (hash-ref (hash-ref hero-chk "hero") "style" "") "knight"))
 
-; 2. 中文/英文 Law 许愿产出合法 (law ...) 并通过 law-form-parse
-(for-each
-  (lambda (pair)
-    (let* ((res (wish-edsl-route (car pair) "zh"))
-           (id (hash-ref res "id" ""))
-           (parsed (law-form-parse (hash-ref res "form" ""))))
-      (assert-true (string-append "law-domain-" id) (string=? (hash-ref res "domain" "") "law"))
-      (assert-true (string-append "law-id-" id) (string=? id (cdr pair)))
-      (assert-true (string-append "law-parse-" id) (and (hash? parsed) (hash-ref parsed "ok" #f)))))
-  (list (cons "重力轻一点" "feather.2")
-        (cons "让我能二段跳" "double.1")
-        (cons "跳更高一点" "spring.2")
-        (cons "来个吸金币磁铁" "magnet.2")
-        (cons "low gravity please" "feather.2")
-        (cons "enable double jump" "double.1")))
-
-(define l-clear (wish-edsl-route "恢复默认法则" "zh"))
-(assert-true "law-clear" (and (hash? l-clear) (string=? (hash-ref l-clear "id" "") "clear")))
-
-; 3. 中文/英文 Tune 许愿产出合法 (tune ...) 并全部通过 music-check 与 evo:trial (music-gate)
-(for-each
-  (lambda (sentence)
-    (let* ((res (wish-edsl-route sentence "zh"))
-           (form (if (hash? res) (hash-ref res "form" "") ""))
-           (chk (music-check form))
-           (gate (music-gate form)))
-      (assert-true (string-append "tune-domain-" sentence) (and (hash? res) (string=? (hash-ref res "domain" "") "tune")))
-      (assert-true (string-append "tune-check-" sentence) (and (hash? chk) (hash-ref chk "ok" #f)))
-      (assert-true (string-append "tune-gate-" sentence) (string=? (hash-ref gate "verdict" "") "KEEP"))))
-  (list "来点紧张的音乐" "来点轻松的配乐" "放首欢快的音乐" "神秘的星空配乐" "retro chiptune music"))
-
-; 非角色/法则/配乐的普通世界许愿返回 #f，交给原有世界/场景链路
-(assert-true "unrelated-returns-false" (not (wish-edsl-route "把天空染成粉色" "zh")))
+; 5. Spoken sentence extraction before the first form.
+(assert-true "say" (string=? (wr-say "A bright toy appears. (thing draw)") "A bright toy appears."))
 
 (display "wish-edsl-ok")
 (newline)

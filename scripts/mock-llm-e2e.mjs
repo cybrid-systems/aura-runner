@@ -30,6 +30,7 @@ const PAL = "(pal bird lark 0.95 0.86 0.35 float)";
 const MOTIF_SAY = "A paper plane drifts down the left lane.";
 const SCENE_SAY = "Tulips are opening across the grass.";
 const PAL_SAY = "A little bird wants to float along.";
+const TULIP = "(biome tulip-garden (label Tulip-Garden) (sky 0.95 0.45 0.55 0.98 0.78 0.55) (fog 0.95 0.60 0.65 0.18) (body sun) (road 0.86 0.72 0.42) (curb 0.72 0.35 0.25) (ground 0.30 0.55 0.28) (surface grass) (light 0.90) (mood 0.65) (particles fireflies 0.18) (props (tree 0.30 1.00)) (recipe mix))";
 
 function connect(p) {
   return new Promise((resolve, reject) => {
@@ -75,7 +76,7 @@ async function readUntil(io, pred, limit = 30) {
 }
 
 function startMock() {
-  const hits = { motif: 0, scene: 0, pals: 0, other: 0 };
+  const hits = { motif: 0, scene: 0, pals: 0, router: 0, other: 0 };
   const server = http.createServer((req, res) => {
     if (req.method !== "POST") {
       res.writeHead(404);
@@ -89,12 +90,12 @@ function startMock() {
       const router = body.includes("You are the wish router");
       const scene = body.includes("(flower KIND") || body.includes("Suggest a different bright garden");
       const pals = body.includes("friendly companion") || body.includes("Add one new gentle friend");
-      // The free-wish router gets no form here, so the core falls back to
-      // the arm prompts below (scene, pals, motif) that this mock covers.
+      // The free-wish router answers with a biome form; scene, pals and
+      // motif prompts cover the automatic model asks.
       const content = router
-        ? "The garden will change with your wish."
+        ? `Tulips open across the grass. ${TULIP}`
         : scene ? `${SCENE_SAY} ${SCENE}` : pals ? `${PAL_SAY} ${PAL}` : `${MOTIF_SAY} ${MOTIF}`;
-      if (router) hits.other += 1;
+      if (router) hits.router += 1;
       else if (scene) hits.scene += 1;
       else if (pals) hits.pals += 1;
       else if (body.includes("obstacle") || body.includes("hurdle")) hits.motif += 1;
@@ -181,7 +182,7 @@ async function drive() {
     // A level clear can restyle a friend before the companion clock asks
     // the model, so the prompts have to be seen too.
     const deadline = Date.now() + Number(process.env.MOCK_WINDOW_MS || 120000);
-    const promptsSeen = () => mock.hits.motif >= 1 && mock.hits.scene >= 1 && mock.hits.pals >= 1;
+    const promptsSeen = () => mock.hits.motif >= 1 && mock.hits.router >= 1 && mock.hits.pals >= 1;
     while (Date.now() < deadline && !(sawMotif && sawScene && sawCue && sawPal && sawShape && sawSay && sawRunner && promptsSeen())) {
       io.send({ op: "tick", jump: 0, slide: 0, lane: 0 });
       batch = await readUntil(io, (m) => m.op === "state", 40);
@@ -192,6 +193,7 @@ async function drive() {
           if (m.motif === MOTIF) sawMotif = true;
           if (typeof m.scene === "string" && m.scene.includes("tulip")) sawScene = true;
           if (Array.isArray(m.sky) && m.sky[0] > 0.9 && m.sky[1] < 0.6) sawScene = true;
+          if (m.biome === "tulip-garden" || (m.spec && m.spec.id === "tulip-garden")) sawScene = true;
           if (Array.isArray(m.pals) && m.pals.some((row) => row && row.name === "lark")) sawPal = true;
           if (m.hero && m.hero.plan && m.hero.plan !== "keeper") sawRunner = true;
         }
@@ -199,9 +201,13 @@ async function drive() {
           if (m.via !== "rebind") throw new Error("rules via " + m.via);
           if (m.motif === MOTIF) sawMotif = true;
           if (typeof m.scene === "string" && m.scene.includes("tulip")) sawScene = true;
+          if (m.spec && m.spec.id === "tulip-garden") sawScene = true;
         }
         if (m.op === "decision" && m.kind === "KEEP" && m.arm === "scene" && m.cue) {
           if (m.mark !== "sky") throw new Error("scene mark " + m.mark);
+          sawCue = true;
+        }
+        if (m.op === "decision" && m.kind === "KEEP" && m.arm === "biome" && m.cue) {
           sawCue = true;
         }
         if (m.op === "decision" && m.kind === "KEEP" && m.arm === "pals") {
@@ -228,8 +234,8 @@ async function drive() {
     if (!sawRunner) throw new Error("runner was not restyled; mock " + JSON.stringify(mock.hits) + "\n" + core.log());
     if (!sawShape) throw new Error("motif keep had no corner mark");
     if (!sawSay) throw new Error("motif keep did not show the model sentence");
-    if (mock.hits.motif < 1 || mock.hits.scene < 1 || mock.hits.pals < 1) {
-      throw new Error("mock did not see both prompts " + JSON.stringify(mock.hits));
+    if (mock.hits.motif < 1 || mock.hits.router < 1 || mock.hits.pals < 1) {
+      throw new Error("mock did not see the intent and model prompts " + JSON.stringify(mock.hits));
     }
     if (maxChunks > 16) throw new Error("chunks grew to " + maxChunks);
     io.send({ op: "bye" });

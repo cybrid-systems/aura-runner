@@ -1,45 +1,76 @@
-// 自由许愿回归：无 LLM 时，语音/文本许愿要落到对应维度，并给出可见反馈。
-// 覆盖「多一点陷阱」「圣诞节风格」以及未写死的自由愿望。
+// Intent-router regression: free speech goes through the model router,
+// which returns structured intents; core applies them without built-in
+// keyword handlers. Covers objects (sun/moon/plane), pacing, music,
+// venue/mood, goal, companions, coins, and removal of drawn objects.
 import { spawn } from "node:child_process";
 import "./core-env.mjs";
+import http from "node:http";
 import net from "node:net";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const aura = process.env.AURA_BIN || "aura";
+const port = 19800 + Math.floor(Math.random() * 300);
 
 function assert(cond, msg) {
   if (!cond) throw new Error("check-free-wish failed: " + msg);
 }
-function connect(port) {
-  return new Promise((resolve, reject) => {
-    const sock = net.connect({ host: "127.0.0.1", port }, () => resolve(sock));
-    sock.on("error", reject);
+
+function thingFor(body) {
+  const zh = body.includes("太阳") ? "sun" : body.includes("月亮") ? "moon" : body.includes("飞机") ? "plane" : "toy";
+  return `A ${zh} appears. (thing decor 1.2 (anim spin 0.1 1.0) (name ${zh}) (part sphere 0 0.5 0 0.8 0.8 0.8 1.0 0.9 0.4 0.3))`;
+}
+
+function routerReply(body) {
+  if (body.includes("(thing ROLE")) return thingFor(body);
+  if (!body.includes("You are the wish router")) {
+    return "A bright shape. (seq (ground 6) (ground 6))";
+  }
+  if (body.includes("画个太阳") || body.includes("画个月亮") || body.includes("画个飞机")) {
+    return "A bright toy appears. (thing draw)";
+  }
+  if (body.includes("去掉太阳")) return "The sun goes back. (thing drop sun)";
+  if (body.includes("跑快")) return "Faster now. (road speed faster)";
+  if (body.includes("难一点")) return "A little harder. (road difficulty harder)";
+  if (body.includes("下一首")) return "Next song. (music next)";
+  if (body.includes("换场景")) return "A new place. (venue next)";
+  if (body.includes("夜晚")) return "Night light. (mood night)";
+  if (body.includes("终点近一点")) return "The finish is closer. (goal closer)";
+  if (body.includes("朋友都送回家")) return "Friends go home. (pals clear)";
+  if (body.includes("金币变双倍")) return "Coins are worth double. (road coins double)";
+  return "That wish stays with the garden.";
+}
+
+function startMock() {
+  const hits = { router: 0, thing: 0, other: 0 };
+  const server = http.createServer((req, res) => {
+    const chunks = [];
+    req.on("data", (c) => chunks.push(c));
+    req.on("end", () => {
+      const body = Buffer.concat(chunks).toString("utf8");
+      if (body.includes("You are the wish router")) hits.router += 1;
+      else if (body.includes("(thing ROLE")) hits.thing += 1;
+      else hits.other += 1;
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({
+        id: "mock",
+        choices: [{ finish_reason: "stop", message: { role: "assistant", content: routerReply(body) } }],
+      }));
+    });
+  });
+  return new Promise((resolve) => {
+    server.listen(0, "127.0.0.1", () => {
+      const addr = server.address();
+      resolve({ server, hits, base: `http://127.0.0.1:${addr.port}/v1` });
+    });
   });
 }
-async function waitPort(port, ms = 30000) {
-  const end = Date.now() + ms;
-  while (Date.now() < end) {
-    try { return await connect(port); } catch {}
-    await new Promise((r) => setTimeout(r, 150));
-  }
-  throw new Error("core did not open port " + port);
-}
 
-const port = 19800 + Math.floor(Math.random() * 300);
-const env = { ...process.env, AURA_RUNNER_PORT: String(port) };
-delete env.LUMEN_DEEPSEEK_KEY;
-delete env.LUMEN_MINIMAX_KEY;
-delete env.LLM_API_KEY;
-
-const child = spawn(aura, ["--quiet", "--preset", "dev", "--grant", "network", "core/main.aura"], {
-  cwd: root, env, stdio: ["ignore", "pipe", "pipe"],
-});
-const msgs = [];
-try {
-  const sock = await waitPort(port);
+function session(sock) {
   let buf = "";
+  const queue = [];
+  const waiters = [];
   sock.on("data", (c) => {
     buf += c.toString("utf8");
     let i;
@@ -47,75 +78,122 @@ try {
       const line = buf.slice(0, i);
       buf = buf.slice(i + 1);
       if (!line) continue;
-      try { msgs.push(JSON.parse(line)); } catch {}
+      const msg = JSON.parse(line);
+      const w = waiters.shift();
+      if (w) w(msg); else queue.push(msg);
     }
   });
-  const send = (o) => sock.write(JSON.stringify(o) + "\n");
-  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-  send({ op: "hello", seed: 42, evolver: true });
-  await sleep(2500);
-  const tick = setInterval(() => send({ op: "tick", dt: 16, jump: 1 }), 16);
+  return {
+    send(obj) { sock.write(JSON.stringify(obj) + "\n"); },
+    next(ms = 15000) {
+      if (queue.length) return Promise.resolve(queue.shift());
+      return new Promise((resolve, reject) => {
+        const t = setTimeout(() => reject(new Error("socket quiet")), ms);
+        waiters.push((m) => { clearTimeout(t); resolve(m); });
+      });
+    },
+  };
+}
 
-  async function wish(text) {
-    const start = msgs.length;
-    send({ op: "wish", text, lang: /[\u4e00-\u9fff]/.test(text) ? "zh-CN" : "en", source: "voice" });
-    await sleep(4500);
-    return msgs.slice(start);
+async function readUntil(io, pred, limit = 1500) {
+  const got = [];
+  for (let i = 0; i < limit; i++) {
+    const m = await io.next();
+    got.push(m);
+    if (pred(m, got)) return got;
   }
-  const decisions = (xs) => xs.filter((m) => m.op === "decision");
-  const rules = (xs) => xs.filter((m) => m.op === "rules");
-  const lastRules = (xs) => rules(xs).at(-1) || {};
-  const cues = (xs) => decisions(xs).map((m) => String(m.cue || "")).join(" | ");
-  const hashed = (id) => /^w\d+$/.test(String(id || ""));
+  throw new Error("no match; last " + JSON.stringify(got.slice(-4).map((m) => m.op + ":" + (m.arm || ""))));
+}
 
-  let xs = await wish("多一点陷阱");
-  assert(cues(xs).includes("陷阱多了一点"), "traps cue, got " + cues(xs));
-  assert(!hashed(lastRules(xs).biome), "traps must not become a hashed world");
+const mock = await startMock();
+const env = {
+  ...process.env,
+  AURA_RUNNER_PORT: String(port),
+  LLM_API_KEY: "mock-key",
+  LLM_BASE_URL: mock.base,
+  LLM_MODEL: "mock-intent",
+  LLM_TIMEOUT: "20",
+  LUMEN_MOTIF_GAP_MS: "600000",
+  LUMEN_PALS_GAP_MS: "600000",
+  LUMEN_SKIP_DREAM: "1",
+};
+delete env.LUMEN_DEEPSEEK_KEY;
+delete env.LUMEN_MINIMAX_KEY;
+delete env.LUMEN_LLM;
 
-  xs = await wish("圣诞节风格");
-  assert(lastRules(xs).biome === "christmas", "christmas biome, got " + lastRules(xs).biome);
-  assert(cues(xs).includes("圣诞"), "christmas cue, got " + cues(xs));
+const child = spawn(aura, ["--quiet", "--preset", "dev", "--grant", "network", "core/main.aura"], {
+  cwd: root, env, stdio: ["ignore", "pipe", "pipe"],
+});
+let sock;
+let tick = null;
+try {
+  await new Promise((resolve, reject) => {
+    const t0 = Date.now();
+    let text = "";
+    child.stdout.on("data", (c) => {
+      text += c.toString();
+      if (text.includes("PORT ")) resolve();
+      else if (Date.now() - t0 > 30000) reject(new Error("aura timeout"));
+    });
+    child.stderr.on("data", (c) => { text += c.toString(); });
+    child.on("exit", (code) => reject(new Error("aura exited " + code + "\n" + text.slice(-1000))));
+  });
+  sock = await new Promise((resolve, reject) => {
+    const s = net.connect({ host: "127.0.0.1", port }, () => resolve(s));
+    s.on("error", reject);
+  });
+  const io = session(sock);
+  io.send({ op: "hello", seed: 42 });
+  await readUntil(io, (m) => m.op === "state", 40);
+  let tickX = 1;
+  tick = setInterval(() => {
+    tickX += 0.4;
+    io.send({ op: "tick", jump: 0, slide: 0, lane: 0, dt: 50, x: tickX });
+  }, 50);
 
-  xs = await wish("把金币变成双倍");
-  assert(lastRules(xs).loot === "gem", "double coins loot, got " + lastRules(xs).loot);
-  assert(cues(xs).includes("双倍"), "double coins cue, got " + cues(xs));
+  const wish = async (text, pred) => {
+    io.send({ op: "wish", text, lang: "zh-CN", source: "voice" });
+    return readUntil(io, pred);
+  };
 
-  xs = await wish("下暴雪的赛博朋克夜景");
-  const cyber = lastRules(xs);
-  assert(!hashed(cyber.biome), "cyber snow should not be a hashed id, got " + cyber.biome);
-  const spec = cyber.spec && typeof cyber.spec === "object" ? cyber.spec : {};
-  assert(spec.particles === "snow" || cyber.biome === "cyber-rain", "cyber snow particles, got " + spec.particles + " biome " + cyber.biome);
-  assert(cues(xs).includes("下暴雪的赛博朋克夜景"), "cyber cue names the wish, got " + cues(xs));
+  let batch = await wish("画个太阳", (m) => m.op === "thing" && m.phase === "live" && m.live && m.live.name === "sun");
+  assert(batch.some((m) => m.op === "thing" && m.phase === "live" && m.live && m.live.name === "sun"), "sun object not live");
+  assert(batch.every((m) => !(m.op === "rules" && Array.isArray(m.props) && m.props.includes("sun"))), "built-in sun sky prop should not be added");
 
-  xs = await wish("给我戴个红色披风跳得更高");
-  const hero = lastRules(xs).heroEdsl || {};
-  const cape = (hero.decor || []).find((d) => d.kind === "cape");
-  assert(cape, "red cape decor missing");
-  assert(cape.color && cape.color[0] > 0.7 && cape.color[1] < 0.4, "cape should be red, got " + JSON.stringify(cape.color));
-  assert(xs.some((m) => m.op === "laws" && (m.active || []).some((a) => String(a.id || "").startsWith("spring"))), "higher jump law missing");
+  batch = await wish("去掉太阳", (m) => m.op === "chunk" && (!m.thing || m.thing.name !== "sun"));
+  assert(batch.some((m) => m.op === "decision" && m.arm === "voice" && m.kind === "KEEP"), "drop sun cue missing");
+  assert(batch.some((m) => m.op === "chunk" && (!m.thing || m.thing.name !== "sun")), "sun object stayed on the road");
 
-  xs = await wish("万圣节风格");
-  assert(lastRules(xs).biome === "halloween", "halloween biome, got " + lastRules(xs).biome);
+  batch = await wish("跑快一点", (m) => m.op === "rules" && Number(m.speed) > 8);
+  assert(batch.some((m) => m.op === "rules" && Number(m.speed) > 8), "speed intent did not raise speed");
 
-  xs = await wish("make it snow");
-  const snow = lastRules(xs);
-  const snowSpec = snow.spec && typeof snow.spec === "object" ? snow.spec : {};
-  assert(snowSpec.particles === "snow", "make it snow particles, got " + snowSpec.particles);
+  batch = await wish("难一点", (m) => m.op === "decision" && m.arm === "voice" && m.kind === "KEEP");
+  assert(batch.some((m) => m.op === "decision" && m.cue), "difficulty intent cue missing");
 
-  xs = await wish("跑得快一点");
-  assert(cues(xs).includes("更快"), "speed cue, got " + cues(xs));
-  assert(Number(lastRules(xs).speed) > 10, "speed should rise, got " + lastRules(xs).speed);
+  batch = await wish("下一首", (m) => m.op === "decision" && m.arm === "music" && m.kind === "KEEP");
+  assert(batch.some((m) => m.op === "decision" && m.arm === "music"), "music intent missing");
 
-  xs = await wish("重力小一点");
-  assert(xs.some((m) => m.op === "laws" && (m.active || []).some((a) => String(a.id || "").startsWith("feather"))), "lower gravity law missing");
+  batch = await wish("换场景", (m) => m.op === "rules" && m.biome === "city");
+  assert(batch.some((m) => m.op === "rules" && m.biome === "city"), "venue intent did not switch to city");
 
-  xs = await wish("给我一顶金色王冠");
-  const crown = ((lastRules(xs).heroEdsl || {}).decor || []).find((d) => d.kind === "crown");
-  assert(crown, "gold crown missing");
+  batch = await wish("夜晚", (m) => m.op === "decision" && m.arm === "voice" && m.mark === "night");
+  assert(batch.some((m) => m.op === "decision" && m.mark === "night"), "mood intent missing");
 
-  clearInterval(tick);
-  sock.destroy();
-  console.log("free-wish offline ok");
+  batch = await wish("终点近一点", (m) => m.op === "decision" && m.arm === "voice" && m.kind === "KEEP");
+  assert(batch.some((m) => m.op === "decision" && m.arm === "voice"), "goal intent missing");
+
+  batch = await wish("把朋友都送回家", (m) => m.op === "rules" && (!m.pals || m.pals.length === 0));
+  assert(batch.some((m) => m.op === "rules" && (!m.pals || m.pals.length === 0)), "pals clear failed");
+
+  batch = await wish("把金币变双倍", (m) => m.op === "rules" && m.loot === "gem");
+  assert(batch.some((m) => m.op === "rules" && m.loot === "gem"), "coin intent failed");
+
+  assert(mock.hits.router >= 10, "router hits " + JSON.stringify(mock.hits));
+  assert(mock.hits.thing >= 1, "thing model was not asked " + JSON.stringify(mock.hits));
+  console.log("free-wish intent ok", JSON.stringify(mock.hits));
 } finally {
+  clearInterval(tick);
+  if (sock) sock.destroy();
   child.kill("SIGTERM");
+  mock.server.close();
 }

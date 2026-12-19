@@ -1,22 +1,3 @@
-sun add-prop sun 1
-moon add-prop moon 1
-plane add-prop plane 1
-sun-en add-prop sun 1
-drop-sun drop-prop sun 0
-drop-moon drop-prop moon 0
-kitten drop-pal kitten 0
-fox drop-pal fox 0
-fast speed  1
-slow speed  -1
-hard form  1
-easy form  -1
-goal goal  0
-far goal  1
-near goal  -1
-star none
-pink none
-hello none
-sunny none
 speed-up 10000.0
 speed-top 14000.0
 speed-down 13000.0
@@ -38,65 +19,6 @@ span-open 128000.0
 span-low 143360.0
 span-high 117760.0
 span-top 202400.0
-put 1
-have have
-two 2
-full have
-cut 1
-miss missing
-drop 1
-drop-miss missing
-drop-last last
-fox 1
-bee 1
-line-zh 1
-line-miss 1
-not-fast speed  -1
-drop-dragon drop-thing dragon 0
-drop-it drop-thing  0
-draw-dragon none
-dragon 1 dragon pal
-house 1 house decor
-robot 1 robot decor
-unknown 1 toy1 decor
-cloud 1 cloud decor
-jump 1 toy1 jump
-slide 1 toy0 slide
-differ 1
-name-garden 
-name-flower flower
-name-sunny 
-name-house house
-want-dragon 1
-want-pink 0
-want-hello 0
-want-cloud 1
-want-star 1
-shown-n 2
-shown-top dragon
-shown-drop fair 1
-shown-miss missing
-shown-last fair house
-shown-cap 4 robot
-drop-both drop-prop sun+moon 0
-drop-and drop-prop sun+moon 0
-add-both add-prop sun+moon 1
-drop-npc drop-pals all 0
-drop-NPC drop-pals all 0
-drop-friends drop-pals all 0
-drop-pals drop-pals all 0
-drop-two drop-pal kitten+car 0
-both-line 1
-pals-line 1
-hero-fox hero fox 0
-hero-car hero car 0
-hero-dragon hero dragon 0
-hero-penguin hero penguin 0
-hero-panda hero panda 0
-hero-en hero fox 0
-hero-keep hero keeper 0
-hero-form 1
-hero-line 1
 heat-low ease 1 2 0
 heat-combo scene 1 2 1
 heat-pass harder 1 3 1
@@ -108,18 +30,3 @@ heat-hold scene 1 2 0
 heat-cap harder 4 4 1
 heat-still hold 0 1 1
 line-dense 1
-song-next music-next  1
-song-long music-next  1
-song-short music-next  1
-song-change music-next  1
-song-cut music-next  1
-song-skip-zh music-next  1
-song-en music-next  1
-song-track music-next  1
-song-skip music-next  1
-song-not-city biome city 1
-song-not-scene biome-next next 1
-song-not-level none
-song-line 1
-reef-voice biome city 1
-desert-voice none

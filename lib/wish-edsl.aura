@@ -14,227 +14,13 @@
         #t
         (loop (cdr ws))))))
 
-(define (we-join xs sep)
-  (let loop ((ys xs) (acc ""))
+(define (we-member? xs x)
+  (let loop ((ys xs))
     (if (or (not (pair? ys)) (null? ys))
-      acc
-      (loop (cdr ys)
-            (if (string=? acc "")
-              (car ys)
-              (string-append acc sep (car ys)))))))
+      #f
+      (if (string=? (car ys) x) #t (loop (cdr ys))))))
 
-(define (we-take xs n)
-  (let loop ((ys xs) (k n) (acc (list)))
-    (if (or (<= k 0) (not (pair? ys)) (null? ys))
-      (reverse acc)
-      (loop (cdr ys) (- k 1) (cons (car ys) acc)))))
-
-; ---- 1. Hero EDSL 自然语言解析 ----
-(define (wish-hero-style text low)
-  (cond
-    ((or (we-has? text (list "骑士" "铠甲" "圣骑"))
-         (we-has? low (list "knight" "paladin" "armor")))
-     "knight")
-    ((or (we-has? text (list "机甲" "机器人" "高达" "铁甲"))
-         (we-has? low (list "mecha" "mech" "cyber")))
-     "mecha")
-    ((or (we-has? text (list "灵狐" "狐狸" "九尾"))
-         (we-has? low (list "kitsune" "fox")))
-     "kitsune")
-    ((or (we-has? text (list "折纸" "纸鹤"))
-         (we-has? low (list "origami" "paper")))
-     "origami")
-    ((or (we-has? text (list "光灵" "守光" "默认造型" "原样"))
-         (we-has? low (list "lumen" "keeper")))
-     "lumen")
-    (else "")))
-
-(define (wish-color text low)
-  (cond
-    ((or (we-has? text (list "红")) (we-has? low (list "red"))) "0.92 0.16 0.18")
-    ((or (we-has? text (list "橙")) (we-has? low (list "orange"))) "0.98 0.52 0.16")
-    ((or (we-has? text (list "黄" "金色")) (we-has? low (list "yellow" "gold"))) "0.98 0.84 0.28")
-    ((or (we-has? text (list "绿")) (we-has? low (list "green"))) "0.28 0.78 0.38")
-    ((or (we-has? text (list "蓝")) (we-has? low (list "blue"))) "0.30 0.52 0.96")
-    ((or (we-has? text (list "紫")) (we-has? low (list "purple" "violet"))) "0.66 0.34 0.90")
-    ((or (we-has? text (list "粉")) (we-has? low (list "pink"))) "0.98 0.56 0.76")
-    ((or (we-has? text (list "白")) (we-has? low (list "white"))) "0.96 0.96 0.98")
-    ((or (we-has? text (list "黑")) (we-has? low (list "black"))) "0.12 0.12 0.16")
-    (else #f)))
-
-(define (wish-recolor decor col)
-  (if (not (string? col))
-    decor
-    (let ((parts (wr-split (substring decor 1 (- (string-length decor) 1)))))
-      (if (< (length parts) 5)
-        decor
-        (string-append "(" (car parts) " " (car (cdr parts)) " " (car (cdr (cdr parts))) " " col ")")))))
-
-(define (wish-hero-decors text low)
-  (let ((col (wish-color text low)))
-  (let ((acc (list)))
-    (if (or (we-has? text (list "王冠" "皇冠" "冠冕"))
-            (we-has? low (list "crown" "tiara")))
-      (set! acc (cons (wish-recolor "(crown 1.05 1.00 0.98 0.82 0.42)" col) acc)) #f)
-    (if (or (we-has? text (list "披风" "斗篷"))
-            (we-has? low (list "cape" "cloak")))
-      (set! acc (cons (wish-recolor "(cape 1.05 0.95 0.36 0.56 0.98)" col) acc)) #f)
-    (if (or (we-has? text (list "围巾" "丝巾"))
-            (we-has? low (list "scarf")))
-      (set! acc (cons (wish-recolor "(scarf 1.05 0.90 0.96 0.42 0.38)" col) acc)) #f)
-    (if (or (we-has? text (list "光环" "天使环"))
-            (we-has? low (list "halo")))
-      (set! acc (cons (wish-recolor "(halo 1.00 0.95 0.78 0.92 1.00)" col) acc)) #f)
-    (if (or (we-has? text (list "灵角" "龙角" "犄角" "恶魔角"))
-            (we-has? low (list "horns" "horn")))
-      (set! acc (cons (wish-recolor "(horns 1.05 0.95 0.98 0.52 0.24)" col) acc)) #f)
-    (if (or (we-has? text (list "羽翼" "翅膀" "光翼"))
-            (we-has? low (list "wings" "wing")))
-      (set! acc (cons (wish-recolor "(wings 1.10 0.95 0.58 0.88 1.00)" col) acc)) #f)
-    (if (or (we-has? text (list "浮游灵" "星轨" "浮游"))
-            (we-has? low (list "orbit" "wisps" "wisp")))
-      (set! acc (cons (wish-recolor "(orbit 1.00 0.90 0.62 0.90 1.00)" col) acc)) #f)
-    (if (or (we-has? text (list "光痕" "星尘拖尾" "拖尾"))
-            (we-has? low (list "trail" "ribbon")))
-      (set! acc (cons (wish-recolor "(trail 1.05 0.90 0.52 0.94 1.00)" col) acc)) #f)
-    (we-take (reverse acc) EDSL-HERO-DECOR-CAP))))
-
-(define (wish-hero-ask? text low)
-  (or (we-has? text (list "变成" "换成" "换装" "装扮" "戴上" "戴个" "戴一" "给我戴" "给我" "给我一" "来个" "来一" "要个" "要一" "穿上" "披上" "配上" "造型" "角色"))
-      (we-has? low (list "become" "turn into" "wear" "equip" "outfit" "hero" "costume" "give me" "put on"))))
-
-(define (wish-hero-edsl text lang)
-  (if (not (string? text))
-    #f
-    (let* ((trimmed (trim-edges text))
-           (low (string-downcase trimmed))
-           (zh (string=? lang "zh")))
-      (if (string-prefix? trimmed "(hero ")
-        (hash "domain" "hero" "form" trimmed "direct" #t
-              "say" (if zh "角色造型已更新" "Runner look updated"))
-        (let ((st (wish-hero-style trimmed low))
-              (ds (wish-hero-decors trimmed low)))
-          (if (or (and (not (string=? st "")) (or (wish-hero-ask? trimmed low) (pair? ds)))
-                  (and (pair? ds) (wish-hero-ask? trimmed low)))
-            (let* ((use-st (if (string=? st "") "keep" st))
-                   (form (if (pair? ds)
-                           (string-append "(hero " use-st " (decor " (we-join ds " ") "))")
-                           (string-append "(hero " use-st ")"))))
-              (hash "domain" "hero" "form" form "style" use-st
-                    "say" (if zh "换成新造型啦" "New runner look applied")))
-            #f))))))
-
-; ---- 2. Law EDSL 自然语言解析 ----
-(define (wish-law-edsl text lang)
-  (if (not (string? text))
-    #f
-    (let* ((trimmed (trim-edges text))
-           (low (string-downcase trimmed))
-           (zh (string=? lang "zh")))
-      (cond
-        ((string-prefix? trimmed "(law ")
-         (hash "domain" "law" "form" trimmed "direct" #t
-               "say" (if zh "物理法则已更新" "World law updated")))
-        ((or (we-has? trimmed (list "恢复默认法则" "取消法则" "清除法则" "重置法则"))
-             (we-has? low (list "reset law" "clear law" "normal gravity" "default physics")))
-         (hash "domain" "law" "id" "clear" "form" ""
-               "say" (if zh "物理法则已恢复默认" "World laws reset")))
-        ((or (we-has? trimmed (list "二段跳" "空中再跳" "两段跳" "双跳"))
-             (we-has? low (list "double jump" "double-jump" "air jump")))
-         (hash "domain" "law" "id" "double.1" "form" (law-form "double.1")
-               "say" (if zh "获得二段跳法则" "Double jump enabled")))
-        ((or (and (we-has? trimmed (list "重力")) (we-has? trimmed (list "小" "轻" "低" "弱")))
-             (we-has? trimmed (list "重力轻" "低重力" "轻一点" "飘一点" "失重" "浮空"))
-             (and (we-has? low (list "gravity")) (we-has? low (list "lower" "low" "less" "lighter" "weak" "smaller")))
-             (we-has? low (list "low gravity" "lighter gravity" "less gravity" "floatier" "feather gravity")))
-         (hash "domain" "law" "id" "feather.2" "form" (law-form "feather.2")
-               "say" (if zh "重力变轻了" "Gravity is lighter")))
-        ((or (and (we-has? trimmed (list "重力")) (we-has? trimmed (list "大" "重" "高" "强")))
-             (we-has? trimmed (list "重力重" "高重力" "重一点" "沉一点"))
-             (and (we-has? low (list "gravity")) (we-has? low (list "higher" "more" "heavier" "stronger" "bigger")))
-             (we-has? low (list "heavy gravity" "more gravity" "heavier")))
-         (hash "domain" "law" "id" "boot.2" "form" (law-form "boot.2")
-               "say" (if zh "重力变沉了" "Gravity is heavier")))
-        ((or (we-has? trimmed (list "跳更高" "跳得更高" "弹跳" "弹簧跳"))
-             (we-has? low (list "jump higher" "higher jump" "spring jump" "super jump")))
-         (hash "domain" "law" "id" "spring.2" "form" (law-form "spring.2")
-               "say" (if zh "跳跃更有力了" "Higher jump active")))
-        ((or (we-has? trimmed (list "吸金币" "磁铁" "吸附"))
-             (we-has? low (list "magnet" "pull coins" "coin magnet")))
-         (hash "domain" "law" "id" "magnet.2" "form" (law-form "magnet.2")
-               "say" (if zh "金币磁铁生效" "Coin magnet active")))
-        ((or (we-has? trimmed (list "滑得更远" "滑铲更久" "长滑铲"))
-             (we-has? low (list "longer slide" "slide farther" "super slide")))
-         (hash "domain" "law" "id" "slide.2" "form" (law-form "slide.2")
-               "say" (if zh "滑铲更流畅了" "Longer slide active")))
-        (else #f)))))
-
-; ---- 3. Tune EDSL 自然语言解析 ----
-(define TUNE-WISH-TENSE
-  "(tune wish-tense (key D minor) (tempo 118) (chords vi IV I V) (motif 0 2 3 5 7 5 3 2) (tone triangle 920 0.01 0.18) (pad sine 540 0.03 0.28) (kick 1 0 0 0 1 0 1 0) (snare 0 0 1 0 0 0 1 0) (hat 1 0 1 0 1 0 1 0) (swing 0.04) (layers 4) (gain 0.14))")
-
-(define TUNE-WISH-CALM
-  "(tune wish-calm (key F pentatonic) (tempo 84) (chords I IV vi V) (motif 0 2 4 5 4 2 0 2) (tone sine 760 0.03 0.28) (pad sine 480 0.06 0.36) (kick 1 0 0 0 0 0 0 0) (snare 0 0 0 0 1 0 0 0) (hat 0 0 1 0 0 0 1 0) (swing 0.08) (layers 2) (gain 0.10))")
-
-(define TUNE-WISH-BRIGHT
-  "(tune wish-bright (key G major) (tempo 108) (chords I V vi IV) (motif 0 2 4 7 5 4 2 4) (tone triangle 980 0.02 0.20) (pad triangle 640 0.04 0.28) (kick 1 0 0 0 1 0 0 0) (snare 0 0 1 0 0 0 1 0) (hat 1 0 1 0 1 0 1 0) (swing 0.06) (layers 3) (gain 0.13))")
-
-(define TUNE-WISH-MYSTIC
-  "(tune wish-mystic (key E dorian) (tempo 94) (chords ii V I vi) (motif 0 3 5 7 5 3 2 0) (tone sine 820 0.03 0.26) (pad sine 520 0.06 0.34) (kick 1 0 0 0 0 0 1 0) (snare 0 0 0 0 1 0 0 0) (hat 0 1 0 1 0 1 0 1) (swing 0.07) (layers 3) (gain 0.11))")
-
-(define TUNE-WISH-RETRO
-  "(tune wish-retro (key A mixolydian) (tempo 114) (chords I IV V IV) (motif 0 4 5 7 4 5 2 0) (tone square 760 0.01 0.16) (pad triangle 580 0.03 0.24) (kick 1 0 0 0 1 0 1 0) (snare 0 0 1 0 0 0 1 0) (hat 1 0 1 0 1 0 1 0) (swing 0.02) (layers 3) (gain 0.12))")
-
-(define (wish-music-mention? text low)
-  (or (we-has? text (list "音乐" "配乐" "曲子" "旋律" "BGM" "bgm" "节奏"))
-      (we-has? low (list "music" "tune" "song" "bgm" "beat" "melody" "soundtrack"))))
-
-(define (wish-tune-edsl text lang)
-  (if (not (string? text))
-    #f
-    (let* ((trimmed (trim-edges text))
-           (low (string-downcase trimmed))
-           (zh (string=? lang "zh")))
-      (cond
-        ((string-prefix? trimmed "(tune ")
-         (hash "domain" "tune" "form" trimmed "direct" #t
-               "say" (if zh "配乐将在下一小节切换" "Tune queued for next bar")))
-        ((not (wish-music-mention? trimmed low)) #f)
-        ((or (we-has? trimmed (list "紧张" "燃" "激动" "战斗" "史诗" "刺激"))
-             (we-has? low (list "tense" "intense" "epic" "dramatic" "boss" "action")))
-         (hash "domain" "tune" "form" TUNE-WISH-TENSE
-               "say" (if zh "紧张配乐将在下一小节切入" "Tense tune queued for next bar")))
-        ((or (we-has? trimmed (list "轻松" "舒缓" "温柔" "安静" "放松" "治愈"))
-             (we-has? low (list "calm" "chill" "gentle" "relax" "soft" "peaceful")))
-         (hash "domain" "tune" "form" TUNE-WISH-CALM
-               "say" (if zh "舒缓配乐将在下一小节切入" "Calm tune queued for next bar")))
-        ((or (we-has? trimmed (list "欢快" "开心" "明亮" "阳光" "轻快"))
-             (we-has? low (list "happy" "upbeat" "bright" "cheerful" "joy")))
-         (hash "domain" "tune" "form" TUNE-WISH-BRIGHT
-               "say" (if zh "欢快配乐将在下一小节切入" "Bright tune queued for next bar")))
-        ((or (we-has? trimmed (list "神秘" "梦幻" "星空" "宇宙" "奇幻"))
-             (we-has? low (list "mystic" "dreamy" "cosmic" "space" "mystery")))
-         (hash "domain" "tune" "form" TUNE-WISH-MYSTIC
-               "say" (if zh "神秘配乐将在下一小节切入" "Mystic tune queued for next bar")))
-        ((or (we-has? trimmed (list "复古" "像素" "电子" "芯片" "街机"))
-             (we-has? low (list "retro" "chiptune" "synth" "arcade" "8bit")))
-         (hash "domain" "tune" "form" TUNE-WISH-RETRO
-               "say" (if zh "复古电子配乐将在下一小节切入" "Retro tune queued for next bar")))
-        (else #f)))))
-
-; 统一路由：优先匹配直接 EDSL 或明确的角色/物理法则/配乐许愿
-(define (wish-edsl-route text lang)
-  (let ((h (wish-hero-edsl text lang)))
-    (if h h
-      (let ((l (wish-law-edsl text lang)))
-        (if l l
-          (wish-tune-edsl text lang))))))
-
-; 统一 Hero EDSL 的 LLM 系统提示词（取代旧的 (hero KIND R G B)）
-(define HERO-EDSL-SYS
-  "You style the runner in Lumen Run. Reply with one short cheerful sentence, then one (hero STYLE [(primary R G B)] [(accent R G B)] [(glow R G B)] [(decor (KIND SCALE INTENSITY R G B) ...)]) s-expression. STYLE is one of lumen, mecha, kitsune, origami, knight, keep. KIND is one of cape, scarf, halo, crown, horns, wings, orbit, trail (at most 4 unique kinds, SCALE 0.5..1.5, INTENSITY 0.2..1.5, channels 0..1, bright primary and glow). No markdown.")
-
-; ---- 4. 异世界专属配乐（不同调式与音色，均通过 music-check + music-gate） ----
+; ---- otherworld-exclusive tunes (different modes and timbres) ----
 (define TUNE-OW-CRYSTAL
   "(tune ow-crystal (key E dorian) (tempo 92) (chords ii V I vi) (motif 0 2 4 7 6 4 2 0) (tone sine 940 0.02 0.28) (pad sine 560 0.05 0.36) (kick 1 0 0 0 0 0 1 0) (snare 0 0 0 0 1 0 0 0) (hat 0 1 0 1 0 1 0 1) (swing 0.06) (layers 3) (gain 0.12))")
 
@@ -256,16 +42,23 @@
     ((string=? biome-id "star-sanctum") TUNE-OW-SANCTUM)
     (else music-home)))
 
-; ---- 5. general free wish router (when an LLM is configured) ----
 (define WISH-ROUTE-SYS
-  "You are the wish router for Lumen Run, a children's 3D endless runner. The player says one free wish in Chinese or English. Decide which parts of the game it changes and reply with one short cheerful sentence in the player's language (no parentheses), then one or more s-expressions, one per change, at most 4. Allowed forms:
+  "You are the wish router for Lumen Run, a children's 3D endless runner. The player says one free wish in Chinese or English. Decide what the wish means and reply with one short cheerful sentence in the player's language (no parentheses), then one or more s-expressions, one per change, at most 4. Allowed forms:
 (biome ID (label WORD) (sky ZR ZG ZB HR HG HB) (fog FR FG FB AMT) (body BODY) (road R G B) (curb R G B) (ground R G B) (surface SURFACE) (light L) (mood M) (particles KIND DENSITY) (props (PROP DENSITY SCALE) ...) (recipe mix)) for any place, festival, season, weather or visual style (Christmas, Halloween, cyberpunk snowy night, underwater...). ID and WORD are lowercase hyphenated ASCII words that name the theme, never random letters or numbers. BODY is sun, moon, stars, aurora, or none. SURFACE is grass, stone, dust, sand, ice, cloud, lava, reef, or plank. KIND is fireflies, stardust, snow, embers, rain, sparkles, or none. PROP is tree, tower, arch, crystal, rock, coral, ring, pagoda, palace-gate, pearl-tower, spire, bridge-tower, eiffel-tower, clock-tower, colonnade, bamboo, palm, stone-bridge, battlement, willow, cypress, sakura, pine, bush, fern, mushroom, cactus, or reed (one to four props). Colours are 0 to 1, fog AMT at most 0.38, light 0.50 to 1, density 0.05 to 0.55, and the road colour must differ from the ground.
 (hero STYLE [(primary R G B)] [(accent R G B)] [(glow R G B)] [(decor (KIND SCALE INTENSITY R G B) ...)]) for the runner look or outfit. STYLE is lumen, mecha, kitsune, origami, knight, or keep (keep keeps the current style). KIND is cape, scarf, halo, crown, horns, wings, orbit, or trail, at most 4 unique kinds, SCALE 0.5..1.5, INTENSITY 0.2..1.5, bright colours.
 (law ID) for physics or moves. ID is feather.1, feather.2, boot.1, boot.2, spring.1, spring.2, spring.3, magnet.1, magnet.2, slide.1, slide.2, double.1, cushion.1, pocket.1, bounce.1, or clear. feather is lighter gravity, boot heavier gravity, spring a higher jump, magnet pulls coins, slide a longer slide, double a double jump.
 (tune ID (key K MODE) (tempo T) (chords ...) (motif ...) (tone WAVE HZ A R) (pad WAVE HZ A R) (kick ...) (snare ...) (hat ...) (swing S) (layers N) (gain G)) for music. ID is lowercase letters and hyphens. MODE is major, minor, dorian, pentatonic, or mixolydian. T is 60 to 160. WAVE is sine, triangle, or square.
-(road traps more) or (road traps less) for more or fewer obstacles, traps, or difficulty.
+(thing draw) whenever the player asks to draw, add, make, place, or bring any single object, creature, decoration, pickup, friend, obstacle, or toy (for example a sun, moon, plane, dragon, cake, house, or robot). Do not answer those wishes with a biome or another form.
+(thing drop NAME) or (thing drop last) to remove one drawn object. NAME must be one of the current objects listed below, or last for the newest object.
+(road traps more) or (road traps less) for more or fewer obstacles or traps.
+(road difficulty harder) or (road difficulty easier) for difficulty.
 (road coins double) or (road coins normal) for coin value.
 (road speed faster) or (road speed slower) for running speed.
+(goal farther), (goal closer), or (goal here) for the finish distance.
+(music next) for the next song.
+(venue next) or (venue garden), (venue city), (venue space), or (venue coast) for built-in venues.
+(mood day), (mood night), (mood sunset), or (mood neon) for lighting mood.
+(pals drop KIND ...) or (pals clear) to send companions home. KIND is kitten, bunny, puppy, bird, butterfly, frog, duck, fox, turtle, bee, penguin, panda, taxi, racer, van, wagon, car, dragon, or keeper.
 (seq ...) for a new obstacle phrase, using only (ground W) (gap W) (hurdle H W) (gate BOTTOM W) (coin Y) (block LANE DEPTH), starting and ending with ground.
 If the wish cannot change the game, reply with the sentence only. No markdown, no code fences.")
 
@@ -294,16 +87,22 @@ If the wish cannot change the game, reply with the sentence only. No markdown, n
       (let ((id (wr-law-id t)))
         (cond
           ((string=? id "clear") "clear")
-          ((has-word? id (wr-law-ids))
+          ((we-member? (wr-law-ids) id)
            (let ((f (law-form id)))
              (if (and (string? f) (> (string-length f) 0)) f #f)))
           (else #f))))))
 
-(define (wr-road-arg form)
-  (let ((t (trim-edges (if (string? form) form ""))))
-    (if (and (string-prefix? t "(road ") (> (string-length t) 7))
-      (trim-edges (substring t 6 (- (string-length t) 1)))
+(define (wr-form-arg form head)
+  (let* ((t (trim-edges (if (string? form) form "")))
+         (p (string-append "(" head " ")))
+    (if (and (string-prefix? t p)
+             (> (string-length t) (+ (string-length p) 1))
+             (string=? (substring t (- (string-length t) 1) (string-length t)) ")"))
+      (trim-edges (substring t (string-length p) (- (string-length t) 1)))
       "")))
+
+(define (wr-road-arg form)
+  (wr-form-arg form "road"))
 
 ; The sentence before the first form, one line, at most 60 chars.
 (define (wr-say text)
