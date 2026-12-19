@@ -3,122 +3,255 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-  <meta name="theme-color" content="#f0b06a" />
+  <meta name="theme-color" content="#141923" />
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Ccircle cx='16' cy='16' r='14' fill='%23f0a04b'/%3E%3C/svg%3E" />
   <title>Lumen Run</title>
   <link rel="stylesheet" href="style.css" />
 </head>
 <body>
   <canvas id="view" tabindex="0"></canvas>
+
   <div id="boot" role="status" aria-live="polite">
     <p id="boot-title">花园正在打开</p>
     <p id="boot-step">正在启动</p>
     <div id="boot-track"><div id="boot-bar"></div></div>
   </div>
   <p id="nogpu" hidden>This browser has no WebGL2. The garden is drawn flat so the run can continue.</p>
-  <p id="toast" hidden lang="zh-CN" aria-live="polite"></p>
+
   <div id="flash" hidden></div>
   <div id="danger" hidden></div>
   <div id="portal" hidden aria-hidden="true"></div>
+
+  <!-- Top-left minimal anchor: Pause, Mute, Hearts, transient Shield/Race -->
+  <div id="hud-left">
+    <button id="pause-btn" type="button" aria-label="Pause" aria-haspopup="dialog" aria-expanded="false" aria-controls="pause" title="Pause (Esc / P)">
+      <svg viewBox="0 0 20 20" aria-hidden="true"><rect x="4.5" y="3.5" width="3.8" height="13" rx="1.4"/><rect x="11.7" y="3.5" width="3.8" height="13" rx="1.4"/></svg>
+    </button>
+    <button id="mute" type="button" aria-label="Mute" aria-pressed="false">♪</button>
+    <p id="hearts" aria-live="polite" aria-label="3 hearts"></p>
+    <p id="ward" hidden aria-hidden="true">Shield</p>
+    <p id="race" hidden></p>
+  </div>
+
+  <!-- Top-center transient single-line feedback & active world laws -->
+  <div id="hud-center">
+    <p id="toast" hidden lang="zh-CN" aria-live="polite"></p>
+    <p id="evo" hidden lang="zh-CN" aria-live="polite"></p>
+    <div id="laws" hidden aria-live="polite"></div>
+  </div>
+
+  <!-- Top-right compact frosted score capsule -->
   <div id="hud">
-    <p id="kicker">points</p>
-    <div id="score-row">
-      <div id="score" aria-hidden="true">0</div>
-      <p id="mult" hidden aria-hidden="true">×1</p>
+    <div class="hud-capsule">
+      <p id="kicker" class="sr-only">points</p>
+      <div id="score-row">
+        <div id="score" aria-hidden="true">0</div>
+        <p id="mult" hidden aria-hidden="true">×1</p>
+      </div>
+      <div id="hud-meta">
+        <p id="pace" aria-hidden="true">Level 1</p>
+        <span class="hud-dot" aria-hidden="true">·</span>
+        <p id="speed" aria-hidden="true">8 m/s</p>
+      </div>
+      <div id="track-row" aria-hidden="true">
+        <div id="goal"><span id="goal-fill"></span></div>
+        <div id="meter"><span id="meter-fill"></span></div>
+      </div>
+      <p id="grade" class="sr-only" aria-hidden="true">★☆☆☆☆</p>
+      <p id="record" class="sr-only" aria-hidden="true"></p>
+      <p id="challenge" class="sr-only" hidden></p>
     </div>
-    <p id="grade" aria-hidden="true">★☆☆☆☆</p>
-    <div id="meter" aria-hidden="true"><span id="meter-fill"></span></div>
-    <p id="pace" aria-hidden="true">Level 1</p>
-    <p id="speed" aria-hidden="true">8 m/s</p>
-    <div id="track-row">
-      <div id="goal" aria-hidden="true"><span id="goal-fill"></span></div>
-      <p id="ward" hidden aria-hidden="true">Shield</p>
-    </div>
-    <p id="combo" hidden aria-hidden="true"></p>
-    <p id="record" hidden aria-hidden="true"></p>
-    <p id="challenge" hidden></p>
-  </div>
-  <p id="evo" hidden lang="zh-CN" aria-live="polite"></p>
-  <div id="laws" hidden aria-live="polite"></div>
-  <p id="hearts" aria-live="polite" aria-label="3 hearts"></p>
-  <p id="race" hidden></p>
-  <p id="gain" hidden aria-hidden="true"></p>
-  <button id="badge" type="button" aria-expanded="false" aria-controls="notes">
-    <span class="badge-kicker">world</span>
-    <span id="replay">LUMEN</span>
-  </button>
-  <div id="notes" hidden>
-    <p class="notes-title">World</p>
-    <ol id="note-list"></ol>
-    <ol id="ease-list"></ol>
-    <p class="notes-title">Colour</p>
-    <pre id="grade-form"></pre>
-    <textarea id="grade-edit" rows="4" spellcheck="false" aria-label="Colour grade"></textarea>
-    <button id="grade-apply" type="button">Apply grade</button>
-    <p id="grade-note"></p>
-    <p class="notes-title">Sculpture</p>
-    <pre id="dress-form"></pre>
-    <textarea id="dress-edit" rows="4" spellcheck="false" aria-label="Sculpture"></textarea>
-    <button id="dress-apply" type="button">Apply sculpture</button>
-    <p id="dress-note"></p>
-    <p class="notes-title">Hero</p>
-    <pre id="hero-form"></pre>
-    <textarea id="hero-edit" rows="3" spellcheck="false" aria-label="Hero EDSL"></textarea>
-    <button id="hero-apply" type="button">Apply hero</button>
-    <p class="notes-kicker">One-sentence wish (Hero · Law · Tune)</p>
-    <input id="notes-wish-input" type="text" placeholder="变成戴王冠的骑士 / 重力轻一点 / 二段跳 / 来点紧张的音乐" aria-label="One-sentence EDSL wish" />
-    <button id="notes-wish-send" type="button">Send wish</button>
-    <p id="notes-wish-note"></p>
-    <p id="hero-note"></p>
-  </div>
-  <button id="motion" type="button" aria-label="Reduce motion" aria-pressed="false">◎</button>
-  <button id="mute" type="button" aria-label="Mute" aria-pressed="false">♪</button>
-  <input id="volume" type="range" min="0" max="100" value="80" aria-label="Volume" />
-  <div id="quality">
-    <button id="quality-btn" type="button" aria-haspopup="listbox" aria-expanded="false" aria-controls="quality-menu">Auto</button>
-    <div id="quality-menu" hidden role="listbox" aria-label="Picture quality">
-      <button type="button" role="option" data-q="auto">Auto</button>
-      <button type="button" role="option" data-q="low">Low</button>
-      <button type="button" role="option" data-q="medium">Medium</button>
-      <button type="button" role="option" data-q="high">High</button>
+    <div id="hud-pops">
+      <p id="combo" hidden aria-hidden="true"></p>
+      <p id="gain" hidden aria-hidden="true"></p>
     </div>
   </div>
-  <div id="hero-pick">
-    <button id="hero-btn" type="button" aria-haspopup="listbox" aria-expanded="false" aria-controls="hero-menu">Lumen Keeper</button>
-    <div id="hero-menu" hidden role="listbox" aria-label="Hero style">
-      <button type="button" role="option" data-hero="lumen">Lumen Keeper</button>
-      <button type="button" role="option" data-hero="mecha">Starlight Mecha</button>
-      <button type="button" role="option" data-hero="kitsune">Spirit Kitsune</button>
-      <button type="button" role="option" data-hero="origami">Origami Strider</button>
-      <button type="button" role="option" data-hero="knight">Astral Knight</button>
+
+  <!-- Bottom-right restrained Wish entry + transient voice feedback -->
+  <div id="wish-dock">
+    <p id="said" hidden lang="zh-CN" aria-live="polite"><span class="trial-kicker" id="said-kicker"></span><span id="said-body"></span></p>
+    <div id="wish-popover" hidden role="dialog" aria-label="Make a wish">
+      <div class="wish-pop-head">
+        <span id="wish-pop-title">许愿 · 世界进化</span>
+        <button id="wish-close" type="button" aria-label="Close">×</button>
+      </div>
+      <div class="wish-input-row">
+        <button id="wish-mic" type="button" aria-label="Voice wish" aria-pressed="false" title="Hold Space or click to speak">
+          <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 2.5a2.6 2.6 0 0 0-2.6 2.6v4.6a2.6 2.6 0 1 0 5.2 0V5.1A2.6 2.6 0 0 0 10 2.5Z"/><path d="M5.2 9.5a4.8 4.8 0 0 0 9.6 0M10 14.3V17.5M7.4 17.5h5.2" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+        </button>
+        <input id="wish-input" type="text" maxlength="80" autocomplete="off" placeholder="去东京 / 重力轻一点 / 换成机甲…" aria-label="Wish text" />
+        <button id="wish-send" type="button">发送</button>
+      </div>
+      <div class="wish-chips" id="wish-chips">
+        <button type="button" data-wish="下一个城市">换个城市</button>
+        <button type="button" data-wish="重力轻一点">轻重力</button>
+        <button type="button" data-wish="下一首">换首音乐</button>
+      </div>
+      <p id="wish-hint" class="wish-pop-hint">按住空格可直接语音许愿</p>
+    </div>
+    <button id="wish-fab" type="button" aria-haspopup="dialog" aria-expanded="false" aria-controls="wish-popover">
+      <span class="wish-dot" aria-hidden="true"></span>
+      <span id="wish-fab-label">许愿</span>
+    </button>
+  </div>
+
+  <!-- Pause & Settings overlay -->
+  <div id="pause" hidden>
+    <div class="glass-card pause-card" role="dialog" aria-modal="true" aria-labelledby="pause-title">
+      <div class="card-head">
+        <div>
+          <p class="card-kicker" id="pause-kicker">paused</p>
+          <h2 id="pause-title">暂停</h2>
+        </div>
+        <button id="pause-close" class="icon-close" type="button" aria-label="Resume">×</button>
+      </div>
+      <p id="pause-meta" class="pause-meta"></p>
+
+      <div class="pause-actions">
+        <button id="pause-resume" class="btn-primary" type="button">继续奔跑</button>
+        <div class="pause-sub-actions">
+          <button id="again" class="btn-secondary" type="button" aria-keyshortcuts="R">重新开始</button>
+          <button id="debug-open" class="btn-secondary" type="button" aria-controls="debug-drawer" aria-expanded="false">监控 / 调试</button>
+        </div>
+      </div>
+
+      <div class="settings-list">
+        <div class="setting-row">
+          <span class="setting-label" id="lbl-volume">音量</span>
+          <input id="volume" type="range" min="0" max="100" value="80" aria-label="Volume" />
+        </div>
+        <div class="setting-row">
+          <span class="setting-label" id="lbl-quality">画质</span>
+          <div id="quality" class="select-wrap">
+            <button id="quality-btn" type="button" aria-haspopup="listbox" aria-expanded="false" aria-controls="quality-menu">Auto</button>
+            <div id="quality-menu" hidden role="listbox" aria-label="Picture quality">
+              <button type="button" role="option" data-q="auto">Auto</button>
+              <button type="button" role="option" data-q="low">Low</button>
+              <button type="button" role="option" data-q="medium">Medium</button>
+              <button type="button" role="option" data-q="high">High</button>
+            </div>
+          </div>
+        </div>
+        <div class="setting-row">
+          <span class="setting-label" id="lbl-hero">角色</span>
+          <div id="hero-pick" class="select-wrap">
+            <button id="hero-btn" type="button" aria-haspopup="listbox" aria-expanded="false" aria-controls="hero-menu">Lumen Keeper</button>
+            <div id="hero-menu" hidden role="listbox" aria-label="Hero style">
+              <button type="button" role="option" data-hero="lumen">Lumen Keeper</button>
+              <button type="button" role="option" data-hero="mecha">Starlight Mecha</button>
+              <button type="button" role="option" data-hero="kitsune">Spirit Kitsune</button>
+              <button type="button" role="option" data-hero="origami">Origami Strider</button>
+              <button type="button" role="option" data-hero="knight">Astral Knight</button>
+            </div>
+          </div>
+        </div>
+        <div class="setting-row">
+          <span class="setting-label" id="lbl-motion">减弱动效</span>
+          <button id="motion" type="button" aria-label="Reduce motion" aria-pressed="false">关闭</button>
+        </div>
+        <div class="setting-row" id="model-row" hidden>
+          <span class="setting-label" id="lbl-model">模型</span>
+          <button id="model" type="button" hidden>DeepSeek</button>
+        </div>
+      </div>
+
+      <details class="controls-fold">
+        <summary id="lbl-controls">操作与快捷键</summary>
+        <div class="controls-grid" id="pause-controls-grid">
+          <span><kbd>↑ / W</kbd> 跳跃</span>
+          <span><kbd>↓ / S</kbd> 滑行</span>
+          <span><kbd>← → / A D</kbd> 换道</span>
+          <span><kbd>按住空格</kbd> 语音许愿</span>
+          <span><kbd>Esc / P</kbd> 暂停</span>
+          <span><kbd>F3 / `</kbd> 监控抽屉</span>
+        </div>
+      </details>
     </div>
   </div>
-  <p id="said" hidden lang="zh-CN" aria-live="polite"><span class="trial-kicker" id="said-kicker"></span><span id="said-body"></span></p>
-  <p id="mark" hidden><span class="trial-kicker" id="mark-kicker"></span><span id="mark-word"></span></p>
-  <p id="thing-hud" hidden aria-live="polite"></p>
-  <button id="again" type="button" aria-keyshortcuts="R">Restart</button>
-  <button id="model" type="button" hidden>DeepSeek</button>
-  <p id="stats" hidden></p>
+
+  <!-- Engineering Monitor & Debug Drawer (hidden by default; F3 / ` / Pause menu) -->
+  <aside id="debug-drawer" hidden aria-label="Monitor and Debug">
+    <div class="debug-head">
+      <div>
+        <p class="card-kicker" id="debug-kicker">telemetry · edsl</p>
+        <h3 id="debug-title">监控与调试</h3>
+      </div>
+      <button id="debug-close" class="icon-close" type="button" aria-label="Close debug drawer">×</button>
+    </div>
+    <div class="debug-body">
+      <section class="debug-sec">
+        <div class="debug-sec-head">
+          <span id="debug-perf-title">性能监控</span>
+          <button id="badge" type="button" aria-expanded="false" aria-controls="notes">
+            <span class="badge-kicker">world</span>
+            <span id="replay">LUMEN</span>
+          </button>
+        </div>
+        <p id="stats" hidden></p>
+        <pre id="bench" hidden></pre>
+      </section>
+
+      <section class="debug-sec">
+        <p class="debug-sec-title" id="debug-evo-title">进化与试跑状态</p>
+        <p id="mark" hidden><span class="trial-kicker" id="mark-kicker"></span><span id="mark-word"></span></p>
+        <p id="thing-hud" hidden aria-live="polite"></p>
+      </section>
+
+      <div id="notes" hidden>
+        <p class="notes-title">World</p>
+        <ol id="note-list"></ol>
+        <ol id="ease-list"></ol>
+        <p class="notes-title">Colour</p>
+        <pre id="grade-form"></pre>
+        <textarea id="grade-edit" rows="4" spellcheck="false" aria-label="Colour grade"></textarea>
+        <button id="grade-apply" type="button">Apply grade</button>
+        <p id="grade-note"></p>
+        <p class="notes-title">Sculpture</p>
+        <pre id="dress-form"></pre>
+        <textarea id="dress-edit" rows="4" spellcheck="false" aria-label="Sculpture"></textarea>
+        <button id="dress-apply" type="button">Apply sculpture</button>
+        <p id="dress-note"></p>
+        <p class="notes-title">Hero</p>
+        <pre id="hero-form"></pre>
+        <textarea id="hero-edit" rows="3" spellcheck="false" aria-label="Hero EDSL"></textarea>
+        <button id="hero-apply" type="button">Apply hero</button>
+        <p class="notes-kicker">One-sentence wish (Hero · Law · Tune)</p>
+        <input id="notes-wish-input" type="text" placeholder="变成戴王冠的骑士 / 重力轻一点 / 二段跳 / 来点紧张的音乐" aria-label="One-sentence EDSL wish" />
+        <button id="notes-wish-send" type="button">Send wish</button>
+        <p id="notes-wish-note"></p>
+        <p id="hero-note"></p>
+      </div>
+    </div>
+  </aside>
+
   <aside id="tune" hidden lang="zh-CN" aria-label="手感"></aside>
-  <pre id="bench" hidden></pre>
+
+  <!-- Start / Ready overlay -->
   <div id="ready" hidden>
-    <div class="ready-card" role="dialog" aria-labelledby="ready-title">
+    <div class="glass-card ready-card" role="dialog" aria-labelledby="ready-title">
+      <p class="card-kicker">LUMEN RUN</p>
       <h2 id="ready-title">Ready?</h2>
       <ul id="ready-rows"></ul>
-      <button id="ready-go" type="button">Run!</button>
+      <button id="ready-go" class="btn-primary" type="button">Run!</button>
       <p id="ready-hint"></p>
     </div>
   </div>
+
+  <!-- Settlement / Game Over overlay -->
   <div id="over" hidden>
-    <div class="over-card" role="dialog" aria-modal="true" aria-labelledby="over-title">
-      <p class="over-kicker">settlement</p>
+    <div class="glass-card over-card" role="dialog" aria-modal="true" aria-labelledby="over-title">
+      <p class="over-kicker card-kicker">settlement</p>
       <h2 id="over-title">Run over</h2>
       <p id="over-soft">Great run. The path can wait.</p>
-      <p id="over-score">Score 0</p>
-      <p id="over-level">Level 1</p>
-      <p id="over-mult">Best ×1</p>
-      <p id="over-race">You 0 · Rival 0</p>
       <p id="over-best" hidden>New best!</p>
+      <div class="over-stats">
+        <p id="over-score">Score 0</p>
+        <div class="over-meta-row">
+          <p id="over-level">Level 1</p>
+          <p id="over-mult">Best ×1</p>
+          <p id="over-race">You 0 · Rival 0</p>
+        </div>
+      </div>
       <p id="over-gap" hidden></p>
       <div id="laws-trail" hidden></div>
       <p id="laws-found" hidden></p>
@@ -126,10 +259,13 @@
       <p id="over-jobs" hidden></p>
       <p id="over-dust" hidden></p>
       <div id="trail-pick" hidden></div>
-      <button id="play-again" type="button">Play Again</button>
-      <button id="restart-here" type="button" aria-pressed="false">From this level</button>
+      <div class="over-actions">
+        <button id="play-again" class="btn-primary" type="button">Play Again</button>
+        <button id="restart-here" class="btn-ghost" type="button" aria-pressed="false">From this level</button>
+      </div>
     </div>
   </div>
+
   <script type="module" src="main.mjs"></script>
 </body>
 </html>

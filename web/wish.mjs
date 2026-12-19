@@ -181,7 +181,7 @@ function altsOf(part) {
   return out;
 }
 
-export function installWish({ send, onSong }) {
+export function installWish({ send, onSong, onState }) {
   const saidEl = document.getElementById("said");
   const Ctor = window.SpeechRecognition || window.webkitSpeechRecognition;
   let listening = false;
@@ -193,10 +193,17 @@ export function installWish({ send, onSong }) {
   let epoch = 0;
   let settle = 0;
   let stopTimer = 0;
+  let hideTimer = 0;
   const hook = { started: 0, sent: 0 };
+  function setListening(v) {
+    listening = !!v;
+    if (typeof onState === "function") onState(listening);
+  }
   window.__lumenWish = hook;
 
-  function show(text) {
+  function show(text, persist) {
+    clearTimeout(hideTimer);
+    hideTimer = 0;
     const clean = String(text || "").trim();
     const body = document.getElementById("said-body");
     const kicker = document.getElementById("said-kicker");
@@ -213,6 +220,12 @@ export function installWish({ send, onSong }) {
     if (body) body.textContent = clean;
     else saidEl.textContent = clean;
     document.documentElement.dataset.wish = clean;
+    if (!persist && !listening) {
+      hideTimer = setTimeout(() => {
+        hideTimer = 0;
+        if (!listening && saidEl) saidEl.hidden = true;
+      }, 3200);
+    }
   }
 
   function heard() {
@@ -312,11 +325,11 @@ export function installWish({ send, onSong }) {
       // stop() ends the session with aborted. That is not a miss.
       if (code === "aborted" || code === "no-speech") return;
       if (code) heardError = code;
-      listening = false;
+      setListening(false);
     };
     engine.onend = () => {
       if (mine !== epoch) return;
-      listening = false;
+      setListening(false);
       if (rec === engine) rec = null;
       if (release) armSettle();
     };
@@ -344,11 +357,11 @@ export function installWish({ send, onSong }) {
     try {
       engine.start();
       hook.started += 1;
-      listening = true;
+      setListening(true);
       document.documentElement.dataset.wish = "live";
-      show("在听");
+      show("在听", true);
     } catch {
-      listening = false;
+      setListening(false);
       if (rec === engine) rec = null;
       show(missLine("start"));
     }
@@ -372,7 +385,7 @@ export function installWish({ send, onSong }) {
         return;
       }
       try { rec.stop(); } catch {
-        listening = false;
+        setListening(false);
         if (utteranceReady(draft, interim)) submit();
         else armSettle();
       }
@@ -397,4 +410,11 @@ export function installWish({ send, onSong }) {
     e.preventDefault();
     stop();
   });
+
+  return {
+    start,
+    stop,
+    isListening: () => listening,
+    supported: !!Ctor,
+  };
 }

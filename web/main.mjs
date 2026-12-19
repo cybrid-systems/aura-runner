@@ -520,6 +520,7 @@ let winStreak = 0;
 let lastPlace = 0;
 let duel = "";
 let poseHold = false;
+let paused = false;
 // A normal load starts at once. `?ready=1` waits for the first move (web/ready.mjs).
 let waitStart = readyNeeded(params);
 let readyClicked = false;
@@ -725,6 +726,8 @@ function paintModel() {
   const canSwitch = providers.length >= 2 && !!label;
   // One provider used to hide the button, so a live DeepSeek run looked offline.
   modelBtn.hidden = !label;
+  const modelRow = document.getElementById("model-row");
+  if (modelRow) modelRow.hidden = !label;
   modelBtn.textContent = label || "Model";
   const which = modelName || label;
   modelBtn.setAttribute("aria-disabled", canSwitch ? "false" : "true");
@@ -1002,6 +1005,10 @@ function showSaid(text) {
   else saidEl.textContent = line;
   saidEl.dataset.verdict = "";
   saidEl.hidden = false;
+  clearTimeout(showSaid._t);
+  showSaid._t = setTimeout(() => {
+    if (document.documentElement.dataset.wish !== "live" && saidEl) saidEl.hidden = true;
+  }, 3200);
 }
 
 function showCue(text) {
@@ -2174,6 +2181,32 @@ function startTickClock() {
 
 function sendTick(dtMs) {
   if (!connected || ws.readyState !== 1) return;
+  if (paused && !waitStart) {
+    const pauseText = JSON.stringify({
+      op: "tick",
+      jump: 0,
+      slide: 0,
+      lane: 0,
+      skill: Math.max(0, Math.floor(skillBank)),
+      combo: levelMaxCombo | 0,
+      near: levelNear | 0,
+      overtakes: levelOvertakes | 0,
+      level: levelN | 0,
+      hearts: runOver ? 0 : (hearts.hearts | 0),
+      dt: 0,
+      x: Number.isFinite(player[0]) ? Math.round(player[0] * 10) / 10 : 0,
+      held: 0,
+      assist: params.get("assist") === "0" ? 0 : 1,
+      varjump: params.get("varjump") === "1" ? 1 : 0,
+      wave: waveFlag(),
+      wait: 1,
+    });
+    if (perfMode) perfUpBytes += perfBytes(pauseText);
+    ws.send(pauseText);
+    liveTickAt[liveTickN % liveTickAt.length] = performance.now();
+    liveTickN += 1;
+    return;
+  }
   const dt = Math.max(0, Math.min(200, Math.round(Number(dtMs) || 0)));
   const tickText = JSON.stringify({
     op: "tick",
@@ -2813,7 +2846,7 @@ function frame(now) {
     restart();
     jumpHeld = 0;
     latency.markSim("restart", now);
-  } else if (alive && !runOver && !poseHold && !waitStart) {
+  } else if (!paused && alive && !runOver && !poseHold && !waitStart) {
     // A hit freezes the prediction. Input waits with a timestamp and the
     // server tick below still goes out, so the core keeps its own clock.
     const pstep = stepPortal(portal, dt * 1000);
@@ -3905,12 +3938,17 @@ function finishBench() {
   });
 }
 
-motionBtn.setAttribute("aria-pressed", reduced ? "true" : "false");
+function paintMotion() {
+  if (!motionBtn) return;
+  motionBtn.setAttribute("aria-pressed", reduced ? "true" : "false");
+  motionBtn.textContent = LANG === "zh" ? (reduced ? "已开启" : "关闭") : (reduced ? "On" : "Off");
+}
+paintMotion();
 motionBtn.addEventListener("click", () => {
   reduced = !reduced;
   localStorage.setItem("lumen-motion", reduced ? "reduce" : "full");
   document.documentElement.dataset.motion = reduced ? "reduce" : "full";
-  motionBtn.setAttribute("aria-pressed", reduced ? "true" : "false");
+  paintMotion();
   if (renderer && renderer.setReduced) renderer.setReduced(reduced);
 });
 const qualityBtn = document.getElementById("quality-btn");
@@ -4134,10 +4172,235 @@ if (cardsShare && cardShareEl) {
     }
   });
 }
+// Unified Pause Modal, Engineering Monitor Drawer, and Wish Dock
+const pauseEl = document.getElementById("pause");
+const pauseBtn = document.getElementById("pause-btn");
+const pauseResumeBtn = document.getElementById("pause-resume");
+const pauseCloseBtn = document.getElementById("pause-close");
+const pauseMetaEl = document.getElementById("pause-meta");
+const debugDrawerEl = document.getElementById("debug-drawer");
+const debugOpenBtn = document.getElementById("debug-open");
+const debugCloseBtn = document.getElementById("debug-close");
+const wishFab = document.getElementById("wish-fab");
+const wishPopover = document.getElementById("wish-popover");
+const wishClose = document.getElementById("wish-close");
+const wishInput = document.getElementById("wish-input");
+const wishMic = document.getElementById("wish-mic");
+const wishSend = document.getElementById("wish-send");
+const wishChips = document.getElementById("wish-chips");
+
+function localizeChrome() {
+  const isZh = LANG === "zh";
+  const setText = (id, zhText, enText) => {
+    const el = document.getElementById(id);
+    if (el) el.textContent = isZh ? zhText : enText;
+  };
+  setText("pause-kicker", "暂停菜单", "PAUSED");
+  setText("pause-title", "暂停", "Paused");
+  setText("pause-resume", "继续奔跑", "Resume");
+  setText("again", "重新开始", "Restart");
+  setText("debug-open", "监控 / 调试", "Monitor / Debug");
+  setText("lbl-volume", "音量", "Volume");
+  setText("lbl-quality", "画质", "Quality");
+  setText("lbl-hero", "角色", "Hero");
+  setText("lbl-motion", "减弱动效", "Reduce motion");
+  setText("lbl-model", "模型", "Model");
+  setText("lbl-controls", "操作与快捷键", "Controls & Shortcuts");
+  setText("debug-kicker", "遥测 · 世界进化", "TELEMETRY · EDSL");
+  setText("debug-title", "监控与调试", "Monitor & Debug");
+  setText("debug-perf-title", "性能监控", "Performance");
+  setText("debug-evo-title", "进化与试跑状态", "Evolution & Trial");
+  setText("wish-fab-label", "许愿", "Wish");
+  setText("wish-pop-title", "许愿 · 世界进化", "Wish · Evolve World");
+  setText("wish-send", "发送", "Send");
+  setText("wish-hint", "按住空格可直接语音许愿", "Hold Space anywhere to speak a wish");
+  if (wishInput) {
+    wishInput.placeholder = isZh
+      ? "去东京 / 重力轻一点 / 换成机甲…"
+      : "Go to Tokyo / lighter gravity / mecha…";
+  }
+  if (pauseBtn) {
+    pauseBtn.setAttribute("aria-label", isZh ? "暂停" : "Pause");
+    pauseBtn.title = isZh ? "暂停 (Esc / P)" : "Pause (Esc / P)";
+  }
+  if (wishChips && !isZh) {
+    const chips = [
+      ["next city", "Next city"],
+      ["lighter gravity", "Light gravity"],
+      ["next song", "Next song"],
+    ];
+    wishChips.querySelectorAll("button").forEach((btn, i) => {
+      if (chips[i]) {
+        btn.dataset.wish = chips[i][0];
+        btn.textContent = chips[i][1];
+      }
+    });
+  }
+  const grid = document.getElementById("pause-controls-grid");
+  if (grid && !isZh) {
+    grid.innerHTML = [
+      "<span><kbd>↑ / W</kbd> Jump</span>",
+      "<span><kbd>↓ / S</kbd> Slide</span>",
+      "<span><kbd>← → / A D</kbd> Lane</span>",
+      "<span><kbd>Hold Space</kbd> Voice wish</span>",
+      "<span><kbd>Esc / P</kbd> Pause</span>",
+      "<span><kbd>F3 / `</kbd> Monitor</span>",
+    ].join("");
+  }
+}
+localizeChrome();
+
+function paintPauseMeta() {
+  if (!pauseMetaEl) return;
+  const world = replayEl ? replayEl.textContent : "LUMEN";
+  const best = record.bestPoints | 0;
+  pauseMetaEl.textContent = LANG === "zh"
+    ? `世界 ${world}${best > 0 ? ` · 历史最高 ${best}` : ""}`
+    : `World ${world}${best > 0 ? ` · Best ${best}` : ""}`;
+}
+
+function setPaused(next) {
+  if (runOver || waitStart) next = false;
+  paused = !!next;
+  if (pauseEl) pauseEl.hidden = !paused;
+  if (pauseBtn) pauseBtn.setAttribute("aria-expanded", paused ? "true" : "false");
+  document.documentElement.dataset.paused = paused ? "1" : "0";
+  if (paused) {
+    setWishOpen(false);
+    paintPauseMeta();
+    if (qualityMenu) qualityMenu.hidden = true;
+    if (heroMenu) heroMenu.hidden = true;
+  } else {
+    input.quiet();
+    if (canvas) canvas.focus();
+  }
+}
+
+function setDebugOpen(next) {
+  const open = !!next;
+  if (debugDrawerEl) debugDrawerEl.hidden = !open;
+  if (debugOpenBtn) debugOpenBtn.setAttribute("aria-expanded", open ? "true" : "false");
+  showStats = open || params.has("stats");
+  if (statsEl) statsEl.hidden = !showStats;
+  if (open) {
+    if (notesEl) {
+      notesEl.hidden = false;
+      paintNotes();
+      if (badgeEl) badgeEl.setAttribute("aria-expanded", "true");
+    }
+    paintStats();
+  }
+}
+
+function setWishOpen(next) {
+  const open = !!next;
+  if (wishPopover) wishPopover.hidden = !open;
+  if (wishFab) wishFab.setAttribute("aria-expanded", open ? "true" : "false");
+  if (open && wishInput) {
+    setTimeout(() => wishInput.focus(), 0);
+  }
+}
+
+function submitWishText(raw) {
+  const text = String(raw || "").trim().slice(0, 80);
+  if (!text) return;
+  requestSongSkip(text);
+  if (ws && ws.readyState === 1) {
+    ws.send(JSON.stringify({
+      op: "wish",
+      text,
+      lang: LANG === "zh" ? "zh-CN" : "en",
+      source: "type",
+    }));
+    showSaid(text);
+  } else {
+    showCue(LANG === "zh" ? "当前离线，无法发送许愿" : "Offline — cannot send wish");
+  }
+  if (wishInput) wishInput.value = "";
+  setWishOpen(false);
+  if (canvas) canvas.focus();
+}
+
+if (pauseBtn) pauseBtn.addEventListener("click", () => setPaused(!paused));
+if (pauseResumeBtn) pauseResumeBtn.addEventListener("click", () => setPaused(false));
+if (pauseCloseBtn) pauseCloseBtn.addEventListener("click", () => setPaused(false));
+if (pauseEl) {
+  pauseEl.addEventListener("click", (e) => {
+    if (e.target === pauseEl) setPaused(false);
+  });
+}
+if (againBtn) {
+  againBtn.addEventListener("click", () => setPaused(false));
+}
+if (debugOpenBtn) {
+  debugOpenBtn.addEventListener("click", () => {
+    setPaused(false);
+    setDebugOpen(debugDrawerEl ? debugDrawerEl.hidden : true);
+  });
+}
+if (debugCloseBtn) debugCloseBtn.addEventListener("click", () => setDebugOpen(false));
+if (wishFab) {
+  wishFab.addEventListener("click", () => {
+    setWishOpen(wishPopover ? wishPopover.hidden : true);
+  });
+}
+if (wishClose) wishClose.addEventListener("click", () => setWishOpen(false));
+if (wishSend) wishSend.addEventListener("click", () => submitWishText(wishInput && wishInput.value));
+if (wishInput) {
+  wishInput.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      submitWishText(wishInput.value);
+    } else if (e.key === "Escape") {
+      e.preventDefault();
+      setWishOpen(false);
+    }
+  });
+}
+if (wishChips) {
+  wishChips.addEventListener("click", (e) => {
+    const btn = e.target && e.target.closest ? e.target.closest("button[data-wish]") : null;
+    if (btn) submitWishText(btn.dataset.wish);
+  });
+}
+
+// Close open menus on outside click
+document.addEventListener("click", (e) => {
+  const t = e.target;
+  if (qualityMenu && !qualityMenu.hidden && qualityBtn && !qualityMenu.contains(t) && !qualityBtn.contains(t)) {
+    qualityMenu.hidden = true;
+    qualityBtn.setAttribute("aria-expanded", "false");
+  }
+  if (heroMenu && !heroMenu.hidden && heroBtn && !heroMenu.contains(t) && !heroBtn.contains(t)) {
+    heroMenu.hidden = true;
+    heroBtn.setAttribute("aria-expanded", "false");
+  }
+  if (wishPopover && !wishPopover.hidden && wishFab && !wishPopover.contains(t) && !wishFab.contains(t)) {
+    setWishOpen(false);
+  }
+});
+
 window.addEventListener("keydown", (e) => {
-  if (e.key === "F3") {
-    showStats = !showStats;
-    statsEl.hidden = !showStats;
+  const tag = e.target && e.target.tagName;
+  const inInput = tag === "INPUT" || tag === "TEXTAREA";
+  if (e.key === "F3" || (!inInput && e.code === "Backquote")) {
+    e.preventDefault();
+    setDebugOpen(debugDrawerEl ? debugDrawerEl.hidden : !showStats);
+    return;
+  }
+  if (e.key === "Escape") {
+    if (wishPopover && !wishPopover.hidden) { setWishOpen(false); return; }
+    if (debugDrawerEl && !debugDrawerEl.hidden) { setDebugOpen(false); return; }
+    if (!runOver && !waitStart) { setPaused(!paused); return; }
+  }
+  if (!inInput && !e.metaKey && !e.ctrlKey && !e.altKey) {
+    if (e.code === "KeyP" && !runOver && !waitStart) {
+      e.preventDefault();
+      setPaused(!paused);
+    } else if (e.code === "KeyV" && !paused && !runOver) {
+      e.preventDefault();
+      setWishOpen(wishPopover ? wishPopover.hidden : true);
+    }
   }
 });
 
@@ -4195,14 +4458,24 @@ if (heroBtn && heroMenu) {
 paintHeroPicker();
 paintNotes();
 
-installWish({
+const wishCtrl = installWish({
   send(payload) {
     if (!ws || ws.readyState !== 1) return false;
     ws.send(JSON.stringify(payload));
     return true;
   },
   onSong: requestSongSkip,
+  onState(live) {
+    if (wishFab) wishFab.classList.toggle("listening", !!live);
+    if (wishMic) wishMic.setAttribute("aria-pressed", live ? "true" : "false");
+  },
 });
+if (wishMic && wishCtrl) {
+  wishMic.addEventListener("click", () => {
+    if (wishCtrl.isListening()) wishCtrl.stop();
+    else wishCtrl.start();
+  });
+}
 window.__lumenSay = (text, lang) => {
   if (!ws || ws.readyState !== 1) return false;
   const clean = String(text || "").slice(0, 80);
