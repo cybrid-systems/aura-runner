@@ -4892,6 +4892,21 @@ export function createRenderer(canvas, hooks) {
     }
     deckLift = roadHeight(Number(st.goal) || 0, roadPieces);
     drawFinish(st.goal);
+    if (st.owPhys && st.owPhys.active && !reduced && n < MAX - 8) {
+      if (st.owPhys.pulseWarn > 0.05 || st.owPhys.pulseActive) {
+        const pw = st.owPhys.pulseActive ? 1.0 : st.owPhys.pulseWarn;
+        const bandAt = sample(drawS + 6.5, 0);
+        const hBand = st.owPhys.pulseActive ? 0.36 : 0.08 + pw * 0.10;
+        push(bandAt.x, floorDraw + hBand * 0.5 + 0.03, bandAt.z, 5.2, hBand, st.owPhys.pulseActive ? 0.85 : 0.55, 0, [1.0, 0.36 + pw * 0.25, 0.10], 0.18, 0.45 + pw * 0.65, bandAt.psi);
+      }
+      if (st.owPhys.floatingCrystals) {
+        const bobC = Math.sin((st.time || 0) * 2.6) * 0.22;
+        const cL = sample(drawS + 9.0, -3.4);
+        const cR = sample(drawS + 13.0, 3.4);
+        push(cL.x, floorDraw + 2.1 + bobC, cL.z, 0.38, 0.95, 0.38, 2, [0.48, 0.88, 1.0], 0.12, 0.72, cL.psi + (st.time || 0) * 0.8);
+        push(cR.x, floorDraw + 2.4 - bobC, cR.z, 0.34, 0.88, 0.34, 2, [0.66, 0.76, 1.0], 0.12, 0.68, cR.psi - (st.time || 0) * 0.7);
+      }
+    }
     deckLift = 0;
 
     const heading = feet.psi;

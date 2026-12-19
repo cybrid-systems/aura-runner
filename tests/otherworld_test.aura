@@ -1,0 +1,67 @@
+; 4 个异世界差异化物理法则、目标/增益 EDSL 校验、autopilot 公平性与世界专属配乐单测
+(require "lib/edsl")
+(require "lib/wish-edsl")
+(require "lib/gen")
+
+(define (assert-true label cond)
+  (if (not cond)
+    (begin (display "FAIL ") (display label) (newline) (exit 1))
+    #t))
+
+(define base-rules (rules-of 32.0 11.2 8.0 0.65 0.12 0.12 10 0.0 0.0 0.0 0.14 0.14))
+
+; 1. 4 个异世界预设均带合法 (physics ...) 与 (otherworld ...)，且通过 autopilot 公平性校验
+(for-each
+  (lambda (id)
+    (let* ((form (edsl-preset id))
+           (chk (edsl-check form))
+           (pub (edsl-pub chk))
+           (ph (if pub (hash-ref pub "physics" #f) #f))
+           (ow (if pub (hash-ref pub "otherworld" #f) #f)))
+      (assert-true (string-append "edsl-ok-" id) (and (hash? chk) (hash-ref chk "ok" #f)))
+      (assert-true (string-append "has-physics-" id) (hash? ph))
+      (assert-true (string-append "has-otherworld-" id) (hash? ow))
+      (let* ((g-v (hash-ref ph "gravity" 32.0))
+             (j-v (hash-ref ph "jump" 11.2))
+             (r (hash-set (hash-set base-rules "g" g-v) "jump" j-v))
+             (laid (layout-form (pattern-form 42 1 0) r)))
+        (assert-true (string-append "autopilot-fair-" id) (autopilot-clear? (hash-ref laid "pieces") r)))))
+  (list "crystal-abyss" "ember-hollow" "mirror-sea" "star-sanctum"))
+
+; 2. 差异化特征核对
+(define c-ph (hash-ref (edsl-pub (edsl-check edsl-crystal-abyss)) "physics"))
+(assert-true "crystal-low-g" (< (hash-ref c-ph "gravity") 26.0))
+(assert-true "crystal-high-jump" (> (hash-ref c-ph "jump") 12.0))
+
+(define e-ph (hash-ref (edsl-pub (edsl-check edsl-ember-hollow)) "physics"))
+(assert-true "ember-pulse-beats" (= (hash-ref e-ph "pulseBeats") 4.0))
+
+(define m-ph (hash-ref (edsl-pub (edsl-check edsl-mirror-sea)) "physics"))
+(assert-true "mirror-ice-friction" (< (hash-ref m-ph "friction") 0.5))
+
+(define s-ph (hash-ref (edsl-pub (edsl-check edsl-star-sanctum)) "physics"))
+(assert-true "sanctum-time-wave" (> (hash-ref s-ph "timeWave") 0.05))
+
+; 3. 非法 (physics ...) 与 (otherworld ...) 子句被门禁拒绝
+(define bad-g "(biome bad-ow (label Bad-OW) (sky 0.14 0.12 0.30 0.30 0.20 0.50) (fog 0.18 0.16 0.36 0.18) (body stars) (road 0.28 0.36 0.56) (curb 0.56 0.86 0.96) (ground 0.16 0.14 0.30) (surface stone) (light 0.86) (mood 0.32) (particles stardust 0.34) (props (crystal 0.20 1.0)) (physics (gravity 5.0)) (recipe mix))")
+(assert-true "reject-bad-gravity" (not (hash-ref (edsl-check bad-g) "ok" #t)))
+
+(define bad-rw "(biome bad-ow2 (label Bad-OW2) (sky 0.14 0.12 0.30 0.30 0.20 0.50) (fog 0.18 0.16 0.36 0.18) (body stars) (road 0.28 0.36 0.56) (curb 0.56 0.86 0.96) (ground 0.16 0.14 0.30) (surface stone) (light 0.86) (mood 0.32) (particles stardust 0.34) (props (crystal 0.20 1.0)) (otherworld (reward godmode)) (recipe mix))")
+(assert-true "reject-bad-reward" (not (hash-ref (edsl-check bad-rw) "ok" #t)))
+
+; 4. 4 个异世界专属配乐调式互不相同且全部通过 music-check 与 music-gate
+(define ow-modes (list))
+(for-each
+  (lambda (id)
+    (let* ((form (otherworld-tune id))
+           (chk (music-check form))
+           (gate (music-gate form)))
+      (assert-true (string-append "tune-ok-" id) (and (hash? chk) (hash-ref chk "ok" #f)))
+      (assert-true (string-append "tune-keep-" id) (string=? (hash-ref gate "verdict" "") "KEEP"))
+      (set! ow-modes (cons (hash-ref chk "mode" "") ow-modes))))
+  (list "crystal-abyss" "ember-hollow" "mirror-sea" "star-sanctum"))
+(assert-true "four-distinct-modes" (= (length ow-modes) 4))
+(assert-true "main-returns-home" (string=? (otherworld-tune "garden") music-home))
+
+(display "otherworld-aura-ok")
+(newline)

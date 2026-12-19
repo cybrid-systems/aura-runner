@@ -7,6 +7,9 @@ export const OTHERWORLDS = [
   {
     id: "crystal-abyss",
     zh: "水晶地心",
+    tuneId: "ow-crystal",
+    physics: { gravity: 24.0, jump: 12.6, friction: 1.0, timeWave: 0.0, pulseBeats: 0 },
+    otherworld: { goal: 5, reward: "magnet", rewardS: 10.0 },
     en: "Crystal Abyss",
     mood: "night",
     accent: [0.48, 0.86, 1.0],
@@ -45,6 +48,9 @@ export const OTHERWORLDS = [
   {
     id: "ember-hollow",
     zh: "熔岩秘境",
+    tuneId: "ow-ember",
+    physics: { gravity: 32.0, jump: 11.4, friction: 1.0, timeWave: 0.0, pulseBeats: 4 },
+    otherworld: { goal: 5, reward: "shield", rewardS: 10.0 },
     en: "Ember Hollow",
     mood: "sunset",
     accent: [1.0, 0.52, 0.22],
@@ -84,6 +90,9 @@ export const OTHERWORLDS = [
   {
     id: "mirror-sea",
     zh: "镜海幻境",
+    tuneId: "ow-mirror",
+    physics: { gravity: 30.0, jump: 11.2, friction: 0.35, timeWave: 0.0, pulseBeats: 0 },
+    otherworld: { goal: 5, reward: "boost", rewardS: 10.0 },
     en: "Mirror Sea",
     mood: "neon",
     accent: [0.36, 0.94, 0.88],
@@ -123,6 +132,9 @@ export const OTHERWORLDS = [
   {
     id: "star-sanctum",
     zh: "星渊神殿",
+    tuneId: "ow-sanctum",
+    physics: { gravity: 28.0, jump: 11.6, friction: 1.0, timeWave: 0.10, pulseBeats: 0 },
+    otherworld: { goal: 5, reward: "starlight", rewardS: 10.0 },
     en: "Star Sanctum",
     mood: "night",
     accent: [0.88, 0.72, 1.0],
@@ -424,4 +436,124 @@ export function portalVisual(state) {
     beam: Math.max(0, 1 - u * 1.35),
     accent,
   };
+}
+
+// ---- 异世界差异化物理法则、返回目标与临时增益 ----
+export function createOtherworldRun(biomeId) {
+  const ow = otherworldById(biomeId);
+  if (!ow) return null;
+  const meta = ow.otherworld || { goal: 5, reward: "magnet", rewardS: 10.0 };
+  return {
+    biomeId: ow.id,
+    goal: Math.max(3, Math.min(12, Math.round(meta.goal || 5))),
+    collected: 0,
+    completed: false,
+    reward: meta.reward || "magnet",
+    rewardS: Math.max(4, Math.min(20, Number(meta.rewardS) || 10)),
+  };
+}
+
+export function noteOtherworldCollect(run, count = 1) {
+  if (!run || run.completed) {
+    return { completedNow: false, collected: run ? run.collected : 0, goal: run ? run.goal : 0 };
+  }
+  const add = Math.max(1, Math.round(Number(count) || 1));
+  run.collected = Math.min(run.goal, run.collected + add);
+  const completedNow = run.collected >= run.goal;
+  if (completedNow) run.completed = true;
+  return { completedNow, collected: run.collected, goal: run.goal };
+}
+
+export function otherworldPhysicsAt(biomeId, timeSec, bpm = 96) {
+  const ow = otherworldById(biomeId);
+  if (!ow || !ow.physics) {
+    return {
+      active: false,
+      gravity: null,
+      jump: null,
+      friction: 1.0,
+      timeScale: 1.0,
+      pulseWarn: 0,
+      pulseActive: false,
+      floatingCrystals: false,
+      iceGlide: false,
+      starWave: false,
+    };
+  }
+  const p = ow.physics;
+  const t = Number.isFinite(timeSec) ? Math.max(0, timeSec) : 0;
+  const beatHz = Math.max(60, Math.min(160, Number(bpm) || 96)) / 60;
+  const beat = t * beatHz;
+
+  let pulseWarn = 0;
+  let pulseActive = false;
+  if (p.pulseBeats >= 2) {
+    const cyc = beat % p.pulseBeats;
+    if (cyc >= p.pulseBeats - 0.5) {
+      pulseActive = true;
+      pulseWarn = 1;
+    } else if (cyc >= p.pulseBeats - 1.5) {
+      pulseWarn = (cyc - (p.pulseBeats - 1.5));
+    }
+  }
+
+  let timeScale = 1.0;
+  if (p.timeWave > 0) {
+    const amp = Math.min(0.15, p.timeWave);
+    timeScale = 1.0 + amp * Math.sin(beat * Math.PI * 0.5);
+  }
+
+  return {
+    active: true,
+    gravity: p.gravity,
+    jump: p.jump,
+    friction: p.friction,
+    timeScale,
+    pulseWarn,
+    pulseActive,
+    floatingCrystals: ow.id === "crystal-abyss",
+    iceGlide: p.friction < 0.6,
+    starWave: p.timeWave > 0,
+  };
+}
+
+export function createReturnBuff(reward, durationS = 10) {
+  const kind = (reward === "shield" || reward === "boost" || reward === "starlight") ? reward : "magnet";
+  const dur = Math.max(4, Math.min(20, Number(durationS) || 10));
+  return { active: true, kind, total: dur, left: dur };
+}
+
+export function tickReturnBuff(buff, dtSec) {
+  if (!buff || !buff.active) return { active: false, kind: "", left: 0, ratio: 0 };
+  const dt = Math.max(0, Math.min(0.25, Number(dtSec) || 0));
+  buff.left = Math.max(0, buff.left - dt);
+  if (buff.left <= 0) buff.active = false;
+  return {
+    active: buff.active,
+    kind: buff.kind,
+    left: buff.left,
+    ratio: buff.total > 0 ? buff.left / buff.total : 0,
+  };
+}
+
+export function returnBuffLabel(buff, lang) {
+  if (!buff || !buff.active) return "";
+  const zh = lang === "zh";
+  const sec = Math.ceil(buff.left) + "s";
+  if (buff.kind === "shield") return zh ? ("熔火护盾 · " + sec) : ("Ember Shield · " + sec);
+  if (buff.kind === "boost") return zh ? ("极光加速 · " + sec) : ("Aurora Boost · " + sec);
+  if (buff.kind === "starlight") return zh ? ("星辉磁力 · " + sec) : ("Starlight Aura · " + sec);
+  return zh ? ("星晶磁铁 · " + sec) : ("Crystal Magnet · " + sec);
+}
+
+export function otherworldObjectiveBanner(biomeId, collected, goal, lang) {
+  const ow = otherworldById(biomeId);
+  if (!ow) return "";
+  const zh = lang === "zh";
+  const g = goal || (ow.otherworld ? ow.otherworld.goal : 5);
+  const c = Math.max(0, Math.min(g, collected | 0));
+  if (c >= g) {
+    return zh ? (ow.zh + " · 异界星集齐，返回主世界！") : (ow.en + " · Stars gathered, returning!");
+  }
+  return zh ? (ow.zh + " · 收集异界星 " + c + "/" + g) : (ow.en + " · Otherworld Stars " + c + "/" + g);
 }

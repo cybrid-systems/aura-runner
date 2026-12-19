@@ -207,3 +207,25 @@
 ; 统一 Hero EDSL 的 LLM 系统提示词（取代旧的 (hero KIND R G B)）
 (define HERO-EDSL-SYS
   "You style the runner in Lumen Run. Reply with one short cheerful sentence, then one (hero STYLE [(primary R G B)] [(accent R G B)] [(glow R G B)] [(decor (KIND SCALE INTENSITY R G B) ...)]) s-expression. STYLE is one of lumen, mecha, kitsune, origami, knight, keep. KIND is one of cape, scarf, halo, crown, horns, wings, orbit, trail (at most 4 unique kinds, SCALE 0.5..1.5, INTENSITY 0.2..1.5, channels 0..1, bright primary and glow). No markdown.")
+
+; ---- 4. 异世界专属配乐（不同调式与音色，均通过 music-check + music-gate） ----
+(define TUNE-OW-CRYSTAL
+  "(tune ow-crystal (key E dorian) (tempo 92) (chords ii V I vi) (motif 0 2 4 7 6 4 2 0) (tone sine 940 0.02 0.28) (pad sine 560 0.05 0.36) (kick 1 0 0 0 0 0 1 0) (snare 0 0 0 0 1 0 0 0) (hat 0 1 0 1 0 1 0 1) (swing 0.06) (layers 3) (gain 0.12))")
+
+(define TUNE-OW-EMBER
+  "(tune ow-ember (key D minor) (tempo 116) (chords vi IV I V) (motif 0 2 3 5 3 2 0 5) (tone triangle 820 0.01 0.18) (pad sine 460 0.03 0.26) (kick 1 0 0 0 1 0 1 0) (snare 0 0 1 0 0 0 1 0) (hat 1 0 1 0 1 0 1 0) (swing 0.03) (layers 4) (gain 0.14))")
+
+(define TUNE-OW-MIRROR
+  "(tune ow-mirror (key G mixolydian) (tempo 98) (chords I V IV I) (motif 0 4 5 7 5 4 2 4) (tone sine 880 0.03 0.30) (pad triangle 620 0.05 0.34) (kick 1 0 0 0 1 0 0 0) (snare 0 0 1 0 0 0 0 0) (hat 0 0 1 0 0 1 0 1) (swing 0.08) (layers 3) (gain 0.11))")
+
+(define TUNE-OW-SANCTUM
+  "(tune ow-sanctum (key F pentatonic) (tempo 88) (chords I IV vi V) (motif 0 2 4 7 5 4 2 0) (tone triangle 960 0.03 0.28) (pad sine 520 0.06 0.38) (kick 1 0 0 0 0 0 0 0) (snare 0 0 0 0 1 0 0 0) (hat 1 0 0 1 0 0 1 0) (swing 0.09) (layers 3) (gain 0.12))")
+
+(define (otherworld-tune biome-id)
+  (cond
+    ((not (string? biome-id)) music-home)
+    ((string=? biome-id "crystal-abyss") TUNE-OW-CRYSTAL)
+    ((string=? biome-id "ember-hollow") TUNE-OW-EMBER)
+    ((string=? biome-id "mirror-sea") TUNE-OW-MIRROR)
+    ((string=? biome-id "star-sanctum") TUNE-OW-SANCTUM)
+    (else music-home)))

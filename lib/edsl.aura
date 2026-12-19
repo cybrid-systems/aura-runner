@@ -113,13 +113,13 @@
 
 ; 踩坑掉入后进入的异世界预设群系
 (define edsl-crystal-abyss
-  "(biome crystal-abyss (label Crystal-Abyss) (sky 0.14 0.12 0.30 0.30 0.20 0.50) (fog 0.18 0.16 0.36 0.18) (body stars) (road 0.28 0.36 0.56) (curb 0.56 0.86 0.96) (ground 0.16 0.14 0.30) (surface stone) (light 0.86) (mood 0.32) (particles stardust 0.34) (props (crystal 0.34 1.15) (ring 0.16 0.95) (rock 0.12 0.90)) (hero keep (glow 0.48 0.88 1.00) (decor (orbit 1.05 1.00 0.50 0.90 1.00) (halo 1.00 0.90 0.72 0.94 1.00))) (recipe mix))")
+  "(biome crystal-abyss (label Crystal-Abyss) (sky 0.14 0.12 0.30 0.30 0.20 0.50) (fog 0.18 0.16 0.36 0.18) (body stars) (road 0.28 0.36 0.56) (curb 0.56 0.86 0.96) (ground 0.16 0.14 0.30) (surface stone) (light 0.86) (mood 0.32) (particles stardust 0.34) (props (crystal 0.34 1.15) (ring 0.16 0.95) (rock 0.12 0.90)) (hero keep (glow 0.48 0.88 1.00) (decor (orbit 1.05 1.00 0.50 0.90 1.00) (halo 1.00 0.90 0.72 0.94 1.00))) (physics (gravity 24.0) (jump 12.6) (friction 1.0) (time-wave 0.0) (pulse-beats 0)) (otherworld (goal 5) (reward magnet) (reward-s 10.0)) (recipe mix))")
 (define edsl-ember-hollow
-  "(biome ember-hollow (label Ember-Hollow) (sky 0.32 0.14 0.16 0.74 0.32 0.20) (fog 0.44 0.20 0.18 0.18) (body moon) (road 0.56 0.30 0.22) (curb 0.94 0.58 0.26) (ground 0.22 0.14 0.14) (surface lava) (light 0.84) (mood 0.78) (particles embers 0.38) (props (rock 0.28 1.10) (arch 0.18 1.00) (crystal 0.14 0.95)) (hero keep (accent 1.00 0.52 0.22) (glow 1.00 0.64 0.24) (decor (horns 1.05 0.95 1.00 0.46 0.20) (cape 1.05 0.95 0.96 0.36 0.18))) (recipe mix))")
+  "(biome ember-hollow (label Ember-Hollow) (sky 0.32 0.14 0.16 0.74 0.32 0.20) (fog 0.44 0.20 0.18 0.18) (body moon) (road 0.56 0.30 0.22) (curb 0.94 0.58 0.26) (ground 0.22 0.14 0.14) (surface lava) (light 0.84) (mood 0.78) (particles embers 0.38) (props (rock 0.28 1.10) (arch 0.18 1.00) (crystal 0.14 0.95)) (hero keep (accent 1.00 0.52 0.22) (glow 1.00 0.64 0.24) (decor (horns 1.05 0.95 1.00 0.46 0.20) (cape 1.05 0.95 0.96 0.36 0.18))) (physics (gravity 32.0) (jump 11.4) (friction 1.0) (time-wave 0.0) (pulse-beats 4)) (otherworld (goal 5) (reward shield) (reward-s 10.0)) (recipe mix))")
 (define edsl-mirror-sea
-  "(biome mirror-sea (label Mirror-Sea) (sky 0.14 0.26 0.42 0.38 0.74 0.78) (fog 0.26 0.54 0.66 0.16) (body aurora) (road 0.32 0.56 0.68) (curb 0.72 0.94 0.90) (ground 0.16 0.32 0.44) (surface ice) (light 0.86) (mood 0.42) (particles sparkles 0.32) (props (coral 0.28 1.05) (ring 0.18 0.95) (crystal 0.14 0.90)) (hero keep (accent 0.36 0.94 0.88) (glow 0.56 0.98 0.94) (decor (wings 1.05 0.95 0.46 0.96 0.92) (trail 1.00 0.90 0.52 0.96 1.00))) (recipe mix))")
+  "(biome mirror-sea (label Mirror-Sea) (sky 0.14 0.26 0.42 0.38 0.74 0.78) (fog 0.26 0.54 0.66 0.16) (body aurora) (road 0.32 0.56 0.68) (curb 0.72 0.94 0.90) (ground 0.16 0.32 0.44) (surface ice) (light 0.86) (mood 0.42) (particles sparkles 0.32) (props (coral 0.28 1.05) (ring 0.18 0.95) (crystal 0.14 0.90)) (hero keep (accent 0.36 0.94 0.88) (glow 0.56 0.98 0.94) (decor (wings 1.05 0.95 0.46 0.96 0.92) (trail 1.00 0.90 0.52 0.96 1.00))) (physics (gravity 30.0) (jump 11.2) (friction 0.35) (time-wave 0.0) (pulse-beats 0)) (otherworld (goal 5) (reward boost) (reward-s 10.0)) (recipe mix))")
 (define edsl-star-sanctum
-  "(biome star-sanctum (label Star-Sanctum) (sky 0.14 0.16 0.32 0.40 0.26 0.56) (fog 0.22 0.20 0.40 0.16) (body aurora) (road 0.36 0.32 0.54) (curb 0.92 0.76 0.44) (ground 0.18 0.18 0.30) (surface stone) (light 0.88) (mood 0.48) (particles fireflies 0.32) (props (arch 0.24 1.10) (ring 0.20 1.00) (tower 0.12 1.00)) (hero keep (accent 0.94 0.78 0.42) (glow 0.88 0.72 1.00) (decor (crown 1.05 1.00 0.98 0.82 0.42) (wings 1.10 1.00 0.88 0.72 1.00) (orbit 1.00 0.85 0.96 0.84 1.00))) (recipe mix))")
+  "(biome star-sanctum (label Star-Sanctum) (sky 0.14 0.16 0.32 0.40 0.26 0.56) (fog 0.22 0.20 0.40 0.16) (body aurora) (road 0.36 0.32 0.54) (curb 0.92 0.76 0.44) (ground 0.18 0.18 0.30) (surface stone) (light 0.88) (mood 0.48) (particles fireflies 0.32) (props (arch 0.24 1.10) (ring 0.20 1.00) (tower 0.12 1.00)) (hero keep (accent 0.94 0.78 0.42) (glow 0.88 0.72 1.00) (decor (crown 1.05 1.00 0.98 0.82 0.42) (wings 1.10 1.00 0.88 0.72 1.00) (orbit 1.00 0.85 0.96 0.84 1.00))) (physics (gravity 28.0) (jump 11.6) (friction 1.0) (time-wave 0.10) (pulse-beats 0)) (otherworld (goal 5) (reward starlight) (reward-s 10.0)) (recipe mix))")
 
 (define EDSL-PERSIST-CAP 32)
 
@@ -276,7 +276,8 @@
       (string=? s "body") (string=? s "road") (string=? s "curb")
       (string=? s "ground") (string=? s "surface") (string=? s "light")
       (string=? s "mood") (string=? s "particles") (string=? s "props")
-      (string=? s "recipe") (string=? s "hero")))
+      (string=? s "recipe") (string=? s "hero")
+      (string=? s "physics") (string=? s "otherworld")))
 
 (define (edsl-heads-ok? form)
   (let loop ((xs (cdr (cdr form))))
@@ -742,6 +743,67 @@
            (b3 (if a (hash-set b2 "accent" a) b2)))
       (if g (hash-set b3 "glow" g) b3))))
 
+
+; 可选 (physics ...) 与 (otherworld ...) 异世界物理法则与目标子句解析与门禁校验
+(define edsl-ow-rewards (list "magnet" "shield" "boost" "starlight"))
+
+(define (edsl-physics-parse sp)
+  (if (or (not (pair? sp)) (not (string? (car sp))) (not (string=? (car sp) "physics")))
+    (hash "ok" #f "why" "physics")
+    (let loop ((xs (cdr sp)) (seen (list))
+               (out (hash "gravity" 32.0 "jump" 11.2 "friction" 1.0 "timeWave" 0.0 "pulseBeats" 0.0)))
+      (if (or (not (pair? xs)) (null? xs))
+        (hash "ok" #t "physics" out)
+        (let ((cl (car xs)))
+          (if (or (not (pair? cl)) (not (string? (car cl))) (edsl-member? seen (car cl)))
+            (hash "ok" #f "why" "physics")
+            (let ((hd (car cl))
+                  (n1 (edsl-nums cl 1)))
+              (if (not n1)
+                (hash "ok" #f "why" "physics")
+                (let ((v (car n1)))
+                  (cond
+                    ((and (string=? hd "gravity") (edsl-in? v 20.0 40.0))
+                     (loop (cdr xs) (cons hd seen) (hash-set out "gravity" v)))
+                    ((and (string=? hd "jump") (edsl-in? v 9.5 14.0))
+                     (loop (cdr xs) (cons hd seen) (hash-set out "jump" v)))
+                    ((and (string=? hd "friction") (edsl-in? v 0.20 1.0))
+                     (loop (cdr xs) (cons hd seen) (hash-set out "friction" v)))
+                    ((and (string=? hd "time-wave") (edsl-in? v 0.0 0.15))
+                     (loop (cdr xs) (cons hd seen) (hash-set out "timeWave" v)))
+                    ((and (string=? hd "pulse-beats") (or (= v 0.0) (edsl-in? v 2.0 8.0)))
+                     (loop (cdr xs) (cons hd seen) (hash-set out "pulseBeats" v)))
+                    (else (hash "ok" #f "why" "physics"))))))))))))
+
+(define (edsl-otherworld-parse sp)
+  (if (or (not (pair? sp)) (not (string? (car sp))) (not (string=? (car sp) "otherworld")))
+    (hash "ok" #f "why" "otherworld")
+    (let loop ((xs (cdr sp)) (seen (list))
+               (out (hash "goal" 5.0 "reward" "magnet" "rewardS" 10.0)))
+      (if (or (not (pair? xs)) (null? xs))
+        (hash "ok" #t "otherworld" out)
+        (let ((cl (car xs)))
+          (if (or (not (pair? cl)) (not (string? (car cl))) (edsl-member? seen (car cl)))
+            (hash "ok" #f "why" "otherworld")
+            (let ((hd (car cl)))
+              (cond
+                ((string=? hd "goal")
+                 (let ((n1 (edsl-nums cl 1)))
+                   (if (and n1 (edsl-in? (car n1) 3.0 12.0))
+                     (loop (cdr xs) (cons hd seen) (hash-set out "goal" (car n1)))
+                     (hash "ok" #f "why" "otherworld"))))
+                ((string=? hd "reward")
+                 (let ((rw (edsl-sym cl)))
+                   (if (and rw (edsl-member? edsl-ow-rewards rw))
+                     (loop (cdr xs) (cons hd seen) (hash-set out "reward" rw))
+                     (hash "ok" #f "why" "otherworld"))))
+                ((string=? hd "reward-s")
+                 (let ((n1 (edsl-nums cl 1)))
+                   (if (and n1 (edsl-in? (car n1) 4.0 20.0))
+                     (loop (cdr xs) (cons hd seen) (hash-set out "rewardS" (car n1)))
+                     (hash "ok" #f "why" "otherworld"))))
+                (else (hash "ok" #f "why" "otherworld"))))))))))
+
 (define (edsl-check-raw text)
   (if (or (not (string? text)) (= (string-length text) 0))
     (edsl-refuse "empty")
@@ -770,7 +832,9 @@
                       (props (edsl-clause form "props"))
                       (recipe (edsl-clause form "recipe"))
                       (label (edsl-clause form "label"))
-                      (hero-cl (edsl-clause form "hero")))
+                      (hero-cl (edsl-clause form "hero"))
+                      (phys-cl (edsl-clause form "physics"))
+                      (ow-cl (edsl-clause form "otherworld")))
                   (if (or (not sky) (not fog) (not body) (not road) (not curb)
                           (not ground) (not surface) (not light) (not mood)
                           (not parts) (not props))
@@ -793,7 +857,9 @@
                           (pr (edsl-props props))
                           (rc (if recipe (edsl-sym recipe) (if (edsl-builtin? id) id "mix")))
                           (lb (if label (edsl-sym label) #f))
-                          (hr (if hero-cl (edsl-hero-clause-parse hero-cl) #f)))
+                          (hr (if hero-cl (edsl-hero-clause-parse hero-cl) #f))
+                          (ph (if phys-cl (edsl-physics-parse phys-cl) #f))
+                          (ow (if ow-cl (edsl-otherworld-parse ow-cl) #f)))
                       (cond
                         ((or (not sr) (not fr) (not rd) (not cb) (not gd)
                              (not lv) (not md) (not pn) (not pr) (not pk) (not bd) (not sf))
@@ -821,6 +887,8 @@
                          (edsl-refuse "contrast"))
                         ((> (edsl-cost pr (car pn)) EDSL-BUDGET) (edsl-refuse "budget"))
                         ((and hr (not (hash-ref hr "ok" #f))) (edsl-refuse (hash-ref hr "why" "hero")))
+                        ((and ph (not (hash-ref ph "ok" #f))) (edsl-refuse (hash-ref ph "why" "physics")))
+                        ((and ow (not (hash-ref ow "ok" #f))) (edsl-refuse (hash-ref ow "why" "otherworld")))
                         (else
                          (let ((base (hash "ok" #t "why" "fair" "id" id
                                            "label" (if (and (string? lb) (edsl-id? lb)) (edsl-title lb) (edsl-title id))
@@ -835,9 +903,15 @@
                                            "cost" (edsl-cost pr (car pn))
                                            "violations" (hash "budget" 0.0 "geometry" 0.0
                                                               "reachable" 0.0 "safe" 0.0))))
-                           (if (and hr (hash-ref hr "ok" #f))
-                             (hash-set base "hero" (hash-ref hr "hero"))
-                             base)))))))))))))))
+                           (let* ((b1 (if (and hr (hash-ref hr "ok" #f))
+                                        (hash-set base "hero" (hash-ref hr "hero"))
+                                        base))
+                                  (b2 (if (and ph (hash-ref ph "ok" #f))
+                                        (hash-set b1 "physics" (hash-ref ph "physics"))
+                                        b1)))
+                             (if (and ow (hash-ref ow "ok" #f))
+                               (hash-set b2 "otherworld" (hash-ref ow "otherworld"))
+                               b2))))))))))))))))
 
 (define edsl-live "")
 
@@ -927,8 +1001,12 @@
           "particleAmt" (hash-ref found "pamt")
           "props" (hash-ref found "props")
           "form" (hash-ref found "form" "")))
-          (h (hash-ref found "hero" #f)))
-      (if h (hash-set base "hero" (edsl-hero-pub h)) base))))
+          (h (hash-ref found "hero" #f))
+          (ph (hash-ref found "physics" #f))
+          (ow (hash-ref found "otherworld" #f)))
+      (let* ((b1 (if h (hash-set base "hero" (edsl-hero-pub h)) base))
+             (b2 (if ph (hash-set b1 "physics" ph) b1)))
+        (if ow (hash-set b2 "otherworld" ow) b2)))))
 
 (define (edsl-has? pool id)
   (let loop ((xs pool))

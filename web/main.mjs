@@ -1,7 +1,7 @@
 import { DT, bodyLane, clearVarJump, makePlayer, praiseClear, pressJump, pressLane, pressSlide, rulesOf, step, useKernel } from "./sim.mjs";
 import { loadKernel } from "./kernel.mjs";
 import { gradeForPace, invalidateRoadIndex, paceOnGrade, roadGrade, roadHeight } from "./road.mjs";
-import { cancelPortal, createPortalState, portalBanner, portalMessage, portalVisual, startPortal, stepPortal } from "./portal.mjs";
+import { cancelPortal, createOtherworldRun, createPortalState, createReturnBuff, noteOtherworldCollect, otherworldObjectiveBanner, otherworldPhysicsAt, portalBanner, portalMessage, portalVisual, returnBuffLabel, startPortal, stepPortal, tickReturnBuff } from "./portal.mjs";
 import { DEFAULT_HERO_FORM, acceptHeroSpec, formatHeroEdsl, heroStyleLabel, isHeroStyle, parseHeroEdsl, readHeroStyle, resolveHeroLook, writeHeroStyle } from "./hero.mjs";
 import { applyParamTable } from "./paramtable.mjs";
 import { applyPrototypes } from "./prototypes.mjs";
@@ -67,6 +67,8 @@ const flashEl = document.getElementById("flash");
 const dangerEl = document.getElementById("danger");
 const portalEl = document.getElementById("portal");
 const portal = createPortalState();
+let owRun = null;
+let returnBuff = null;
 window.__lumenPortal = portal;
 function paintPortal(vis) {
   if (!portalEl) return;
@@ -1200,6 +1202,8 @@ function resetLocal() {
   biomeName = venueId(params.get("venue")) ? params.get("venue") : "garden";
   biomeSpec = null;
   cancelPortal(portal);
+  owRun = null;
+  returnBuff = null;
   paintPortal(portalVisual(portal));
   moodName = params.get("mood") && MOODS.has(params.get("mood")) ? params.get("mood") : "day";
   bannerId = 0;
@@ -2819,9 +2823,21 @@ function frame(now) {
       moodName = pstep.target.mood;
       player[11] = Math.max(player[11], 1.6);
       present.snap(poseFrom(player), pieces);
+      if (pstep.target.enteringOtherworld) {
+        owRun = createOtherworldRun(pstep.target.id);
+      } else {
+        if (owRun && owRun.completed) {
+          returnBuff = createReturnBuff(owRun.reward, owRun.rewardS);
+          if (returnBuff.kind === "shield") wardReady = true;
+        }
+        owRun = null;
+      }
       sendPortal(pstep.target);
       audio.portalEmerge();
-      showCue(portalBanner(pstep.target, LANG));
+      const extraBanner = pstep.target.enteringOtherworld && owRun
+        ? otherworldObjectiveBanner(owRun.biomeId, 0, owRun.goal, LANG)
+        : (returnBuff && returnBuff.active ? returnBuffLabel(returnBuff, LANG) : portalBanner(pstep.target, LANG));
+      showCue(extraBanner || portalBanner(pstep.target, LANG));
     }
     const pvis = portalVisual(portal);
     paintPortal(pvis);
@@ -2884,8 +2900,10 @@ function frame(now) {
       const preFloor = roadHeight(preX, pieces);
       present.note(poseFrom(player), pieces);
       const magnetWas = rules.magnet;
-      const feverPull = feverEnabled && flow.on;
-      if (feverPull) rules.magnet = feverMagnet(magnetWas, true);
+      const buffTick = returnBuff ? tickReturnBuff(returnBuff, DT) : null;
+      if (buffTick && buffTick.active && buffTick.kind === "shield") wardReady = true;
+      const feverPull = (feverEnabled && flow.on) || !!(buffTick && buffTick.active && (buffTick.kind === "magnet" || buffTick.kind === "starlight"));
+      if (feverPull) rules.magnet = Math.max(feverMagnet(magnetWas, true), 2.4);
       const ev0 = step(player, pieces, rules, DT, roadStop, jumpHeld, roadScaleNow);
       if (feverPull) rules.magnet = magnetWas;
       const jumped = before <= 0 && player[2] > 0;
@@ -2926,6 +2944,15 @@ function frame(now) {
       if (ev === "coin") {
         const riskTake = takeDaring(pieces);
         runCoins += countPaidCoins(pieces);
+        if (owRun && !owRun.completed) {
+          const owProg = noteOtherworldCollect(owRun, 1);
+          if (owProg.completedNow) {
+            showCue(otherworldObjectiveBanner(owRun.biomeId, owProg.collected, owProg.goal, LANG));
+            if (startPortal(portal, { currentBiome: biomeName, pitX: player[0], pitLx: player[10], pitFloor: roadHeight(player[0], pieces), reduced })) {
+              audio.portalFall();
+            }
+          }
+        }
         const rareLoot = riskTake.n > 0
           ? (riskTake.worth >= 100 ? "gem" : "star")
           : (loot === "gem" || loot === "star" ? loot : "coin");
@@ -3154,6 +3181,7 @@ function frame(now) {
       frameArgs.vy = drawPortal.active ? 0 : player[2];
       frameArgs.lx = drawPortal.usePitPose ? drawPortal.pitLx : shown.pose.lx;
       frameArgs.portal = drawPortal;
+      frameArgs.owPhys = otherworldPhysicsAt(biomeName, drawNow / 1000, 96);
       frameArgs.slide = player[3];
       frameArgs.time = drawNow / 1000;
       frameArgs.now = drawNow;
