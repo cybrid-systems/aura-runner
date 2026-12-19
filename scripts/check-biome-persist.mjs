@@ -2,6 +2,7 @@
 // bridge writes valid Aura source atomically without needing core write access,
 // and Aura can directly load the generated file via require.
 import { spawn, spawnSync } from "node:child_process";
+import "./core-env.mjs";
 import fs from "node:fs";
 import net from "node:net";
 import os from "node:os";

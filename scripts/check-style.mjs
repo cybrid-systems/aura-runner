@@ -4,6 +4,7 @@
 // LUMEN_TICK_MS=1000, so a 240-tick trace crosses several levels in a
 // few seconds.
 import { spawn } from "node:child_process";
+import "./core-env.mjs";
 import net from "node:net";
 import path from "node:path";
 import { fileURLToPath } from "node:url";

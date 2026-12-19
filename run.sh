@@ -139,6 +139,9 @@ fi
 # AURA_SANDBOX=off is a debug escape, not normal play. This nightly does
 # not path-scope write:out/; the game only writes under out/.
 export AURA_WORK="$ROOT"
+# Long-lived core server: opt out of Moving compaction like `aura run`
+# (Aura #5907), so one fiber's rebind cannot leave the densify window red.
+export AURA_ARENA_MOVING_COMPACT="${AURA_ARENA_MOVING_COMPACT:-0}"
 if [[ -n "${AURA_SANDBOX+x}" ]]; then
   export AURA_SANDBOX
 else

@@ -8,6 +8,7 @@
 //   node scripts/check-hotswap-soak.mjs --minutes 30
 //   node scripts/check-hotswap-soak.mjs --minutes 120 --tick-ms 50
 import { spawn } from "node:child_process";
+import "./core-env.mjs";
 import fs from "node:fs";
 import http from "node:http";
 import net from "node:net";

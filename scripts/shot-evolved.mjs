@@ -1,6 +1,7 @@
 // SwiftShader frames of two gated Biome EDSL worlds. The combo and the
 // run position stay put when the picture changes.
 import { spawn } from "node:child_process";
+import "./core-env.mjs";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";

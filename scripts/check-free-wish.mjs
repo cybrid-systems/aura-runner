@@ -1,6 +1,7 @@
 // 自由许愿回归：无 LLM 时，语音/文本许愿要落到对应维度，并给出可见反馈。
 // 覆盖「多一点陷阱」「圣诞节风格」以及未写死的自由愿望。
 import { spawn } from "node:child_process";
+import "./core-env.mjs";
 import net from "node:net";
 import path from "node:path";
 import { fileURLToPath } from "node:url";

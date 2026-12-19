@@ -4,6 +4,9 @@
 set -eu
 cd /opt/lumen-run
 export AURA_WORK=/opt/lumen-run
+# Long-lived core server: opt out of Moving compaction like `aura run`
+# (Aura #5907), so one fiber's rebind cannot leave the densify window red.
+export AURA_ARENA_MOVING_COMPACT="${AURA_ARENA_MOVING_COMPACT:-0}"
 # Play leaves the sandbox on. Preset dev grants mutate, read, and write.
 # AURA_SANDBOX=off is a debug escape, not normal play. This nightly does
 # not path-scope write:out/; the game only writes under out/.

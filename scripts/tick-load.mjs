@@ -16,6 +16,7 @@
 // the git commit. A start or end load1 above --max-load (default 2) is
 // recorded as a contamination, not a conclusion.
 import { spawn } from "node:child_process";
+import "./core-env.mjs";
 import fs from "node:fs";
 import net from "node:net";
 import os from "node:os";

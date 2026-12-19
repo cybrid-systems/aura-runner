@@ -5,6 +5,7 @@
 //   2. Off-process core/work.aura "explore" (4-beat director + style) & "bundle" offload latency.
 //   3. Multi-fiber lib/explore worker pool throughput, strict backpressure, and offload:* verify.
 import { spawn, spawnSync } from "node:child_process";
+import "./core-env.mjs";
 import net from "node:net";
 import fs from "node:fs";
 import path from "node:path";

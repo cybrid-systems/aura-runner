@@ -2,6 +2,7 @@
 // same run. tcp-accept's 10s SO_RCVTIMEO used to look like EOF, the core
 // closed, and the next hello ran reset-run!.
 import { spawn } from "node:child_process";
+import "./core-env.mjs";
 import net from "node:net";
 import path from "node:path";
 import { fileURLToPath } from "node:url";

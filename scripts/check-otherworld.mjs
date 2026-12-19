@@ -1,5 +1,6 @@
 // 第 3 批门禁：4 个异世界差异化物理法则、返回目标与临时增益、世界专属配乐（含 live core WS 验证）
 import { spawn } from "node:child_process";
+import "./core-env.mjs";
 import net from "node:net";
 import path from "node:path";
 import { fileURLToPath } from "node:url";

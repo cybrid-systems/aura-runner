@@ -1,5 +1,6 @@
 // 第 2 批端到端门禁：统一 Hero EDSL 链路 + 一句话实时改角色 / 物理法则 / 配乐
 import { spawn } from "node:child_process";
+import "./core-env.mjs";
 import net from "node:net";
 import path from "node:path";
 import { fileURLToPath } from "node:url";

@@ -1,5 +1,6 @@
 // Same seed + same laws + same tick trace => same rules and same run.
 import { spawn } from "node:child_process";
+import "./core-env.mjs";
 import net from "node:net";
 import path from "node:path";
 import { fileURLToPath } from "node:url";

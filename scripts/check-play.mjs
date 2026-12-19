@@ -4,6 +4,7 @@
 // The second run uses the mock, parks one garden call until the
 // watchdog drops it, and then keeps a later garden.
 import { spawn } from "node:child_process";
+import "./core-env.mjs";
 import http from "node:http";
 import net from "node:net";
 import path from "node:path";

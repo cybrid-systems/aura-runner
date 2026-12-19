@@ -3,6 +3,7 @@
 // ticking with no active law. The core runs at LUMEN_TICK_MS=1000 and
 // LUMEN_LAW_EVERY=1 so the first level is enough.
 import { spawn } from "node:child_process";
+import "./core-env.mjs";
 import net from "node:net";
 import path from "node:path";
 import { fileURLToPath } from "node:url";

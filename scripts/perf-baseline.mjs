@@ -11,6 +11,7 @@
 // above --max-load (default 2) is marked contaminated; it is not a
 // conclusion.
 import { spawn, spawnSync } from "node:child_process";
+import "./core-env.mjs";
 import fs from "node:fs";
 import net from "node:net";
 import os from "node:os";

@@ -3,6 +3,7 @@
 // rules. No real API key is used. When Chrome is installed, two
 // headless frames show the sky actually changing.
 import { spawn } from "node:child_process";
+import "./core-env.mjs";
 import http from "node:http";
 import net from "node:net";
 import fs from "node:fs";

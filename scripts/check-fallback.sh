@@ -12,6 +12,7 @@ cache="$(mktemp -d)"
 export AURA_CACHE_DIR="$cache"
 # Play-like path. Leave the sandbox on unless the caller already set it.
 export AURA_WORK="$ROOT"
+export AURA_ARENA_MOVING_COMPACT="${AURA_ARENA_MOVING_COMPACT:-0}"
 if [ -z "${AURA_SANDBOX+x}" ]; then
   unset AURA_SANDBOX || true
 fi

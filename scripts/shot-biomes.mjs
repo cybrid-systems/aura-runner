@@ -1,6 +1,7 @@
 // SwiftShader shots and frame times for Garden, City, and Space.
 // Headless Chrome pauses animation frames, so the page is stepped by hand.
 import { spawn } from "node:child_process";
+import "./core-env.mjs";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";

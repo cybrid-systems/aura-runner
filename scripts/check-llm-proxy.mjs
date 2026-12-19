@@ -2,6 +2,7 @@
 // the mock accepts a chat POST and never answers, and each tick still
 // returns a state. The ask itself has thinking disabled.
 import { spawn } from "node:child_process";
+import "./core-env.mjs";
 import http from "node:http";
 import net from "node:net";
 import path from "node:path";

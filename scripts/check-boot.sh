@@ -7,6 +7,9 @@
 set -uo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
+# Match ./run.sh and `aura run` (Aura #5907): no Moving compaction on the
+# long-lived core face.
+export AURA_ARENA_MOVING_COMPACT="${AURA_ARENA_MOVING_COMPACT:-0}"
 unset AURA_SANDBOX || true
 port="${AURA_RUNNER_PORT:-18796}"
 limit="${BOOT_LIMIT_S:-120}"

@@ -1,6 +1,7 @@
 // Headless play of a seeded run through the Aura core, then one WebSocket
 // round trip through the browser bridge.
 import { spawn } from "node:child_process";
+import "./core-env.mjs";
 import net from "node:net";
 import crypto from "node:crypto";
 import fs from "node:fs";

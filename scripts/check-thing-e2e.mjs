@@ -10,6 +10,7 @@
 //       real provider from the environment (LUMEN_LLM, LUMEN_*_KEY/URL),
 //       prints one timing row per wish and a long run. Keys are never printed.
 import { spawn } from "node:child_process";
+import "./core-env.mjs";
 import http from "node:http";
 import net from "node:net";
 import fs from "node:fs";

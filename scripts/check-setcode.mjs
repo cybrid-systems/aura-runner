@@ -1,6 +1,7 @@
 // When mutate:rebind is refused, the phrase still has to land through
 // set-code, and a garden that cannot be published must not change the sky.
 import { spawn } from "node:child_process";
+import "./core-env.mjs";
 import net from "node:net";
 import path from "node:path";
 import { fileURLToPath } from "node:url";

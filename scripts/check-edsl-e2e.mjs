@@ -2,6 +2,7 @@
 // entered without rewinding the run. With a mock model, the voice ask
 // KEEP's a spec. A world is not dreamed on a clock.
 import { spawn } from "node:child_process";
+import "./core-env.mjs";
 import fs from "node:fs";
 import http from "node:http";
 import net from "node:net";

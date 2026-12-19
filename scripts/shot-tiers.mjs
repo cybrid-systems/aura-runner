@@ -2,6 +2,7 @@
 // Low, Medium, and High. SwiftShader Low frame time is the budget that
 // must stay put. GPU time is reported when the timer extension answers.
 import { spawn } from "node:child_process";
+import "./core-env.mjs";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
