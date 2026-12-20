@@ -470,34 +470,14 @@
 (define (publish-src)
   (full-src))
 
-; Play-time publishes are queued to the publisher fiber in lib/live so
-; mutate:rebind never runs on the tick/idle read loop. Boot, tests and
-; skip-rebind keeps stay synchronous through publish-rule!.
-(define async-play #f)
+; Play-time publishes run on the calling fiber under the publish lock.
+; A background mutate:rebind fiber deadlocks the pinned Aura runtime:
+; closure dispatch takes g_closure_table_mtx shared and then the
+; workspace read lock, while a rebind holds the workspace write lock and
+; its exit walk takes g_closure_table_mtx unique (Closures -> Workspace
+; against Workspace -> Closures). Keep the rebind on the main fiber.
 (define (publish-now! name body)
-  (if (and async-play (publish-async-ready?))
-    (publish-rule-later! name body "")
-    (publish-rule! name body (publish-src))))
-
-; A failed background rebind falls back once on the main fiber with the
-; real full source. Success only updates telemetry in lib/live.
-(define (publish-drain!)
-  (let ((fails (publish-async-drain!)))
-    (if (not (pair? fails))
-      #f
-      (let loop ((xs fails))
-        (if (or (not (pair? xs)) (null? xs))
-          #f
-          (let* ((row (car xs))
-                 (name (car row))
-                 (body (car (cdr row)))
-                 (how (car (cdr (cdr row)))))
-            (if (not (string=? how "charter"))
-              (let ((got (publish-rule! name body (publish-src))))
-                (set! publish-via got)
-                (set! rules-dirty #t))
-              #f)
-            (loop (cdr xs))))))))
+  (publish-rule! name body (publish-src)))
 
 (define (rule-body n)
   (string-append "(lambda () " (num-src n) ")"))
@@ -3358,9 +3338,7 @@
       #f
       (begin
         (set! publish-via how)
-        (if async-play
-          #t
-          (string=? (live-for name) expected))))))
+        (string=? (live-for name) expected)))))
 
 (define (try-tell-commit! search cand ev)
   (try (begin (evo:tell! search (list cand) (list ev))
@@ -9685,8 +9663,6 @@
 (define (idle-span! name) (idle-span-plain! name))
 (define (on-tick c msg)
   (note-tick-time!)
-  (set! async-play #t)
-  (publish-drain!)
   (set! idle-kind "tick")
   (set! idle-tick-n (+ idle-tick-n 1))
   (idle-mark!)
@@ -10816,7 +10792,6 @@
   ; Tick effects ride the gap after the state send. They used to sit in
   ; one-step and shared the pump's frame with the physics.
   (set! idle-kind "idle")
-  (publish-drain!)
   (param-drain!)
   (flush-publish-later!)
   (maybe-hold-seal!)

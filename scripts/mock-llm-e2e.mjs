@@ -27,6 +27,11 @@ const webPort = 18081;
 const MOTIF = "(seq (ground 6) (block 0 1) (hurdle 0.4 0.7) (ground 5) (gate 0.72 0.8) (ground 5) (gap 1.1) (ground 5))";
 const SCENE = "(garden (sky 0.95 0.45 0.55) (ground 0.35 0.72 0.32) (flower tulip 0.85) (light 0.9))";
 const PAL = "(pal bird lark 0.95 0.86 0.35 float)";
+const PAL_MARKS = new Set([
+  "keeper", "kitten", "car", "van", "racer", "taxi", "wagon",
+  "bunny", "bird", "butterfly", "frog", "duck", "puppy", "fox",
+  "turtle", "bee", "friend", "penguin", "panda", "dragon",
+]);
 const MOTIF_SAY = "A paper plane drifts down the left lane.";
 const SCENE_SAY = "Tulips are opening across the grass.";
 const PAL_SAY = "A little bird wants to float along.";
@@ -58,9 +63,17 @@ function session(sock) {
   });
   return {
     send(obj) { sock.write(JSON.stringify(obj) + "\n"); },
-    next() {
+    next(ms = 30000) {
       if (sock._queue.length) return Promise.resolve(sock._queue.shift());
-      return new Promise((resolve) => waiters.push(resolve));
+      return new Promise((resolve, reject) => {
+        const wake = (msg) => { clearTimeout(timer); resolve(msg); };
+        const timer = setTimeout(() => {
+          const i = waiters.indexOf(wake);
+          if (i >= 0) waiters.splice(i, 1);
+          reject(new Error("no reply in " + ms + "ms"));
+        }, ms);
+        waiters.push(wake);
+      });
     },
   };
 }
@@ -211,9 +224,7 @@ async function drive() {
           sawCue = true;
         }
         if (m.op === "decision" && m.kind === "KEEP" && m.arm === "pals") {
-          if (m.mark !== "keeper" && m.mark !== "kitten" && m.mark !== "car" && m.mark !== "van" && m.mark !== "racer" && m.mark !== "taxi" && m.mark !== "wagon" && m.mark !== "bunny" && m.mark !== "bird" && m.mark !== "butterfly" && m.mark !== "frog" && m.mark !== "duck" && m.mark !== "puppy" && m.mark !== "fox" && m.mark !== "turtle" && m.mark !== "bee") {
-            throw new Error("pal mark " + m.mark);
-          }
+          if (!PAL_MARKS.has(m.mark)) throw new Error("pal mark " + m.mark);
           sawPal = true;
         }
         if (m.op === "decision" && m.kind === "KEEP" && m.arm === "motif") {

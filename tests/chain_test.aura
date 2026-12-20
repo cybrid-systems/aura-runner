@@ -78,9 +78,11 @@
 
 (define wave (lay "(seq (ground 10.4) (coin 0.7) (ground 12))" 0))
 (define wave-fast (lay "(seq (ground 10.4) (coin 0.7) (ground 12))" 4))
-(define arc (lay "(seq (ground 8) (coin 0.7) (ground 3.2) (hurdle 0.45 0.7) (ground 8))" 0))
-(define arc-plain (let ((laid (layout-form "(seq (ground 8) (coin 0.7) (ground 3.2) (hurdle 0.45 0.7) (ground 8))" (feel-rules 0))))
-                    (hash-ref laid "pieces")))
+; Lay the jump phrase once, so the hurdle check compares string-pickups
+; against the exact road it was given instead of a second layout pass.
+(define arc-laid (layout-form "(seq (ground 8) (coin 0.7) (ground 3.2) (hurdle 0.45 0.7) (ground 8))" (feel-rules 0)))
+(define arc-plain (hash-ref arc-laid "pieces"))
+(define arc (string-pickups arc-plain 0 (hash-ref arc-laid "x1")))
 (define lane (lay "(seq (ground 8) (block 1 1) (coin-lane 1 0.7) (ground 12))" 0))
 (define low (lay "(seq (ground 8) (coin 0.7) (ground 3.2) (gate 0.72 0.8) (ground 8))" 0))
 (define open (let ((ch (pattern-chunk 1 0 0 8.0)))
