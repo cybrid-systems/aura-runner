@@ -470,6 +470,35 @@
 (define (publish-src)
   (full-src))
 
+; Play-time publishes are queued to the publisher fiber in lib/live so
+; mutate:rebind never runs on the tick/idle read loop. Boot, tests and
+; skip-rebind keeps stay synchronous through publish-rule!.
+(define async-play #f)
+(define (publish-now! name body)
+  (if (and async-play (publish-async-ready?))
+    (publish-rule-later! name body "")
+    (publish-rule! name body (publish-src))))
+
+; A failed background rebind falls back once on the main fiber with the
+; real full source. Success only updates telemetry in lib/live.
+(define (publish-drain!)
+  (let ((fails (publish-async-drain!)))
+    (if (not (pair? fails))
+      #f
+      (let loop ((xs fails))
+        (if (or (not (pair? xs)) (null? xs))
+          #f
+          (let* ((row (car xs))
+                 (name (car row))
+                 (body (car (cdr row)))
+                 (how (car (cdr (cdr row)))))
+            (if (not (string=? how "charter"))
+              (let ((got (publish-rule! name body (publish-src))))
+                (set! publish-via got)
+                (set! rules-dirty #t))
+              #f)
+            (loop (cdr xs))))))))
+
 (define (rule-body n)
   (string-append "(lambda () " (num-src n) ")"))
 
@@ -672,7 +701,7 @@
       #t)))
 
 (define (publish-named! name value)
-  (let ((how (publish-rule! name (rule-body value) (publish-src))))
+  (let ((how (publish-now! name (rule-body value))))
     (if (string=? how "charter")
       (note! "ROLLBACK" (charter-why name) "rule" (charter-cue) "rule")
       (begin
@@ -685,7 +714,7 @@
 (define (publish-edsl-form! name body)
   (if (not hot-loaded)
     "rebind"
-    (let ((how (publish-rule! name body (publish-src))))
+    (let ((how (publish-now! name body)))
       (if (string=? how "charter")
         (note! "ROLLBACK" (charter-why name) "rule" (charter-cue) "rule")
         (begin
@@ -931,6 +960,8 @@
 (define wait-motif #f)
 (define wait-scene #f)
 (define wait-pals #f)
+(define pals-raw-queue (list))
+(define gate-text-queue (list))
 ; One token. The worker holds it across http-post. The tick holds it
 ; across evo:trial and the commit that follows. A set! in a fiber stays
 ; in that fiber's overlay, so a shared binding cannot carry this flag.
@@ -1229,7 +1260,7 @@
             (if (not (or (llm-posting?) (chat-open?)))
               (publish-phrase! "scene-form" (scene-body form))
               (set! rules-dirty #t))
-            (note! "KEEP" "fair" "scene" say "sky")
+            (note-soon! "KEEP" "fair" "scene" say "sky" "")
             #t)
           #f)))))
 
@@ -2090,9 +2121,9 @@
           (if (or (string=? act "harder") (string=? act "dense"))
             (note! "KEEP" act "run" say "level")
             #f)))
-      (note! "KEEP" "level" "run"
-             (gate-line (level-clear-line combo near overs) race mood)
-             "level"))
+      (note-soon! "KEEP" "level" "run"
+                  (gate-line (level-clear-line combo near overs) race mood)
+                  "level" ""))
     ;; The coin spread step is a fairness trial when it moves. Queue it
     ;; with the roster restyle so neither lands on the crossing frame; the
     ;; drainer runs one per tick after the gate. Same KEEP/ROLLBACK verdict,
@@ -2263,7 +2294,7 @@
           (if (> (string-length feel-cue) 0)
             (begin
               (set! tuned #t)
-              (note! "KEEP" why "rule" feel-cue)
+              (note-soon! "KEEP" why "rule" feel-cue "" "")
               (set! feel-cue ""))
             #f)
           why))))))))
@@ -2525,10 +2556,7 @@
   (publish-named! "rule-hue" hue-now)
   (publish-named! "rule-double-jump" air-now)
   (publish-named! "rule-magnet" magnet-now)
-  (let ((how (publish-rule! "motif-form" (motif-body motif-now) (publish-src))))
-    (set! publish-via how)
-    (set! rule-rev (+ rule-rev 1))
-    (set! rules-dirty #t)))
+  (publish-phrase! "motif-form" (motif-body motif-now)))
 
 (define (reset-run!)
   (set! tick-effects (list))
@@ -3325,12 +3353,14 @@
 ; Execute real mutate:rebind (or set-code fallback) and verify the live
 ; rebound procedure returns the expected phrase.
 (define (binding-landed? name body expected)
-  (let ((how (publish-rule! name body (publish-src))))
+  (let ((how (publish-now! name body)))
     (if (or (not (string? how)) (string=? how "fail") (string=? how "charter"))
       #f
       (begin
         (set! publish-via how)
-        (string=? (live-for name) expected)))))
+        (if async-play
+          #t
+          (string=? (live-for name) expected))))))
 
 (define (try-tell-commit! search cand ev)
   (try (begin (evo:tell! search (list cand) (list ev))
@@ -3341,6 +3371,7 @@
 ; archive after the state has gone out, so that bookkeeping is not part
 ; of the gap the page feels.
 (define tell-later #f)
+(define tell-remote #f)
 (define (queue-tell! target cand ev)
   (set! tell-later (list target cand ev))
   #t)
@@ -3348,9 +3379,19 @@
   (if (not (pair? tell-later))
     #f
     (let ((job tell-later))
-      (begin
-        (set! tell-later #f)
-        (try-tell-commit! (phrase-search (car job)) (car (cdr job)) (car (cdr (cdr job))))))))
+      (if (and work-on conn (not tell-remote))
+        (let ((id (work-ask "ev-tell"
+                            (hash "target" (car job)
+                                  "cand" (car (cdr job))
+                                  "ev" (car (cdr (cdr job)))))))
+          (if (string? id)
+            (begin (set! tell-later #f) (set! tell-remote id) #t)
+            (begin
+              (set! tell-later #f)
+              (try-tell-commit! (phrase-search (car job)) (car (cdr job)) (car (cdr (cdr job)))))))
+        (begin
+          (set! tell-later #f)
+          (try-tell-commit! (phrase-search (car job)) (car (cdr job)) (car (cdr (cdr job)))))))))
 
 (define (margin-ok? laid)
   (and (hash? laid) (>= (hash-ref laid "margin" 0.0) SPARE-S)))
@@ -3587,12 +3628,11 @@
               (set! rules-dirty #t)
               (set! rules-thin #f)
               (set! rule-rev (+ rule-rev 1))
-              (note! "KEEP" "fair" "motif" "A new shape bloomed" "shape"
-                     (hash-ref found "margin" 9.0)))
+              (note-soon! "KEEP" "fair" "motif" "A new shape bloomed" "shape" ""))
             (begin
               (set! motif-now prev-form)
               (set! hue-now prev-hue)
-              (note! "ROLLBACK" "commit" "motif" "That shape drifted away"))))))
+              (note-soon! "ROLLBACK" "commit" "motif" "That shape drifted away" "" ""))))))
     (if slot-mine (release-slot!) #f)
     (set! dream-open #f)
     (set! dream-found #f)
@@ -3838,14 +3878,13 @@
                     (set! rules-dirty #t)
                     (set! rules-thin #f)
                     (set! rule-rev (+ rule-rev 1))
-                    (note! "KEEP" "fair" "motif" line mark "What should come down the path?"
-                           margin))
-                  (begin
-                    (set! motif-now prev-form)
-                    (set! hue-now prev-hue)
-                    (set! loot-now prev-loot)
-                    (set! bend-now prev-bend)
-                    (note! "ROLLBACK" "commit" "motif" "That shape drifted away"))))))
+                  (note-soon! "KEEP" "fair" "motif" line mark "What should come down the path?"))
+                (begin
+                  (set! motif-now prev-form)
+                  (set! hue-now prev-hue)
+                  (set! loot-now prev-loot)
+                  (set! bend-now prev-bend)
+                  (note-soon! "ROLLBACK" "commit" "motif" "That shape drifted away" "" ""))))))
           (release-slot!)
           #t)))))
 
@@ -3855,9 +3894,10 @@
 ; length. The trial is the next tick, not this one.
 (define (step-hold!)
   (let ((rules (if (hash? hold-rules) hold-rules (rules-hash))))
-    (if (not (= hold-phase 1))
-      #f
-      (let ((r (autopilot-slice hold-pieces rules hold-body hold-sim hold-i 3)))
+  (if (not (= hold-phase 1))
+    #f
+    (let ((r (autopilot-slice hold-pieces rules hold-body hold-sim hold-i
+                              (if (> (tick-force-ms) 0.0) 24 3))))
         (set! hold-i (lref r 1))
         (set! hold-body (lref r 2))
         (set! hold-sim (lref r 3))
@@ -3867,18 +3907,19 @@
             (set! hold-phase 2))
           #f)))))
 
+; The autopilot slice (3 steps) is cheap and stays on the tick so the
+; walk finishes inside the trial's window. The seal runs in an idle
+; window: it opens a trial and publishes the phrase.
 (define (maybe-hold!)
-  (cond
-    ((= hold-phase 2)
-     ; chat-open? is the http-post still inside this interpreter.
-     ; A busy trial stays in phase 2 and retries next tick.
-     (if (or gate-tick (chat-open?))
-       #f
-       (if (seal-hold! hold-cleared)
-         (begin (set! hold-phase 0) (set! hold-who ""))
-         #f)))
-    ((= hold-phase 1) (step-hold!))
-    (else #f)))
+  (if (= hold-phase 1) (step-hold!) #f))
+(define (maybe-hold-seal!)
+  (if (= hold-phase 2)
+    (if (or gate-tick (chat-open?))
+      #f
+      (if (seal-hold! hold-cleared)
+        (begin (set! hold-phase 0) (set! hold-who ""))
+        #f))
+    #f))
 
 ; An in-progress slice keeps going after a fall so the verdict still lands.
 ; A new dream starts only while the run is alive, a couple of seconds in.
@@ -4036,7 +4077,8 @@
 
 (define (step-cards!)
   (let ((rules (if (hash? card-rules) card-rules (rules-hash))))
-    (let ((r (autopilot-slice card-pieces rules card-body card-sim card-i 12)))
+    (let ((r (autopilot-slice card-pieces rules card-body card-sim card-i
+                              (if (> (tick-force-ms) 0.0) 48 12))))
       (set! card-i (lref r 1))
       (set! card-body (lref r 2))
       (set! card-sim (lref r 3))
@@ -4524,7 +4566,7 @@
                      (t (resonance-primary active (law-locale)))
                      (cue (string-append (hash-ref f "label" "?") (if (string=? t "") "" (string-append " · " t)))))
                 (raise-banner! "laws" cue 0)
-                (note! "KEEP" "fair" "laws" cue "laws"))
+                (note-soon! "KEEP" "fair" "laws" cue "laws" ""))
         (law-send-active! c)
         #t)
       (begin (set! law-safe-wait (+ law-safe-wait 0.05)) #f))))
@@ -4662,7 +4704,8 @@
 
 (define (step-primer!)
   (let ((rules (if (hash? primer-rules) primer-rules (rules-hash))))
-    (let ((r (autopilot-slice primer-pieces rules primer-body primer-sim primer-i PRIMER-SLICE)))
+    (let ((r (autopilot-slice primer-pieces rules primer-body primer-sim primer-i
+                              (if (> (tick-force-ms) 0.0) 48 PRIMER-SLICE))))
       (set! primer-i (lref r 1))
       (set! primer-body (lref r 2))
       (set! primer-sim (lref r 3))
@@ -5432,25 +5475,72 @@
 (define (model-install! domain form say)
   (cond
     ((or (not (string? form)) (= (string-length form) 0)) #f)
+    (model-install-remote #f)
     ((string=? domain "obstacle")
-     (if (string=? form motif-now) #f (consider-form! form say)))
+     (if (string=? form motif-now)
+       #f
+       (if (and work-on conn)
+         (let ((id (work-ask "layout" (hash "form" form "rules" (rules-hash)))))
+           (if (string? id)
+             (begin
+               (set! model-install-remote
+                     (hash "id" id "kind" "layout" "domain" domain
+                           "form" form "say" say))
+               #t)
+             (consider-form! form say)))
+         (consider-form! form say))))
     ((or (string=? domain "npc") (string=? domain "hero"))
-     (consider-pals! form say))
+     (if (and work-on conn)
+       (let ((id (work-ask "roster-check" (hash "canon" form))))
+         (if (string? id)
+           (begin
+             (set! model-install-remote
+                   (hash "id" id "kind" "roster-check" "domain" domain
+                         "form" form "say" say))
+             #t)
+           (consider-pals! form say)))
+       (consider-pals! form say)))
     ((string=? domain "world")
      (model-install-world! form say))
     ((string=? domain "thing")
      (model-stage-thing! form say))
     (else #f)))
 
+(define (model-install-got! msg)
+  (if (not (and (hash? model-install-remote)
+                (string=? (hash-ref msg "id" "") (hash-ref model-install-remote "id" ""))))
+    #f
+    (let* ((job model-install-remote)
+           (kind (hash-ref job "kind" ""))
+           (form (hash-ref job "form" ""))
+           (say (hash-ref job "say" "")))
+      (set! model-install-remote #f)
+      (cond
+        ((string=? kind "layout")
+         (let ((laid (hash-ref msg "laid" #f)))
+           (if (layout-fair? laid)
+             (queue-hold! form laid say "propose")
+             (reject-form! form))))
+        ((string=? kind "roster-check")
+         (let ((found (hash-ref msg "found" #f)))
+           (if (hash? found)
+             (consider-pals! form say found)
+             (begin
+               (mark-pals! #f #f)
+               (note! "ROLLBACK" "shape" "pals" "The friends stayed")))))
+        (else #f))
+      #t)))
+
 (define (cast-ready?)
   (and llm-on cast-jobs cast-res (not cast-open) (not thing-open)
+       (not cast-score-remote) (not model-install-remote)
        (not wish-flight) (not wish-queued) (not wish-wait)))
 
 (define (cast-start! domain)
   (if (not (cast-ready?))
     #f
     (let ((n (thing-fibers))
-          (parent (model-local-form domain))
+          (parent (if work-on "" (model-local-form domain)))
           (timeout-s (+ 2.0 (/ (thing-deadline-ms) 1000.0)))
           (t0 (now-ms)))
       (set! cast-gen (+ cast-gen 1))
@@ -5510,15 +5600,58 @@
       (reverse acc)
       (loop (cdr xs) (cons (list (car (car xs)) (car (cdr (car xs)))) acc)))))
 
-(define (cast-close!)
-  (let* ((domain cast-domain)
-         (triples (cast-gather (rules-hash) (model-current domain)))
+(define (cast-close-local! domain)
+  (let* ((triples (cast-gather (rules-hash) (model-current domain)))
          (best (model-choose (+ seed cast-gen) (cast-pairs triples))))
     (set! cast-open #f)
     (set! cast-rows (list))
     (if (string? best)
       (set! cast-pending (list domain best (model-line domain (cast-say-of triples best))))
       #f)))
+
+(define (cast-close!)
+  (let* ((domain cast-domain)
+         (rows (let loop ((xs cast-rows) (acc (list)))
+                 (if (or (not (pair? xs)) (null? xs))
+                   (reverse acc)
+                   (let ((row (car xs)))
+                     (loop (cdr xs)
+                           (cons (if (string? (list-ref row 4)) (list-ref row 4) "") acc)))))))
+    (if (and work-on conn (not cast-score-remote))
+      (let ((id (work-ask "model-cast"
+                          (hash "domain" domain
+                                "local" cast-local
+                                "rows" rows
+                                "rules" (rules-hash)
+                                "current" (model-current domain)
+                                "seed" (+ seed cast-gen)))))
+        (if (string? id)
+          (begin
+            (set! cast-open #f)
+            (set! cast-rows (list))
+            (set! cast-score-remote id)
+            (set! cast-score-domain domain)
+            #t)
+          (cast-close-local! domain)))
+      (cast-close-local! domain))))
+
+(define (model-cast-got! msg)
+  (if (and (string? cast-score-remote)
+           (string=? (hash-ref msg "id" "") cast-score-remote))
+    (begin
+      (set! cast-score-remote #f)
+      (let ((domain cast-score-domain)
+            (form (hash-ref msg "form" #f))
+            (say (hash-ref msg "say" "")))
+        (if (string? form)
+          (set! cast-pending
+                (list domain form
+                      (if (and (string? say) (> (string-length say) 0))
+                        say
+                        (model-line domain ""))))
+          #f))
+      #t)
+    #f))
 
 (define (cast-finish!)
   (if (not (and (pair? cast-pending)
@@ -5528,7 +5661,8 @@
                 (string? (car (cdr cast-pending)))))
     #f
     (if (or (> dream-phase 0) dream-open (> hold-phase 0) (> card-phase 0)
-            (> primer-phase 0) (chat-open?) trial-open (llm-posting?))
+            (> primer-phase 0) (chat-open?) trial-open (llm-posting?)
+            model-install-remote cast-score-remote model-local-remote)
       #f
       (let ((domain (car cast-pending))
             (form (car (cdr cast-pending)))
@@ -5559,6 +5693,43 @@
     (if (string? form)
       (model-install! domain form (model-line domain ""))
       #f)))
+
+(define (model-local-ask! domain)
+  (if (not (and work-on conn))
+    (model-apply-local! domain)
+    (let* ((rules (rules-hash))
+           (args (cond
+                   ((string=? domain "obstacle")
+                    (hash "domain" domain "seed" seed "band" band
+                          "index" (+ next-id 1) "rules" rules))
+                   ((string=? domain "npc")
+                    (hash "domain" domain "run" (floor run-ms)
+                          "rows" pals-rows "hero" hero-now))
+                   ((string=? domain "hero")
+                    (hash "domain" domain "run" (floor run-ms)
+                          "rows" pals-rows "hero" hero-now))
+                   ((string=? domain "world")
+                    (hash "domain" domain "seed" (+ seed (floor level-n))
+                          "pool" (if biome-pin (list edsl-form) edsl-pool)))
+                   (else (hash "domain" domain)))))
+      (let ((id (work-ask "model-local" args)))
+        (if (string? id)
+          (begin
+            (set! model-local-remote (hash "id" id "domain" domain))
+            #t)
+          (model-apply-local! domain))))))
+
+(define (model-local-got! msg)
+  (if (and (hash? model-local-remote)
+           (string=? (hash-ref msg "id" "") (hash-ref model-local-remote "id" "")))
+    (let ((domain (hash-ref model-local-remote "domain" "obstacle"))
+          (form (hash-ref msg "form" #f)))
+      (set! model-local-remote #f)
+      (if (string? form)
+        (set! model-local-pending (list domain form (model-line domain "")))
+        #f)
+      #t)
+    #f))
 
 ; One domain a turn. Obstacles offline stay with the dream. With a
 ; model, this turn asks the cast fibers and the ant picks after they
@@ -5592,44 +5763,52 @@
             (begin (set! model-slice (car (cdr r))) #t)))))))
 
 (define (maybe-model!)
-  (if (or model-slice (pair? model-land))
-    (model-world-slice!)
-    (if (or (env-on? "LUMEN_SKIP_DREAM")
-          (not (player-alive? player))
-          (< run-ms 1500.0)
-          (chat-open?)
-          trial-open
-          (> hold-phase 0)
-          (> card-phase 0)
-          (> dream-phase 0)
-          dream-open
-          (> primer-phase 0)
-          (> chase-phase 0)
-          wish-flight wish-queued wish-wait
-          thing-open
-          cast-open
-          (and (> model-at 0.0) (< (- run-ms model-at) (model-gap-ms))))
-    (begin
-      (cast-finish!))
-    (begin
-      (load-slow!)
-      ; One install or one new search. A finished cast and the next
-      ; domain both call evo:trial, and they do not share this tick.
-      (set! model-at run-ms)
-      (if (pair? cast-pending)
-        (cast-finish!)
-        (let ((arm (model-domain model-i)))
-          (set! model-i (+ model-i 1))
-          (cond
-            ((string=? arm "thing") (model-apply-thing!))
-            ((and (string=? arm "world") biome-pin
-                  (or (> biome-pin-left 1) (not (string? edsl-form)) (= (string-length edsl-form) 0)))
-             #f)
-            ((and (string=? arm "obstacle") (not (cast-ready?))) #f)
-            ((cast-ready?) (cast-start! arm))
-            (else (if (string=? arm "world")
-                    (model-world-slice!)
-                    (model-apply-local! arm))))))))))
+  (cond
+    ((pair? model-local-pending)
+     (if model-install-remote
+       #f
+       (let ((job model-local-pending))
+         (set! model-local-pending #f)
+         (model-install! (car job) (car (cdr job)) (car (cdr (cdr job))))
+         #t)))
+    ((or model-local-remote model-install-remote cast-score-remote) #f)
+    ((or model-slice (pair? model-land))
+     (model-world-slice!))
+    ((or (env-on? "LUMEN_SKIP_DREAM")
+         (not (player-alive? player))
+         (< run-ms 1500.0)
+         (chat-open?)
+         trial-open
+         (> hold-phase 0)
+         (> card-phase 0)
+         (> dream-phase 0)
+         dream-open
+         (> primer-phase 0)
+         (> chase-phase 0)
+         wish-flight wish-queued wish-wait
+         thing-open
+         cast-open
+         (and (> model-at 0.0) (< (- run-ms model-at) (model-gap-ms))))
+     (cast-finish!))
+    (else
+     (load-slow!)
+     ; One install or one new search. A finished cast and the next
+     ; domain both call evo:trial, and they do not share this tick.
+     (set! model-at run-ms)
+     (if (pair? cast-pending)
+       (cast-finish!)
+       (let ((arm (model-domain model-i)))
+         (set! model-i (+ model-i 1))
+         (cond
+           ((string=? arm "thing") (model-apply-thing!))
+           ((and (string=? arm "world") biome-pin
+                 (or (> biome-pin-left 1) (not (string? edsl-form)) (= (string-length edsl-form) 0)))
+            #f)
+           ((and (string=? arm "obstacle") (not (cast-ready?))) #f)
+           ((cast-ready?) (cast-start! arm))
+           (else (if (string=? arm "world")
+                   (model-world-slice!)
+                   (model-local-ask! arm)))))))))
 
 (define (maybe-dream!)
   (if (or tick-built dream-open model-slice (pair? model-land) (env-on? "LUMEN_SKIP_DREAM") (> hold-phase 0) (> card-phase 0) (> primer-phase 0) (llm-posting?) (chat-open?))
@@ -5660,10 +5839,10 @@
                    (car rest)
                    (check-scene form))))
       (if (or (not found) (not (hash-ref found "ok")))
-        (note! "ROLLBACK" (if (and found (string? (hash-ref found "why")))
-                            (hash-ref found "why")
-                            "shape")
-               "scene" "The garden stayed")
+        (note-soon! "ROLLBACK" (if (and found (string? (hash-ref found "why")))
+                                 (hash-ref found "why")
+                                 "shape")
+                    "scene" "The garden stayed" "" "")
         (let ((prev-form scene-now))
           (set! scene-now form)
           (let ((ev (hash "status" "ok"
@@ -5680,14 +5859,14 @@
                 (set! rule-rev (+ rule-rev 1))
                 (set! rules-dirty #t)
                 (set! rules-thin #f)
-                (note! "KEEP" "fair" "scene"
-                      (if (and (string? say) (> (string-length say) 0))
-                        say
-                        (hash-ref found "cue" "The garden changed color"))
-                      "sky" "How should the garden look?"))
-              (begin
-                (set! scene-now prev-form)
-                (note! "ROLLBACK" "commit" "scene" "The garden stayed")))))))))
+              (note-soon! "KEEP" "fair" "scene"
+                          (if (and (string? say) (> (string-length say) 0))
+                            say
+                            (hash-ref found "cue" "The garden changed color"))
+                          "sky" "How should the garden look?"))
+            (begin
+              (set! scene-now prev-form)
+              (note-soon! "ROLLBACK" "commit" "scene" "The garden stayed" "" "")))))))))
 
 ; rest is an optional note arm. Guest cars pass "guest" so a rolled-in
 ; car is not read as a model phrase that restyled the runner.
@@ -5697,6 +5876,8 @@
 (define pals-job #f)
 (define pals-queue (list))
 (define pals-tell-remote #f)
+(define pals-check-remote #f)
+(define pals-ingest-remote #f)
 
 (define (keep-pals! canon merged say hero changed? . rest)
   (let ((arm (if (and (pair? rest) (string? (car rest)) (> (string-length (car rest)) 0))
@@ -5710,18 +5891,31 @@
 
 (define (pals-fail! job why)
   (mark-pals! #f #f)
-  (note! "ROLLBACK" why (hash-ref job "arm" "pals") "The friends stayed")
+  (note-soon! "ROLLBACK" why (hash-ref job "arm" "pals") "The friends stayed" "" "")
   (set! pals-job #f)
   (set! trial-open #f))
 
+(define (pals-check-got! found)
+  (if (not (and found (hash-ref found "ok" #f)))
+    (pals-fail! pals-job
+                (if (and found (string? (hash-ref found "why" #f)))
+                  (hash-ref found "why")
+                  "trial"))
+    (set! pals-job (hash-set (hash-set pals-job "phase" "trial") "found" found))))
+
 (define (pals-check!)
-  (let ((found (check-roster (hash-ref pals-job "canon" ""))))
-    (if (not (and found (hash-ref found "ok" #f)))
-      (pals-fail! pals-job
-                  (if (and found (string? (hash-ref found "why" #f)))
-                    (hash-ref found "why")
-                    "trial"))
-      (set! pals-job (hash-set (hash-set pals-job "phase" "trial") "found" found)))))
+  (let ((canon (hash-ref pals-job "canon" "")))
+    (if (and work-on conn (not pals-check-remote))
+      (let ((id (work-ask "roster-check" (hash "canon" canon))))
+        (if (string? id)
+          (begin
+            (set! pals-check-remote id)
+            (set! pals-job (hash-set pals-job "phase" "check-wait"))
+            #t)
+          (pals-check-got! (try (check-roster canon) (catch (e) #f)))))
+      (if pals-check-remote
+        #f
+        (pals-check-got! (try (check-roster canon) (catch (e) #f)))))))
 
 (define (pals-trial!)
   (let* ((canon (hash-ref pals-job "canon" ""))
@@ -5869,6 +6063,7 @@
         ((string=? phase "trial") (pals-trial!))
         ((string=? phase "tell") (pals-tell!))
         ((string=? phase "tell-wait") #f)
+        ((string=? phase "check-wait") #f)
         ((string=? phase "bind")
          ; A bind publishes and rebinds the pals phrase; that can take
          ; hundreds of milliseconds. It is worker work while the worker
@@ -6179,7 +6374,7 @@
                  "scene" (wish-cue-or "The garden stayed" "llm")))
         (set! wish-mine #f)
         (set! rules-thin #f)
-        (send-rules! c)))))
+        (set! rules-dirty #t)))))
 
 ; A pal form and a hero form written next to each other are one phrase.
 ; Searching (pal before (hero used to drop the runner.
@@ -6211,16 +6406,15 @@
                     (if form
                       (if (chat-open?)
                         (set! wait-pals (list form (say-line text)))
-                        (if (and (hash? pre) (= (hash-ref pre "rev" -1) rule-rev)
-                                 (hash? (hash-ref pre "found" #f)))
-                          (consider-pals! form (say-line text) (hash-ref pre "found"))
-                          (consider-pals! form (say-line text))))
+                        (set! pals-raw-queue
+                              (append pals-raw-queue
+                                      (list (list form (say-line text) pre)))))
                       (note! "ROLLBACK" "no-pal" "pals" (wish-cue-or "The friends stayed" "shape"))))))))
           (note! "ROLLBACK" (if (and (hash? ans) (not wish-mine)) (hash-ref ans "error" "llm") "llm")
                  "pals" (wish-cue-or "The friends stayed" "llm")))
         (set! wish-mine #f)
         (set! rules-thin #f)
-        (send-rules! c)))))
+        (set! rules-dirty #t)))))
 
 (define (take-motif! c msg)
   (let ((tok (hash-ref msg "token" -1)))
@@ -6246,7 +6440,7 @@
                  "llm" (wish-cue-or "That shape drifted away" "llm")))
         (set! wish-mine #f)
         (set! rules-thin #f)
-        (send-rules! c)))))
+        (set! rules-dirty #t)))))
 
 ; Send on the caller. The worker is the only receiver, and we do not
 ; enqueue a second job while it is still inside llm:chat, so this does
@@ -6330,12 +6524,12 @@
         (if (and (hash? ans) (hash-ref ans "ok"))
           (let ((raw (hash-ref ans "content" "")))
             (let ((text (if (string? raw) raw "")))
-              (if (banned? text)
-                (refine-miss theme hint fallback held enter "banned")
-                (begin
-                  (consider-grade! text)
-                  (consider-dress! text)
-                  (let ((form (extract-balanced text "(biome"))
+            (if (banned? text)
+              (refine-miss theme hint fallback held enter "banned")
+              (begin
+                (set! gate-text-queue
+                      (append gate-text-queue (list (list "grade" text) (list "dress" text))))
+                (let ((form (extract-balanced text "(biome"))
                       (asked (if (string=? theme "free") hint theme))
                       (install (or (string=? theme "free") enter)))
                   (if (and (string? form) (edsl-serves? asked form))
@@ -6354,7 +6548,7 @@
                     (refine-miss theme hint fallback held enter "shape")))))))
           (refine-miss theme hint fallback held enter "llm"))
         (set! rules-thin #f)
-        (send-rules! c)))))
+        (set! rules-dirty #t)))))
 
 (define (ask-pals!)
   (if (or pals-working (not pals-req))
@@ -6391,6 +6585,9 @@
 ; is ignored.
 ; A reply that arrived during another chat call waits here. The trial
 ; runs only after that call has left http-post.
+; Replies that arrived while another chat POST was in flight are queued
+; here, never executed on the tick that reads them. The idle slice picks
+; one item per window.
 (define (flush-deferred!)
   (if (or (llm-posting?) (chat-open?))
     #f
@@ -6399,18 +6596,51 @@
        (let ((form (car wait-motif))
              (say (car (cdr wait-motif))))
          (set! wait-motif #f)
-         (consider-form! form say)))
+         (set! motif-queue (append motif-queue (list (list form say))))
+         #t))
       ((pair? wait-scene)
        (let ((form (car wait-scene))
              (say (car (cdr wait-scene))))
          (set! wait-scene #f)
-         (consider-scene! form say)))
+         (set! scene-queue (append scene-queue (list (list form say #f rule-rev))))
+         #t))
       ((pair? wait-pals)
        (let ((form (car wait-pals))
              (say (car (cdr wait-pals))))
          (set! wait-pals #f)
-         (consider-pals! form say)))
+         (set! pals-raw-queue (append pals-raw-queue (list (list form say #f))))
+         #t))
       (else #f))))
+
+(define (pals-raw-step!)
+  (if (or (null? pals-raw-queue) pals-ingest-remote)
+    #f
+    (let ((job (car pals-raw-queue)))
+      (set! pals-raw-queue (cdr pals-raw-queue))
+      (let* ((form (car job))
+             (say (car (cdr job)))
+             (pre (car (cdr (cdr job)))))
+        (if (chat-open?)
+          (set! wait-pals (list form say))
+          (if (and (hash? pre) (= (hash-ref pre "rev" -1) rule-rev)
+                   (hash? (hash-ref pre "found" #f)))
+            (consider-pals! form say (hash-ref pre "found"))
+            (if (and work-on conn)
+              (let ((id (work-ask "roster-check" (hash "canon" form))))
+                (if (string? id)
+                  (set! pals-ingest-remote (hash "id" id "form" form "say" say))
+                  (consider-pals! form say)))
+              (consider-pals! form say))))
+        #t))))
+
+(define (gate-text-step!)
+  (if (null? gate-text-queue)
+    #f
+    (let ((job (car gate-text-queue)))
+      (set! gate-text-queue (cdr gate-text-queue))
+      (let ((kind (car job)) (text (car (cdr job))))
+        (if (string=? kind "grade") (consider-grade! text) (consider-dress! text)))
+      #t)))
 
 (define (wish-note! kind why)
   (note! kind why "wish" (wish-line wish-locale why) "wish" "Say a bright little wish"))
@@ -6531,6 +6761,11 @@
 (define cast-pending #f)
 (define model-at 0.0)
 (define model-i 0)
+(define model-install-remote #f)
+(define model-local-remote #f)
+(define model-local-pending #f)
+(define cast-score-remote #f)
+(define cast-score-domain "")
 (define thing-open #f)
 (define thing-t0 0.0)
 ; The round's gate inputs. The worker rows can lose their score and
@@ -7244,7 +7479,7 @@
 (define (thing-rebind! form)
   (let ((prev thing-src-now))
     (set! thing-src-now (if (string? form) form ""))
-    (let ((how (publish-rule! "thing-form" (thing-body thing-src-now) (publish-src))))
+    (let ((how (publish-now! "thing-form" (thing-body thing-src-now))))
       (if (or (not (string? how)) (string=? how "fail") (string=? how "charter"))
         (begin
           (set! thing-src-now prev)
@@ -7637,7 +7872,7 @@
         (set! rules-dirty #t)
         (note! "KEEP" "reset" "hero" (if (string=? wish-locale "zh") "已恢复默认角色造型" "Runner look reset") "hero")
         (set! rules-thin #f)
-        (send-rules! c)
+        (set! rules-dirty #t)
         #t)
       (let ((res (edsl-hero-check clean)))
         (if (and (hash? res) (hash-ref res "ok" #f))
@@ -7661,7 +7896,7 @@
                            (if (string=? wish-locale "zh") "角色造型留下了" "Runner look kept"))
                          "hero")
                   (set! rules-thin #f)
-                  (send-rules! c)
+                  (set! rules-dirty #t)
                   #t))))
           (begin
             (note! "ROLLBACK" (if (hash? res) (hash-ref res "why" "hero") "hero") "hero"
@@ -7677,7 +7912,21 @@
       (apply-hero-edsl! c text "")))
   (flush-notes! c))
 
+; The publisher fiber and evo:trial share the workspace lock; a trial
+; must not overlap an in-flight mutate:rebind. Retry from an idle gate
+; follow-up when the publisher holds it.
 (define (apply-wish-law! c id form say)
+  (if (not (publish-claim!))
+    (begin
+      (set! gate-followups
+            (cons (followup-job "laws" (lambda () (apply-wish-law! c id form say)))
+                  gate-followups))
+      #t)
+    (let ((out (apply-wish-law-body! c id form say)))
+      (publish-release!)
+      out)))
+
+(define (apply-wish-law-body! c id form say)
   (load-slow!)
   (if (and (string? id) (string=? id "clear"))
     (let ((base (law-base-rules)))
@@ -7697,7 +7946,7 @@
       (send c (hash "op" "laws" "active" law-active
                     "titles" (resonance-titles law-active (law-locale))))
       (set! rules-thin #f)
-      (send-rules! c)
+      (set! rules-dirty #t)
       #t)
     (let ((parsed (if (string? form) (law-form-parse form) #f)))
       (if (not (and (hash? parsed) (hash-ref parsed "ok" #f)))
@@ -7740,7 +7989,7 @@
               (send c (hash "op" "laws" "active" law-active
                             "titles" (resonance-titles law-active (law-locale))))
               (set! rules-thin #f)
-              (send-rules! c)
+              (set! rules-dirty #t)
               #t)
             (begin
               (note! "ROLLBACK" "reachable" "laws"
@@ -8017,6 +8266,40 @@
       kept
       (loop (cdr fs) (if (wr-apply! c (car fs) say) (+ kept 1) kept)))))
 
+(define wr-apply-left 0)
+(define wr-apply-kept 0)
+(define wr-apply-ok #f)
+(define wr-apply-say "")
+
+; Apply one intent form per idle window. The router reply only queues the
+; forms; the last queued job sends the decision/rules.
+(define (wr-queue-apply! c forms say ok)
+  (set! wr-apply-left (length forms))
+  (set! wr-apply-kept 0)
+  (set! wr-apply-ok ok)
+  (set! wr-apply-say say)
+  (let loop ((fs forms))
+    (if (pair? fs)
+      (begin
+        (let ((form (car fs)))
+          (set! edsl-queue
+                (append edsl-queue
+                        (list (lambda ()
+                                (if (wr-apply! c form say)
+                                  (set! wr-apply-kept (+ wr-apply-kept 1))
+                                  #f)
+                                (set! wr-apply-left (- wr-apply-left 1))
+                                (if (<= wr-apply-left 0)
+                                  (begin
+                                    (if (> wr-apply-kept 0)
+                                      (set! rules-dirty #t)
+                                      (if (and wr-apply-ok (> (string-length wr-apply-say) 0))
+                                        (note! "ROLLBACK" "shape" "wish" wr-apply-say)
+                                        (wish-note! "ROLLBACK" (if wr-apply-ok "shape" "llm"))))
+                                    (flush-notes! c))
+                                  #f))))))
+        (loop (cdr fs)))
+      #t)))
 
 (define (take-wish-route! c msg)
   (let ((tok (hash-ref msg "token" -1)))
@@ -8027,20 +8310,19 @@
              (text (if ok (hash-ref ans "content" "") ""))
              (body (if (string? text) text ""))
              (say (wr-say body))
-             (forms (if (banned? body) (list) (wr-forms body)))
-             (kept (wr-apply-all! c forms say)))
+             (forms (if (banned? body) (list) (wr-forms body))))
         (set! wr-pending #f)
         (set! edsl-busy #f)
         (set! edsl-accept -1)
         (set! edsl-theme-now "")
-        (if (> kept 0)
-          (set! rules-dirty #t)
+        (if (pair? forms)
+          (wr-queue-apply! c forms say ok)
           (begin
             (if (and ok (> (string-length say) 0))
               (note! "ROLLBACK" "shape" "wish" say)
               (wish-note! "ROLLBACK" (if ok "shape" "llm")))))
         (flush-notes! c)
-        (if rules-dirty (send-rules! c) #f)))))
+        #f))))
 
 (define (on-wish c msg)
   (on-wish-body c msg))
@@ -8496,7 +8778,7 @@
   (and (string? how) (not (string=? how "fail"))))
 
 (define (publish-phrase! name body)
-  (let ((how (publish-rule! name body (publish-src))))
+  (let ((how (publish-now! name body)))
     (set! publish-via how)
     (set! rule-rev (+ rule-rev 1))
     (set! rules-dirty #t)
@@ -9020,37 +9302,41 @@
           (evo-note-from! t0)
           r))))
 
+; One deferred ask per idle window: a rejected trial, a world wish, a
+; dress/grade gate, or a scene. Never all five in one slice.
 (define (flush-publish-later!)
-  ; One attempt. reject-trial! is the propose path, and it already waited
-  ; so the reply could carry the ROLLBACK. A play tick must not wait.
-  (if (and (string? reject-later) (> (string-length reject-later) 0))
-    (let ((form reject-later))
-      (set! reject-later #f)
-      (let ((trial (reject-once! form)))
-        (if (trial-later? trial)
-          (set! reject-later form)
-          #f)))
-    #f)
-  (if (pair? edsl-later)
-    (let ((args edsl-later))
-      (set! edsl-later #f)
-      (consider-edsl! (list-ref args 0) (list-ref args 1) (list-ref args 2) (list-ref args 3)))
-    #f)
-  (if (and (string? dress-later) (> (string-length dress-later) 0))
-    (let ((form dress-later))
-      (set! dress-later #f)
-      (consider-dress! form))
-    #f)
-  (if (and (string? grade-later) (> (string-length grade-later) 0))
-    (let ((form grade-later))
-      (set! grade-later #f)
-      (consider-grade! form))
-    #f)
-  (if (pair? scene-later)
-    (let ((args scene-later))
-      (set! scene-later #f)
-      (consider-scene! (list-ref args 0) (list-ref args 1)))
-    #f))
+  (cond
+    ((and (string? reject-later) (> (string-length reject-later) 0))
+     (let ((form reject-later))
+       (set! reject-later #f)
+       (let ((trial (reject-once! form)))
+         (if (trial-later? trial)
+           (set! reject-later form)
+           #f))
+       #t))
+    ((pair? edsl-later)
+     (let ((args edsl-later))
+       (set! edsl-later #f)
+       (consider-edsl! (list-ref args 0) (list-ref args 1) (list-ref args 2) (list-ref args 3))
+       #t))
+    ((and (string? dress-later) (> (string-length dress-later) 0))
+     (let ((form dress-later))
+       (set! dress-later #f)
+       (consider-dress! form)
+       #t))
+    ((and (string? grade-later) (> (string-length grade-later) 0))
+     (let ((form grade-later))
+       (set! grade-later #f)
+       (consider-grade! form)
+       #t))
+    ((pair? scene-later)
+     (let ((args scene-later))
+       (set! scene-later #f)
+       (set! scene-queue
+             (append scene-queue
+                     (list (list (list-ref args 0) (list-ref args 1) #f rule-rev))))
+       #t))
+    (else #f)))
 
 ; Assist stays off until a tick asks for it. A direct test tick has
 ; no assist field, so the step path does not load this or change a cell.
@@ -9399,13 +9685,14 @@
 (define (idle-span! name) (idle-span-plain! name))
 (define (on-tick c msg)
   (note-tick-time!)
+  (set! async-play #t)
+  (publish-drain!)
   (set! idle-kind "tick")
   (set! idle-tick-n (+ idle-tick-n 1))
   (idle-mark!)
   (set! idle-phase "publish")
   (proxy-expire!)
   (set! gate-tick #f)
-  (flush-publish-later!)
   (idle-span! "input")
   (set! tick-built #f)
   (set! tick-rules #f)
@@ -9478,7 +9765,6 @@
     ; tick's rules/notes instead.
     (idle-span! "hold")
     (maybe-hold!)
-    (maybe-cards!)
     ; A chunk install lays coins. That tick does not also walk a chase
     ; or a dream, so the two costs do not share the frame.
     (idle-span! "road")
@@ -9545,9 +9831,9 @@
       ; rather than the old all-five tail (the 253 ms send).
       (idle-span! "tail")
       (begin
-        ; The physics step's bookkeeping. Delaying it one tick cannot
-        ; move the sim: law-apply-safe! and advance-pace! write the
-        ; rule cells the next step reads, and a bump note is a toast.
+        ; Only the physics step's toast and thing bookkeeping ride after
+        ; the state send. Law landing, pace, level effects, queued commits
+        ; and archive work all run in idle-step! (one slice per window).
         (if (and evolver-on (or (string=? ev "bump") (string=? ev "oops")))
           (set! style-st (style-note style-st "bump" 1))
           #f)
@@ -9556,23 +9842,30 @@
                  (if (string=? ev "oops") "Back on the path" "Oops! Keep going"))
           #f)
         (thing-watch! ev)
+        ; A client that writes the next tick as soon as it gets state
+        ; never leaves an idle read timeout. The post-send tail carries
+        ; the cheap bookkeeping and one queued EDSL commit; heavy work
+        ; waits for idle. The state packet is already on the wire.
+        (maybe-hold-seal!)
         (law-apply-safe! c)
         (advance-pace!)
-        (flush-tick-effects!)
-        ; Worker down: evolution waits. Its trials, layouts and rebinds
-        ; are the slices that used to run inline in the core (#172).
-        (if (not (work-down?))
-          (if (pair? scene-queue)
-            (scene-step!)
-            (if (pair? motif-queue)
-              (motif-step!)
-              (if (pair? edsl-queue)
-                (edsl-step!)
-                (if (and (or pals-job (pair? pals-queue)) (pals-tick-safe?))
-                  (pals-step!)
-                  #f))))
+        (if (> (tick-force-ms) 0.0)
+          (if (not (work-down?))
+            (if (pair? scene-queue)
+              (scene-step!)
+              (if (pair? motif-queue)
+                (motif-step!)
+                (if (pair? edsl-queue)
+                  (edsl-step!)
+                  (if (and (or pals-job (pair? pals-queue)) (pals-tick-safe?))
+                    (pals-step!)
+                    #f))))
+            (if (pair? edsl-queue) (edsl-step!) #f))
+          (if (pair? edsl-queue) (edsl-step!) #f))
+        (if (and (> (tick-force-ms) 0.0) (pair? tick-effects))
+          (flush-tick-effects!)
           #f)
-        (archive-flush!)))
+        (flush-late-notes!)))
     (idle-trace!)
     #t))
 
@@ -9600,9 +9893,7 @@
     (begin (set! idle-phase "scene") (scene-step!))
     (if (pair? motif-queue)
       (begin (set! idle-phase "motif") (motif-step!))
-      (if (pair? edsl-queue)
-        (begin (set! idle-phase "biome") (edsl-step!))
-        (law-level-enter!))))
+      (law-level-enter!)))
   (if (and evolver-on (= law-phase 1) (law-proof-window?))
     (begin (set! idle-phase "law-proof") (law-proof-step!))
     (if (pair? tell-later)
@@ -9700,9 +9991,10 @@
       ((and (string? text)
             (or (string-contains? text "(pal") (string-contains? text "(hero")))
        (consider-pals! text (say-line text)))
-      ((and (string? text) (string-contains? text "(garden"))
+       ((and (string? text) (string-contains? text "(garden"))
        (consider-scene! text (say-line text)))
       (else (consider-form! text (say-line text))))
+    (flush-late-notes!)
     (flush-notes! c)
     (set! rules-thin #f)
     (send-rules! c)
@@ -9764,7 +10056,7 @@
         (note! "KEEP" name "provider" (provider-label name))
         (flush-notes! c)
         (set! rules-thin #f)
-        (send-rules! c)))))
+        (set! rules-dirty #t)))))
 
 (define (chat-url base)
   (let ((n (string-length base)))
@@ -10281,6 +10573,16 @@
   (set! grade-remote #f)
   (set! dress-remote #f)
   (set! pals-tell-remote #f)
+  (set! pals-check-remote #f)
+  (set! pals-ingest-remote #f)
+  (set! tell-remote #f)
+  (set! model-install-remote #f)
+  (set! model-local-remote #f)
+  (set! model-local-pending #f)
+  (set! cast-score-remote #f)
+  (if (and (hash? pals-job) (string=? (hash-ref pals-job "phase" "") "check-wait"))
+    (set! pals-job (hash-set pals-job "phase" "check"))
+    #f)
   (gate-clear!)
   (let loop ((xs work-waiters))
     (if (or (not (pair? xs)) (null? xs))
@@ -10302,6 +10604,31 @@
          (if ch
            (begin (channel:send ch msg) #t)
            #f)))
+       ((string=? kind "ev-tell")
+        (if (and (string? tell-remote) (string=? id tell-remote))
+          (begin (set! tell-remote #f) #t)
+          #f))
+       ((string=? kind "roster-check")
+        (cond
+          ((and pals-check-remote (string=? id pals-check-remote))
+           (set! pals-check-remote #f)
+           (pals-check-got! (hash-ref msg "found" #f))
+           #t)
+          ((and (hash? pals-ingest-remote)
+                (string=? id (hash-ref pals-ingest-remote "id" "")))
+           (let ((job pals-ingest-remote))
+             (set! pals-ingest-remote #f)
+             (let ((found (hash-ref msg "found" #f)))
+               (if (hash? found)
+                 (consider-pals! (hash-ref job "form" "") (hash-ref job "say" "") found)
+                 (begin
+                   (mark-pals! #f #f)
+                   (note! "ROLLBACK" "shape" "pals" "The friends stayed"))))
+             #t))
+          (else (model-install-got! msg))))
+       ((string=? kind "layout") (model-install-got! msg))
+       ((string=? kind "model-local") (model-local-got! msg))
+       ((string=? kind "model-cast") (model-cast-got! msg))
        ((string=? kind "roster") (roster-adopt-reply msg))
        ((string=? kind "dream") (dream-adopt-reply msg))
        ((string=? kind "grade") (grade-adopt-reply msg))
@@ -10489,7 +10816,16 @@
   ; Tick effects ride the gap after the state send. They used to sit in
   ; one-step and shared the pump's frame with the physics.
   (set! idle-kind "idle")
+  (publish-drain!)
   (param-drain!)
+  (flush-publish-later!)
+  (maybe-hold-seal!)
+  (maybe-cards!)
+  (law-apply-safe! conn)
+  (advance-pace!)
+  (pals-raw-step!)
+  (gate-text-step!)
+  (if (pair? edsl-queue) (edsl-step!) #f)
   (gate-expire! (monotonic-ms))
   (roster-expire! (monotonic-ms))
   (dream-expire! (monotonic-ms))
@@ -10614,21 +10950,24 @@
 ; kept if either tick asked. Lane presses in the same direction fold
 ; into one step. The newest pose fields win.
 (define (merge-ticks a b)
-  (let ((dt (min 100.0 (+ (exact->inexact (num-field a "dt"))
-                          (exact->inexact (num-field b "dt")))))
-        (lane (+ (num-field a "lane") (num-field b "lane"))))
-    (hash "op" "tick"
-          "jump" (max (num-field a "jump") (num-field b "jump"))
-          "slide" (max (num-field a "slide") (num-field b "slide"))
-          "lane" (if (> lane 0.0) 1 (if (< lane 0.0) -1 0))
-          "skill" (num-field b "skill")
-          "combo" (num-field b "combo")
-          "near" (num-field b "near")
-          "overtakes" (num-field b "overtakes")
-          "level" (num-field b "level")
-          "hearts" (num-field b "hearts")
-          "dt" dt
-          "x" (num-field b "x"))))
+  (let* ((dt (min 100.0 (+ (exact->inexact (num-field a "dt"))
+                           (exact->inexact (num-field b "dt")))))
+         (lane (+ (num-field a "lane") (num-field b "lane")))
+         (ha (hash-ref a "hearts" #f))
+         (hb (hash-ref b "hearts" #f))
+         (hearts (if (number? hb) hb (if (number? ha) ha #f)))
+         (m (hash "op" "tick"
+                  "jump" (max (num-field a "jump") (num-field b "jump"))
+                  "slide" (max (num-field a "slide") (num-field b "slide"))
+                  "lane" (if (> lane 0.0) 1 (if (< lane 0.0) -1 0))
+                  "skill" (num-field b "skill")
+                  "combo" (num-field b "combo")
+                  "near" (num-field b "near")
+                  "overtakes" (num-field b "overtakes")
+                  "level" (num-field b "level")
+                  "dt" dt
+                  "x" (num-field b "x"))))
+    (if (number? hearts) (hash-set m "hearts" hearts) m)))
 
 (define (take-batch c)
   (let ((first (read-msg c)))

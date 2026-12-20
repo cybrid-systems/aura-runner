@@ -98,6 +98,11 @@
 (define pub-lock #f)
 (define pub-on #f)
 (define pub-held 0)
+(define pub-jobs #f)
+(define pub-done #f)
+(define pub-async-on #f)
+(define pub-skip-rebind #f)
+(define pub-skip-setcode #f)
 
 ; Real mutate:rebind telemetry — incremented ONLY when (mutate :rebind ...)
 ; actually executes and returns #t.
@@ -118,23 +123,54 @@
   (set! rebind-total-ms 0.0)
   (set! rebind-max-ms 0.0))
 
-(define (publish-install! name body full-src)
+(define (rebind-record! dt)
+  (set! rebind-count (+ rebind-count 1))
+  (set! rebind-last-ms dt)
+  (set! rebind-total-ms (+ rebind-total-ms dt))
+  (if (> dt rebind-max-ms) (set! rebind-max-ms dt) #f))
+
+; Run one rebind and return (list how ms). Never touches the caller's
+; fiber-local counters, so the same function can run on the publisher.
+(define (publish-exec! name body full-src)
   (let* ((t0 (exact->inexact (try (monotonic-ms) (catch (e) 0.0))))
          (rb (try (mutate :rebind name body "tune") (catch (e) #f)))
          (dt (max 0.0 (- (exact->inexact (try (monotonic-ms) (catch (e) t0))) t0))))
     (if (equal? rb #t)
-      (begin
-        (set! rebind-count (+ rebind-count 1))
-        (set! rebind-last-ms dt)
-        (set! rebind-total-ms (+ rebind-total-ms dt))
-        (if (> dt rebind-max-ms) (set! rebind-max-ms dt) #f)
-        "rebind")
-      (if (env-on? "LUMEN_SKIP_SETCODE")
-        "fail"
+      (list "rebind" dt)
+      (if pub-skip-setcode
+        (list "fail" dt)
         (if (and (string? full-src) (> (string-length full-src) 0)
                  (try (set-code full-src) (catch (e) #f)))
-          (begin (eval-current) "set-code")
-          "fail")))))
+          (begin (eval-current) (list "set-code" dt))
+          (list "fail" dt))))))
+
+(define (publish-install! name body full-src)
+  (let ((r (publish-exec! name body full-src)))
+    (if (string=? (car r) "rebind")
+      (begin (rebind-record! (car (cdr r))) "rebind")
+      (car r))))
+
+(define (publish-loop)
+  (let loop ()
+    (let ((job (channel:recv pub-jobs)))
+      (if (not (pair? job))
+        #t
+        (begin
+          (let* ((name (car job))
+                 (body (car (cdr job)))
+                 (full-src (car (cdr (cdr job))))
+                 (r (if (or (charter-blocked? name "mutate:rebind")
+                            (charter-hit? body)
+                            (and (string? full-src) (> (string-length full-src) 0)
+                                 (charter-hit? full-src)))
+                      (list "charter" 0.0)
+                      (begin
+                        (channel:recv pub-lock)
+                        (let ((res (publish-exec! name body full-src)))
+                          (channel:send pub-lock #t)
+                          res)))))
+            (channel:send pub-done (list name body (car r) (car (cdr r))))
+            (loop)))))))
 
 ; One publisher lock for the process. Idempotent.
 (define (publish-boot!)
@@ -143,6 +179,12 @@
     (begin
       (set! pub-lock (channel:create 1))
       (channel:send pub-lock #t)
+      (set! pub-jobs (channel:create 128))
+      (set! pub-done (channel:create 128))
+      (set! pub-skip-rebind (env-on? "LUMEN_SKIP_REBIND"))
+      (set! pub-skip-setcode (env-on? "LUMEN_SKIP_SETCODE"))
+      (set! pub-async-on (not pub-skip-rebind))
+      (fiber:spawn (lambda () (publish-loop)))
       (set! pub-on #t)
       #t)))
 
@@ -210,6 +252,40 @@
         (let ((how (publish-install! name body full-src)))
           (publish-release!)
           how)))))
+
+(define (publish-async-ready?)
+  (and pub-async-on (if pub-jobs #t #f)))
+
+; Queue one real mutate:rebind for the publisher fiber. Returns "rebind"
+; optimistically, "charter" immediately, or falls back to the synchronous
+; path when async publishing is off (boot, tests, skip-rebind).
+(define (publish-rule-later! name body full-src)
+  (if (not pub-async-on)
+    (publish-rule! name body full-src)
+    (if (not pub-jobs)
+      "fail"
+      (begin
+        (channel:send pub-jobs (list name body (if (string? full-src) full-src "")))
+        "rebind"))))
+
+; Drain finished background publishes on the main fiber. Each rebind
+; updates the main fiber's telemetry; failed jobs return (name body how)
+; so the caller can run the synchronous fallback with the full source.
+(define (publish-async-drain!)
+  (if (not pub-done)
+    #f
+    (let loop ((fails (list)))
+      (let ((got (channel:try-recv pub-done)))
+        (if (not (pair? got))
+          (if (null? fails) #f (reverse fails))
+          (let ((how (car (cdr (cdr got))))
+                (dt (car (cdr (cdr (cdr got))))))
+            (if (string=? how "rebind")
+              (rebind-record! dt)
+              #f)
+            (loop (if (string=? how "rebind")
+                    fails
+                    (cons (list (car got) (car (cdr got)) how) fails)))))))))
 
 (define (extract-balanced s mark)
   (if (not (string? s))

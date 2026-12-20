@@ -5,6 +5,7 @@
 (require "std/string" all:)
 (require "std/evo-core" all:)
 (require "lib/charter")
+(require "lib/live")
 (require "lib/phys")
 
 (define (feel-fail hint)
@@ -38,8 +39,13 @@
                              "behavior" (hash "spare" 0.0)))))))
 
 (define (feel-kept? text fair)
-  (let ((trial (try (feel-trial! text fair) (catch (e) #f))))
-    (and trial (evo:trial-ok? trial) (evo:feasible? trial))))
+  ; A tune/feel trial snapshots the workspace; do not overlap the
+  ; background rule publisher. The caller retries on return false.
+  (if (not (publish-claim!))
+    #f
+    (let ((trial (try (feel-trial! text fair) (catch (e) #f))))
+      (publish-release!)
+      (and trial (evo:trial-ok? trial) (evo:feasible? trial)))))
 
 (define (feel-door? text fair)
   (feel-kept? text fair))
