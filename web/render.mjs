@@ -4317,21 +4317,36 @@ export function createRenderer(canvas, hooks) {
     function drawLoot(at, y, s, kind) {
       contactShadow(at.x, at.z, at.psi || spin, Math.max(0, y - s * 0.45), Math.max(0.28, s * 1.35));
       const yaw = (at.psi || spin) + (reduced ? 0 : (st.time || 0) * 3.2);
+      const thick = Math.max(0.055, s * 0.2);
+      // Keep every pickup face at least coin-sized toward the camera.
+      // A flat horizontal plate (the old star and blossom) read as empty
+      // road from the runner's camera once the level stepped the loot.
       if (kind === "star") {
-        push(at.x, y, at.z, s * 1.35, s * 0.16, s * 1.35, 0, [1, 0.86, 0.28], 0.14, 0.9, yaw, 0.7, 0.6, 5);
-        push(at.x, y, at.z, s * 0.5, s * 0.2, s * 0.5, 0, [1, 0.96, 0.6], 0.12, 0.95, yaw, 0.3, 0.8, 5);
+        const face = s * 1.55;
+        for (const turn of [-Math.PI / 3, 0, Math.PI / 3]) {
+          push(at.x, y, at.z, face, face, thick, 0, [1, 0.86, 0.28], 0.14, 0.9,
+            yaw + turn, 0.7, 0.6, 5);
+        }
+        push(at.x, y, at.z, s * 0.8, s * 0.8, s * 0.8, 1, [1, 0.96, 0.6], 0.12, 0.95,
+          yaw, 0.3, 0.8, 5);
       } else if (kind === "gem") {
-        push(at.x, y, at.z, s * 0.9, s * 1.35, s * 0.28, 0, [0.45, 0.82, 1], 0.12, 0.9, yaw, 0.55, 0.7, 5);
+        push(at.x, y, at.z, s * 1.45, s * 1.85, s * 0.32, 0, [0.45, 0.82, 1], 0.12, 0.9, yaw, 0.55, 0.7, 5);
       } else if (kind === "blossom") {
-        push(at.x, y, at.z, s * 1.25, s * 0.16, s * 1.25, 0, [1, 0.55, 0.75], 0.22, 0.7, yaw, 0.2, 0.4, 5);
-        push(at.x, y, at.z, s * 0.4, s * 0.2, s * 0.4, 0, [1, 0.92, 0.45], 0.16, 0.9, yaw, 0.2, 0.5, 5);
+        const rx = -Math.cos(at.psi || 0);
+        const rz = Math.sin(at.psi || 0);
+        const off = s * 0.36;
+        for (const [dx, dy] of [[off, 0], [-off, 0], [0, off], [0, -off]]) {
+          push(at.x + rx * dx, y + dy, at.z + rz * dx, s * 0.95, s * 0.95, s * 0.3,
+            1, [1, 0.55, 0.75], 0.22, 0.7, yaw, 0.2, 0.4, 5);
+        }
+        push(at.x, y, at.z, s * 0.7, s * 0.7, s * 0.7, 1, [1, 0.92, 0.45], 0.16, 0.9,
+          yaw, 0.2, 0.5, 5);
       } else if (kind === "apple") {
-        push(at.x, y, at.z, s * 1.15, s * 1.2, s * 0.28, 0, [0.95, 0.32, 0.38], 0.28, 0.55, yaw, 0.15, 0.3, 5);
-        push(at.x, y + s * 0.55, at.z, 0.06, 0.16, 0.06, 0, [0.35, 0.62, 0.28], 0.4, 0.1, yaw);
+        push(at.x, y, at.z, s * 1.35, s * 1.5, s * 0.32, 0, [0.95, 0.32, 0.38], 0.28, 0.55, yaw, 0.15, 0.3, 5);
+        push(at.x, y + s * 0.7, at.z, 0.06, 0.16, 0.06, 0, [0.35, 0.62, 0.28], 0.4, 0.1, yaw);
       } else {
         // A thin box yawed about Y. A marched coin was too heavy on SwiftShader.
         const diam = Math.max(0.62, s * 2.15);
-        const thick = Math.max(0.055, s * 0.2);
         push(at.x, y, at.z, diam, diam, thick, 0, [1.0, 0.8, 0.2], 0.16, 0.72, yaw, 0.82, 0.85, 5);
       }
     }
