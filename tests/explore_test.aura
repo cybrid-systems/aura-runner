@@ -54,12 +54,19 @@
 (define sent-blocked (explore-pump! parents 99 4))
 (expect "backpressure-blocks-when-full" (= sent-blocked 0))
 
-; Cooperative drain until all 4 finish.
-(let loop ((i 0))
-  (explore-step!)
-  (if (and (< i 80) (> (hash-ref (explore-stats) "in-flight" 0) 0))
-    (loop (+ i 1))
-    #t))
+; Cooperative drain until all 4 finish, or until the wall-clock
+; deadline. A fixed step count (81 steps, about 110 ms idle) ran out
+; under CPU load, where the 4 fiber jobs take longer than that, and
+; failed "all-completed" (#201). The assertions below are unchanged: if
+; the jobs really do not finish within the deadline they still fail.
+(define EXPLORE-DRAIN-TIMEOUT-MS 5000)
+(let ((deadline (+ (monotonic-ms) EXPLORE-DRAIN-TIMEOUT-MS)))
+  (let loop ()
+    (explore-step!)
+    (if (and (> (hash-ref (explore-stats) "in-flight" 0) 0)
+             (< (monotonic-ms) deadline))
+      (loop)
+      #t)))
 
 (define st (explore-stats))
 (expect "all-completed" (= (hash-ref st "completed" 0) 4))

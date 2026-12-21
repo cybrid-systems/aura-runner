@@ -553,18 +553,30 @@
               "reachable" auto
               "safe" 0.0)))))
 
+; Read a key strict-rules requires. A missing key still raises (no
+; default, nothing swallowed), but the error now names the key, the type
+; of rules and every key rules actually has, so an intermittent
+; `key "forgive" not found` from play-review can be pinned down (#202).
+(define (strict-rule-ref rules key)
+  (if (and (hash? rules) (hash-has-key? rules key))
+    (hash-ref rules key)
+    (error (string-append "strict-rules: key " key " not found; rules type="
+                          (format "~a" (type-of rules))
+                          "; rules keys="
+                          (if (hash? rules) (format "~s" (hash-keys rules)) "n/a")))))
+
 ; The playing run stumbles and continues. The gate still has to fail a
 ; phrase the autopilot cannot finish, so the check uses strict rules.
 (define (strict-rules rules)
-  (hash "g" (hash-ref rules "g")
-        "jump" (hash-ref rules "jump")
-        "speed" (hash-ref rules "speed")
-        "slide" (hash-ref rules "slide")
-        "coyote" (hash-ref rules "coyote")
-        "forgive" (hash-ref rules "forgive")
-        "ph" (hash-ref rules "ph")
-        "pw" (hash-ref rules "pw")
-        "sh" (hash-ref rules "sh")
+  (hash "g" (strict-rule-ref rules "g")
+        "jump" (strict-rule-ref rules "jump")
+        "speed" (strict-rule-ref rules "speed")
+        "slide" (strict-rule-ref rules "slide")
+        "coyote" (strict-rule-ref rules "coyote")
+        "forgive" (strict-rule-ref rules "forgive")
+        "ph" (strict-rule-ref rules "ph")
+        "pw" (strict-rule-ref rules "pw")
+        "sh" (strict-rule-ref rules "sh")
         "air" (hash-ref rules "air" 0.0)
         "magnet" (hash-ref rules "magnet" 0.0)
         "pickup-pad" (hash-ref rules "pickup-pad" 0.10)

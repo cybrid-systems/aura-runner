@@ -1,0 +1,49 @@
+; strict-rules copies every feel key a complete rules table has, and a
+; missing required key still raises. The error names the key, the type of
+; rules and the keys rules actually has, so an intermittent
+; key "forgive" not found can be pinned down (#202).
+(require "lib/gen")
+(require "std/string" all:)
+
+(define (expect name ok)
+  (if ok
+    #t
+    (begin
+      (display "FAIL ") (display name) (newline)
+      (error (string-append "FAIL " name)))))
+
+(define (has? s part)
+  (and (string? s) (>= (string-find s part) 0)))
+
+; Returns the error text when thunk raises, or #f when it returns.
+(define (raised-text thunk)
+  (try (begin (thunk) #f) (catch (e) (if (string? e) e "<non-string error>"))))
+
+(define full (feel-rules 0))
+(define strict (strict-rules full))
+(expect "complete-keeps-forgive" (= (hash-ref strict "forgive") (hash-ref full "forgive")))
+(expect "complete-keeps-coyote" (= (hash-ref strict "coyote") (hash-ref full "coyote")))
+(expect "complete-is-strict" (hash-ref strict "strict" #f))
+
+(define no-forgive (hash "g" (hash-ref full "g")
+                        "jump" (hash-ref full "jump")
+                        "speed" (hash-ref full "speed")
+                        "slide" (hash-ref full "slide")
+                        "coyote" (hash-ref full "coyote")
+                        "ph" (hash-ref full "ph")
+                        "pw" (hash-ref full "pw")
+                        "sh" (hash-ref full "sh")))
+(define miss (raised-text (lambda () (strict-rules no-forgive))))
+(expect "missing-forgive-raises" (string? miss))
+(expect "missing-forgive-names-key" (has? miss "key forgive not found"))
+(expect "missing-forgive-reports-type" (has? miss "rules type=Hash"))
+(expect "missing-forgive-lists-keys" (and (has? miss "rules keys=") (has? miss "coyote")))
+(define miss-keys (substring miss (string-find miss "rules keys=") (string-length miss)))
+(expect "missing-forgive-not-among-keys" (not (has? miss-keys "forgive")))
+
+
+(define not-hash (raised-text (lambda () (strict-rules (list 1 2)))))
+(expect "non-hash-raises" (string? not-hash))
+(expect "non-hash-reports-type" (has? not-hash "rules type=Pair"))
+
+(display "strict-rules-diag-test ok") (newline)
