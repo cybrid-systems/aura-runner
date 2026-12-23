@@ -10,12 +10,6 @@ jobs:
     runs-on: ubuntu-latest
     container:
       image: ghcr.io/cybrid-systems/aura-ci@sha256:66392ce2a5f24668fb923d1c900c545435f6b453f3df585dc4668402c07042d5
-    # The pinned nightly's adaptive JIT intermittently miscompiles hot
-    # string/parse loops (parse-sym can return "" and music-emit truncates
-    # strings), making chain/coins/road/music tests fail at random. Keep the
-    # deterministic interpreter fallback for the core test gate.
-    env:
-      AURA_JIT_ADAPTIVE: "0"
     steps:
       - uses: actions/checkout@v4
       - name: Orchestra baseline drift (#13)
