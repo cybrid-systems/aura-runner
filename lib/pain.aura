@@ -403,6 +403,12 @@
 (define (pain-pains st)
   (hash-ref st "pains" (list)))
 
+(define (pain-corpus-add st entry)
+  (if (or (not (hash? st)) (not (hash? entry)))
+    st
+    (hash-set st "corpus"
+              (pain-append-cap (hash-ref st "corpus" (list)) entry PAIN-CORPUS-CAP))))
+
 (define (pain-corpus st)
   (hash-ref st "corpus" (list)))
 

@@ -6,6 +6,7 @@
 ; channels do not preserve hash contents across boundaries.
 (require "lib/edsl")
 (require "lib/archive")
+(require "lib/motif-duel")
 
 (define explore-cap 6)
 (define explore-workers 0)
@@ -18,6 +19,10 @@
 (define explore-offload-on #f)
 (define explore-taken 0)
 (define explore-fiber-ready 0)
+(define explore-duel-dispatched 0)
+(define explore-duel-completed 0)
+(define explore-duel-taken 0)
+(define explore-duel-pool (list))
 
 (define explore-req-ch #f)
 (define explore-res-ch #f)
@@ -53,10 +58,15 @@
         "dropped" explore-dropped
         "taken" explore-taken
         "fiber-ready" explore-fiber-ready
+        "duel-dispatched" explore-duel-dispatched
+        "duel-completed" explore-duel-completed
+        "duel-queued" (length explore-duel-pool)
+        "duel-taken" explore-duel-taken
         "offload" explore-offload-on))
 
 (define (explore-reset!)
   (set! explore-pool (list))
+  (set! explore-duel-pool (list))
   (set! explore-in-flight 0)
   (set! explore-gen (+ explore-gen 1))
   #t)
@@ -170,13 +180,47 @@
       (catch (e)
         (list gen 0 0.0 0.0 0.0 "" mode)))))
 
+; Builder/Critic duel job inside the same worker fiber. Job payloads are
+; flat lists of strings/numbers. Results stay flat too.
+(define (duel-eval-job job)
+  (let ((kind (car job))
+        (gen (list-ref job 1)))
+    (cond
+      ((string=? kind "duel-build")
+       (let ((seed (list-ref job 2))
+             (pain-kind (list-ref job 3))
+             (pain-form (list-ref job 4))
+             (motif-form (list-ref job 5))
+             (band (list-ref job 6)))
+         (try
+           (let ((form (duel-build-form seed pain-kind pain-form motif-form band)))
+             (duel-build-pack gen form pain-kind motif-form))
+           (catch (e)
+             (duel-build-pack gen "" pain-kind motif-form)))))
+      ((string=? kind "duel-critic")
+       (let ((seed (list-ref job 2))
+             (form (list-ref job 3))
+             (band (list-ref job 4)))
+         (try
+           (duel-critic-pack gen (duel-critic form seed band))
+           (catch (e)
+             (duel-critic-pack gen (hash "ok" #f "spare" 0.0
+                                         "hint" "The run could not finish this stretch."
+                                         "skeleton" ""
+                                         "risk-auto" 0 "risk-dare" 0 "risk-diff" 0.0
+                                         "form" form))))))
+      (else (list "duel-build" gen "" "" "")))))
+
 (define (explore-worker-loop)
   (channel:send explore-ready-ch 1)
   (let loop ()
     (let ((job (channel:recv explore-req-ch)))
-      (if (or (not (pair? job)) (< (list-ref job 0) 0))
+      (if (or (not (pair? job))
+              (and (number? (list-ref job 0)) (< (list-ref job 0) 0)))
         #t
-        (let ((res (explore-eval-job job)))
+        (let ((res (if (string? (car job))
+                     (duel-eval-job job)
+                     (explore-eval-job job))))
           (channel:send explore-res-ch res)
           (loop))))))
 
@@ -234,31 +278,56 @@
       #t)))
 
 ; Non-blocking drain of finished fiber results into the sorted ready pool.
+(define (explore-duel-store! m)
+  (let* ((row (if (string=? (list-ref m 0) "duel-critic")
+                (duel-unpack-critic m)
+                (duel-unpack-build m))))
+    (if (hash? row)
+      (begin
+        (set! explore-duel-pool
+              (let ((next (append explore-duel-pool (list row))))
+                (if (> (length next) 16)
+                  (let loop ((ys next) (skip (- (length next) 16)))
+                    (if (<= skip 0) ys (loop (cdr ys) (- skip 1))))
+                  next)))
+        #t)
+      #f)))
+
 (define (explore-drain!)
   (if (not explore-res-ch)
     0
     (let loop ((n 0))
       (let ((m (channel:try-recv explore-res-ch)))
-        (if (and m (pair? m) (>= (length m) 7))
-          (begin
-            (if (> explore-in-flight 0)
-              (set! explore-in-flight (- explore-in-flight 1))
-              #f)
-            (set! explore-completed (+ explore-completed 1))
-            (if (and (= (list-ref m 0) explore-gen)
-                     (= (list-ref m 1) 1)
-                     (> (string-length (list-ref m 5)) 0))
-              (if (explore-insert-row!
-                    (hash "form" (list-ref m 5)
-                          "score" (exact->inexact (list-ref m 2))
-                          "novelty" (exact->inexact (list-ref m 3))
-                          "contrast" (exact->inexact (list-ref m 4))
-                          "source" (list-ref m 6)))
-                (set! explore-fiber-ready (+ explore-fiber-ready 1))
-                #f)
-              #f)
-            (loop (+ n 1)))
-          n)))))
+        (cond
+          ((not m) n)
+          ((and (pair? m) (string? (car m)))
+           (if (> explore-in-flight 0)
+             (set! explore-in-flight (- explore-in-flight 1))
+             #f)
+           (set! explore-completed (+ explore-completed 1))
+           (set! explore-duel-completed (+ explore-duel-completed 1))
+           (explore-duel-store! m)
+           (loop (+ n 1)))
+          ((and (pair? m) (>= (length m) 7))
+           (begin
+             (if (> explore-in-flight 0)
+               (set! explore-in-flight (- explore-in-flight 1))
+               #f)
+             (set! explore-completed (+ explore-completed 1))
+             (if (and (= (list-ref m 0) explore-gen)
+                      (= (list-ref m 1) 1)
+                      (> (string-length (list-ref m 5)) 0))
+               (if (explore-insert-row!
+                     (hash "form" (list-ref m 5)
+                           "score" (exact->inexact (list-ref m 2))
+                           "novelty" (exact->inexact (list-ref m 3))
+                           "contrast" (exact->inexact (list-ref m 4))
+                           "source" (list-ref m 6)))
+                 (set! explore-fiber-ready (+ explore-fiber-ready 1))
+                 #f)
+               #f)
+             (loop (+ n 1))))
+          (else (loop (+ n 1))))))))
 
 ; Dispatch up to count jobs from parent forms while respecting backpressure cap.
 ; Returns number of jobs dispatched (0 when pool is full).
@@ -295,6 +364,28 @@
       (try (fiber:sleep 1) (catch (e) (try (fiber:yield) (catch (e2) #f))))
       (explore-drain!))
     (explore-drain!)))
+
+; Send one duel job through the same bounded pool and backpressure room.
+(define (explore-duel-dispatch! job)
+  (if (or (not explore-running) (<= (explore-room) 0) (not (pair? job)))
+    (begin
+      (set! explore-dropped (+ explore-dropped 1))
+      #f)
+    (begin
+      (channel:send explore-req-ch job)
+      (set! explore-in-flight (+ explore-in-flight 1))
+      (set! explore-dispatched (+ explore-dispatched 1))
+      (set! explore-duel-dispatched (+ explore-duel-dispatched 1))
+      #t)))
+
+(define (explore-duel-take!)
+  (explore-drain!)
+  (if (or (not (pair? explore-duel-pool)) (null? explore-duel-pool))
+    #f
+    (let ((top (car explore-duel-pool)))
+      (set! explore-duel-pool (cdr explore-duel-pool))
+      (set! explore-duel-taken (+ explore-duel-taken 1))
+      top)))
 
 ; Take the highest-scoring ready candidate from the rehearsal pool (O(1)).
 (define (explore-take!)

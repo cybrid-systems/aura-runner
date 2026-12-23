@@ -1,0 +1,209 @@
+; Builder vs Critic natural-pain game for self-discovered motifs (#206).
+; Pure functions: the explore worker fibers only compute; nothing here
+; rebinds, writes files, or calls evo:trial. Every builder phrase is a
+; plain parseable seq; only the normal road gate can put one online.
+(require "lib/sexp")
+(require "lib/gen")
+(require "lib/review")
+(require "lib/motif-mine")
+(require "lib/pain")
+(require "std/string" all:)
+
+(define DUEL-FALLBACK "(seq (ground 10.4) (gate 0.8 0.8) (ground 10.4) (hurdle 0.4 0.65) (ground 4.8))")
+
+(define (duel-round2 x)
+  (/ (floor (+ (* (exact->inexact x) 100.0) 0.5)) 100.0))
+
+(define (duel-clamp v lo hi)
+  (if (< v lo) lo (if (> v hi) hi v)))
+
+(define (duel-num? x) (number? x))
+
+(define (duel-mutate-arg kind ai a seed si)
+  (if (not (number? a))
+    a
+    (let ((rng (motif-legal-range kind ai)))
+      (if (or (not rng)
+              ; lane ids stay whole 0/1/2
+              (and (string=? kind "block") (= ai 1))
+              (and (string=? kind "coin-lane") (= ai 1))
+              (and (string=? kind "flyer") (= ai 2)))
+        a
+        (let* ((lo (car rng))
+               (hi (car (cdr rng)))
+               (span (- hi lo))
+               (step (* (- (modulo (+ seed si (* ai 3)) 3) 1) 0.04 span))
+               (v (duel-round2 (duel-clamp (+ (exact->inexact a) step) lo hi))))
+          (if (string=? kind "slope")
+            (if (>= (exact->inexact a) 0.0) (max 0.04 v) (min -0.04 v))
+            v))))))
+
+(define (duel-mutate-spec sp si seed)
+  (let ((kind (car sp)))
+    (let loop ((xs (cdr sp)) (ai 1) (out (list kind)))
+      (if (or (not (pair? xs)) (null? xs))
+        (reverse out)
+        (loop (cdr xs) (+ ai 1)
+              (cons (duel-mutate-arg kind ai (car xs) seed si) out))))))
+
+(define (duel-mutate-specs specs seed pain-kind)
+  (let* ((mutated (let loop ((ss specs) (si 0) (out (list)))
+                    (if (or (not (pair? ss)) (null? ss))
+                      (reverse out)
+                      (loop (cdr ss) (+ si 1)
+                            (cons (duel-mutate-spec (car ss) si (+ seed si)) out)))))
+         (with-change
+           (if (and (string? pain-kind) (string=? pain-kind "monotone")
+                    (< (length mutated) 14))
+             (let ((head (if (pair? mutated) (list (car mutated)) (list)))
+                   (tail (if (pair? mutated) (cdr mutated) (list))))
+               (append head
+                       (list (list "ground" 4.8)
+                             (list "hurdle" 0.42 0.65 "log"))
+                       tail))
+             mutated)))
+    with-change))
+
+(define (duel-safe-form text)
+  (let ((form (if (string? text) (sexp-parse text) #f)))
+    (if (and form (symbols-allowed? form) (specs-of-form form))
+      (string-append "(seq" (specs-src (specs-of-form form)) ")")
+      DUEL-FALLBACK)))
+
+; Deterministic Builder: mutate a pain phrase or a kept motif expansion.
+(define (duel-build-form seed pain-kind pain-form motif-form band)
+  (let* ((s (if (number? seed) (floor (exact->inexact seed)) 0))
+         (prefer (cond
+                   ((and (string? motif-form) (> (string-length motif-form) 0)) motif-form)
+                   ((and (string? pain-form) (> (string-length pain-form) 0)) pain-form)
+                   (else (pattern-form (+ s 1) (modulo s 3) band)))))
+    (let* ((form (sexp-parse prefer))
+           (specs (if form (specs-of-form form) #f)))
+      (if (not specs)
+        DUEL-FALLBACK
+        (duel-safe-form (string-append "(seq"
+                          (specs-src (duel-mutate-specs specs s pain-kind)) ")"))))))
+
+(define (duel-hint-of form rules)
+  (let ((laid (layout-form form rules)))
+    (if (not (hash? laid))
+      (hash "ok" #f "spare" 0.0 "hint" "Keep each move inside the gentle ranges.")
+      (let ((stretch (review-stretch (hash-ref laid "pieces" (list)) rules)))
+        (hash "ok" (and (hash-ref stretch "ok" #f)
+                        (autopilot-clear? (hash-ref laid "pieces" (list)) rules))
+              "spare" (hash-ref stretch "spare" 0.0)
+              "hint" (hash-ref stretch "hint" ""))))))
+
+(define (duel-risk-run pieces rules press)
+  (risk-run pieces rules press))
+
+; Deterministic Critic. Returns a hash with the flat fields the worker
+; packer needs: ok, spare, hint, skeleton, risk auto/dare/diff.
+(define (duel-critic form seed band)
+  (let* ((s (if (number? seed) (floor (exact->inexact seed)) 0))
+         (b (if (number? band) (floor (exact->inexact band)) 0))
+         (rules (feel-rules (max 0 (min 4 b))))
+         (bad-form (duel-safe-form form))
+         (form (if (string=? bad-form DUEL-FALLBACK)
+                 (if (string=? form DUEL-FALLBACK) DUEL-FALLBACK #f)
+                 bad-form))
+         (h (if form (duel-hint-of form rules) (hash "ok" #f "spare" 0.0 "hint" "The run could not finish this stretch.")))
+         (ok (and (hash? h) (hash-ref h "ok" #f)))
+         (spare (if (hash? h) (hash-ref h "spare" 0.0) 0.0))
+         (hint (if (hash? h) (hash-ref h "hint" "") "The run could not finish this stretch."))
+         (skel (if form (motif-skeleton-form form) ""))
+         (auto 0)
+         (dare 0)
+         (diff 0.0))
+    (if (not ok)
+      (hash "ok" #f "spare" spare "hint" hint "skeleton" skel
+            "risk-auto" 0 "risk-dare" 0 "risk-diff" 0.0
+            "form" (if form form ""))
+      (let* ((laid (risk-laid (+ s 1) (max 0 (min 4 b)) (modulo s 5) #t #f))
+             (pieces (if (hash? laid) (hash-ref laid "pieces" (list)) (list)))
+             (ra (if (pair? pieces) (risk-run pieces rules autopilot-press) (list 1 0 0)))
+             (rd (if (pair? pieces) (risk-run pieces rules daring-press) (list 1 0 0)))
+             (taken-a (if (number? (car (cdr ra))) (car (cdr ra)) 0))
+             (taken-d (if (number? (car (cdr rd))) (car (cdr rd)) 0)))
+        (hash "ok" #t "spare" spare "hint" hint "skeleton" skel
+              "risk-auto" taken-a "risk-dare" taken-d
+              "risk-diff" (exact->inexact (- (max taken-a taken-d) (min taken-a taken-d)))
+              "form" form)))))
+
+; Pack a critic row into the flat worker result list (strings + numbers).
+(define (duel-critic-pack gen row)
+  (list "duel-critic" gen (if (hash-ref row "ok" #f) 1 0)
+        (exact->inexact (hash-ref row "spare" 0.0))
+        (hash-ref row "hint" "")
+        (hash-ref row "skeleton" "")
+        (hash-ref row "risk-auto" 0)
+        (hash-ref row "risk-dare" 0)
+        (exact->inexact (hash-ref row "risk-diff" 0.0))
+        (hash-ref row "form" "")))
+
+(define (duel-unpack-critic m)
+  (if (or (not (pair? m)) (< (length m) 10))
+    #f
+    (hash "kind" "duel-critic"
+          "gen" (list-ref m 1)
+          "ok" (= (list-ref m 2) 1)
+          "spare" (list-ref m 3)
+          "hint" (list-ref m 4)
+          "skeleton" (list-ref m 5)
+          "risk-auto" (list-ref m 6)
+          "risk-dare" (list-ref m 7)
+          "risk-diff" (list-ref m 8)
+          "form" (list-ref m 9))))
+
+(define (duel-build-pack gen form pain-kind motif)
+  (list "duel-build" gen form pain-kind motif))
+
+(define (duel-unpack-build m)
+  (if (or (not (pair? m)) (< (length m) 5))
+    #f
+    (hash "kind" "duel-build"
+          "gen" (list-ref m 1)
+          "form" (list-ref m 2)
+          "pain-kind" (list-ref m 3)
+          "motif" (list-ref m 4))))
+
+; Critic outcome -> pain row(s) / success corpus entry.
+;   impossible (ok=0)        -> hurt-combo pain, source "duel"
+;   passable + tight/big diff -> success corpus + challenge difficulty
+;   passable + roomy/simple  -> monotone pain
+(define (duel-outcome row ctx)
+  (if (not (hash? row))
+    #f
+    (let* ((ok (hash-ref row "ok" #f))
+           (form (hash-ref row "form" ""))
+           (spare (exact->inexact (hash-ref row "spare" 0.0)))
+           (diff (exact->inexact (hash-ref row "risk-diff" 0.0)))
+           (skel (hash-ref row "skeleton" ""))
+           (tight (< spare 0.8))
+           (roomy (>= spare 2.0))
+           (simple (< (string-length skel) 60)))
+      (cond
+        ((not ok)
+         (hash "outcome" "impossible"
+               "pain" (pain-pain-row (pain-blank) "hurt-combo" skel (list form) ctx 1
+                                     0.0 1.0 1.0 "duel")
+               "corpus" #f))
+        ((and (or tight (> diff 1.0)) ok)
+         (hash "outcome" "challenge"
+               "pain" #f
+               "corpus" (hash "form" form "ctx" ctx "difficulty" "challenge")))
+        ((and ok roomy simple)
+         (hash "outcome" "monotone"
+               "pain" (pain-pain-row (pain-blank) "monotone" skel (list form) ctx 1
+                                     0.0 0.0 0.0 "duel")
+               "corpus" (hash "form" form "ctx" ctx "difficulty" "easy")))
+        (else
+         (hash "outcome" "sample"
+               "pain" #f
+               "corpus" (hash "form" form "ctx" ctx "difficulty" "normal")))))))
+
+(define (duel-outcome-text row)
+  (let ((o (duel-outcome row (hash "band" 0 "origin" "duel" "biome" "garden" "speed" 8.0))))
+    (if (hash? o) (hash-ref o "outcome" "") "")))
+
+(void)

@@ -1,0 +1,94 @@
+; #206: Builder/Critic natural-pain duel jobs, parseable phrases, critic
+; verdicts, reproducible seeds, outcome mapping and explore-pool backpressure.
+(require "lib/sexp")
+(require "lib/motif-duel")
+(require "lib/explore")
+(require "lib/pain")
+(require "std/string" all:)
+
+(define (expect name ok)
+  (if ok
+    #t
+    (begin
+      (display "FAIL ")
+      (display name)
+      (newline)
+      (error (string-append "motif-duel: " name)))))
+
+; 1. Builder phrases parse and use allowed symbols; same seed is identical.
+(define base "(seq (ground 10.4) (hurdle 0.4 0.6 log) (ground 10.4))")
+(define motif-form "(seq (ground 10.4) (gate 0.84 0.85 ribbon) (ground 10.4))")
+(expect "build-allowed-hurt"
+  (let ((f (duel-build-form 7 "hurt-combo" base "" 0)))
+    (and (sexp-parse f) (symbols-allowed? (sexp-parse f)))))
+(expect "build-allowed-trap"
+  (let ((f (duel-build-form 11 "dead-trap" base "" 1)))
+    (and (sexp-parse f) (symbols-allowed? (sexp-parse f)))))
+(expect "build-allowed-monotone"
+  (let ((f (duel-build-form 13 "monotone" base motif-form 2)))
+    (and (sexp-parse f) (symbols-allowed? (sexp-parse f)))))
+(expect "build-reproducible"
+  (string=? (duel-build-form 23 "hurt-combo" base motif-form 0)
+            (duel-build-form 23 "hurt-combo" base motif-form 0)))
+
+; 2. Critic fails an impossible gap and passes the flat fallback phrase.
+(define bad (duel-critic "(seq (ground 4) (gap 5.5) (ground 4))" 3 0))
+(expect "critic-fail-impossible" (not (hash-ref bad "ok" #f)))
+(define good (duel-critic DUEL-FALLBACK 3 0))
+(expect "critic-pass-fallback" (hash-ref good "ok" #f))
+(expect "critic-spare-number" (number? (hash-ref good "spare" 0.0)))
+(expect "critic-hint-string" (string? (hash-ref good "hint" "")))
+(expect "critic-reproducible"
+  (string=? (hash-ref (duel-critic DUEL-FALLBACK 3 0) "skeleton" "")
+            (hash-ref good "skeleton" "")))
+
+; 3. Outcome mapping: impossible -> duel hurt-combo; pass -> corpus/challenge.
+(define ctx (hash "band" 0 "origin" "duel" "biome" "garden" "speed" 8.0))
+(define o-bad (duel-outcome bad ctx))
+(expect "outcome-impossible" (string=? (hash-ref o-bad "outcome" "") "impossible"))
+(define p-bad (hash-ref o-bad "pain" #f))
+(expect "outcome-duel-pain"
+  (and (hash? p-bad)
+       (string=? (hash-ref p-bad "kind" "") "hurt-combo")
+       (string=? (hash-ref p-bad "source" "") "duel")))
+(define o-good (duel-outcome good ctx))
+(expect "outcome-good-corpus" (hash? (hash-ref o-good "corpus" #f)))
+
+; 4. Explore pool carries duel jobs with the same cap and dropped counter.
+(expect "explore-start" (explore-start! 2 4))
+(define dropped0 (hash-ref (explore-stats) "dropped" 0))
+(define sent
+  (let loop ((i 0) (n 0))
+    (if (>= i 6)
+      n
+      (loop (+ i 1)
+            (if (explore-duel-dispatch!
+                  (list "duel-build" i (+ 1 i) "hurt-combo" base "" 0))
+              (+ n 1)
+              n)))))
+(expect "duel-pump-up-to-cap" (= sent 4))
+(expect "duel-backpressure-dropped"
+  (= (hash-ref (explore-stats) "dropped" 0) (+ dropped0 2)))
+(expect "duel-room-zero" (= (explore-room) 0))
+
+; Drain all four lightweight builder jobs.
+(define deadline (+ (monotonic-ms) 5000))
+(let loop ()
+  (explore-step!)
+  (if (and (> (hash-ref (explore-stats) "in-flight" 0) 0)
+           (< (monotonic-ms) deadline))
+    (loop)
+    #t))
+(define st (explore-stats))
+(expect "duel-completed" (= (hash-ref st "duel-completed" 0) 4))
+(expect "duel-inflight-zero" (= (hash-ref st "in-flight" 0) 0))
+(define taken (explore-duel-take!))
+(expect "duel-take-build"
+  (and (hash? taken)
+       (string=? (hash-ref taken "kind" "") "duel-build")
+       (string? (hash-ref taken "form" ""))))
+(expect "explore-stop" (explore-stop!))
+
+(display "motif-duel-test ok")
+(newline)
+(void)
