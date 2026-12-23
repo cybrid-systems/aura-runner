@@ -361,21 +361,28 @@
       acc
       (loop (cdr ys) (string-append acc " " (music-int (car ys)))))))
 
+; Chunked so no string-append call has more than 16 arguments: Aura
+; nightlies before #6200 truncated JIT prim calls above 32 args.
 (define (music-emit id key mode tempo chords motif tone cut atk rel pad pcut patk prel kick snare hat swing layers gain)
   (string-append
-    "(tune " id
-    " (key " key " " mode ")"
-    " (tempo " (music-int tempo) ")"
-    " (chords" (music-join-syms chords) ")"
-    " (motif" (music-join-nums motif) ")"
-    " (tone " tone " " (music-int (floor (+ cut 0.5))) " " (music-2 atk) " " (music-2 rel) ")"
-    " (pad " pad " " (music-int (floor (+ pcut 0.5))) " " (music-2 patk) " " (music-2 prel) ")"
-    " (kick" (music-join-nums kick) ")"
-    " (snare" (music-join-nums snare) ")"
-    " (hat" (music-join-nums hat) ")"
-    " (swing " (music-2 swing) ")"
-    " (layers " (music-int layers) ")"
-    " (gain " (music-2 gain) "))"))
+    (string-append
+      "(tune " id
+      " (key " key " " mode ")"
+      " (tempo " (music-int tempo) ")")
+    (string-append
+      " (chords" (music-join-syms chords) ")"
+      " (motif" (music-join-nums motif) ")")
+    (string-append
+      " (tone " tone " " (music-int (floor (+ cut 0.5))) " " (music-2 atk) " " (music-2 rel) ")"
+      " (pad " pad " " (music-int (floor (+ pcut 0.5))) " " (music-2 patk) " " (music-2 prel) ")")
+    (string-append
+      " (kick" (music-join-nums kick) ")"
+      " (snare" (music-join-nums snare) ")"
+      " (hat" (music-join-nums hat) ")")
+    (string-append
+      " (swing " (music-2 swing) ")"
+      " (layers " (music-int layers) ")"
+      " (gain " (music-2 gain) "))")))
 
 (define (music-rotate xs k)
   (if (or (not (pair? xs)) (null? xs) (<= k 0))
