@@ -1239,6 +1239,82 @@ html[data-wish="live"] #wish-fab .wish-dot {
 }
 #thing-hud[data-busy="1"]::before { content: "✦ "; color: var(--accent-strong); }
 
+/* Self-discovered motif ledger (#207) */
+.motif-ledger {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.motif-empty {
+  margin: 0;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+.motif-row {
+  padding: 8px 9px;
+  border-radius: 10px;
+  background: rgba(6, 10, 18, 0.42);
+  border: 1px solid var(--glass-border);
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.motif-row.active {
+  border-color: var(--accent-strong);
+  box-shadow: 0 0 0 1px rgba(245, 166, 75, 0.35);
+}
+.motif-row-head {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.motif-name { font-size: 12px; font-weight: 800; color: var(--text); }
+.motif-state {
+  font-size: 10px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--text-muted);
+}
+.motif-meta {
+  margin-left: auto;
+  font-family: var(--mono);
+  font-size: 10px;
+  color: var(--accent-strong);
+}
+.motif-src {
+  margin: 0;
+  padding: 6px 7px;
+  border-radius: 8px;
+  background: rgba(0, 0, 0, 0.28);
+  font-family: var(--mono);
+  font-size: 10px;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  word-break: break-all;
+  user-select: text;
+}
+.motif-prov {
+  margin: 0;
+  font-size: 10px;
+  color: var(--text-muted);
+  word-break: break-word;
+}
+.motif-actions { display: flex; gap: 6px; }
+.motif-pin, .motif-ban {
+  padding: 3px 9px;
+  border-radius: 999px;
+  border: 1px solid var(--glass-border);
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--text);
+  font: inherit;
+  font-size: 11px;
+  font-weight: 700;
+  cursor: pointer;
+}
+.motif-pin:hover, .motif-ban:hover { background: var(--glass-surface-hover); }
+
 #notes {
   padding: 12px;
   border-radius: 14px;
@@ -1407,4 +1483,4 @@ html[data-motion="reduce"] #score.pop,
 html[data-motion="reduce"] #mult.pop,
 html[data-motion="reduce"] #pace.pop,
 html[data-motion="reduce"] #gain.float,
-html[data-motion="reduce"] .plus-one { animation: none; }
+html[data-motion="reduce"] .plus-one, html[data-motion="reduce"] #evo.motif-cue { animation: none; }

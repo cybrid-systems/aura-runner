@@ -61,6 +61,17 @@ async function readUntil(io, pred, limit = 80) {
   throw new Error("no match " + JSON.stringify(got.slice(-6)));
 }
 
+function freePort() {
+  return new Promise((resolve, reject) => {
+    const s = net.createServer();
+    s.on("error", reject);
+    s.listen(0, "127.0.0.1", () => {
+      const port = s.address().port;
+      s.close(() => resolve(port));
+    });
+  });
+}
+
 async function bootCore(outFile, portNum, extraEnv = {}) {
   const env = {
     ...process.env,
@@ -114,10 +125,19 @@ const outFile = path.join(tmpDir, "motifs-learned.aura");
 try {
   // 1. Fresh empty library boots, emits valid source, no learned chunk.
   fs.writeFileSync(outFile, `${header} (list))\n`, "utf8");
-  const c0 = await bootCore(outFile, 18786);
+  const c0 = await bootCore(outFile, await freePort());
   try {
     c0.io.send({ op: "hello", seed: 42, evolver: 1 });
-    const msgs = await readUntil(c0.io, (m) => m.op === "persist-motifs");
+    const msgs = [];
+    for (let i = 0; i < 80; i++) {
+      const m = await c0.io.next(25000);
+      msgs.push(m);
+      if (m.op === "persist-motifs") break;
+      if (m.op === "state") {
+        c0.io.send({ op: "tick", dt: 50, jump: 0, slide: 0, lane: 0 });
+        await new Promise((r) => setTimeout(r, 15));
+      }
+    }
     const p0 = msgs.find((m) => m.op === "persist-motifs");
     if (!p0 || !p0.source.startsWith("; Auto-generated learned motifs")
         || !p0.source.includes("(define motifs-learned-forms")) {
@@ -131,7 +151,7 @@ try {
 
   // 2. Persisted motif reloads, reports in motifs op, persists, and lays a learned chunk.
   fs.writeFileSync(outFile, sourceText, "utf8");
-  const c1 = await bootCore(outFile, 18787);
+  const c1 = await bootCore(outFile, await freePort());
   try {
     c1.io.send({ op: "hello", seed: 42, evolver: 1 });
     c1.io.send({ op: "motifs" });
@@ -191,7 +211,7 @@ try {
   }
 
   // 2c. Banned state survives restart and stops learned generation; unban restores.
-  const c2 = await bootCore(outFile, 18788);
+  const c2 = await bootCore(outFile, await freePort());
   try {
     c2.io.send({ op: "hello", seed: 42, evolver: 1 });
     c2.io.send({ op: "motifs" });

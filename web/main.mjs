@@ -39,6 +39,7 @@ import { betterDaily, noteStreak, pageSeed, readDaily, readStreak, shareDaily, u
 import { jobLabel, jobProgress, missionsFor, tierWord } from "./missions.mjs";
 import { addDust, buyTrail, grantDust, readMeta, saveMeta, trailLook, TRAILS } from "./meta.mjs";
 import { formatPerf, heapNow, summarize, watchLongTasks } from "./perf.mjs";
+import { installMotifHud } from "./motifhud.mjs";
 
 // The shared kernel is optional. Until it loads, and whenever it
 // refuses a step, web/sim.mjs runs its JavaScript twin.
@@ -1080,6 +1081,7 @@ function chunkThing(raw) {
 }
 
 function addChunk(msg) {
+  motifHud.noteChunk(msg);
   if (typeof msg.x1 === "number" && msg.x1 > roadEnd) roadEnd = msg.x1;
   if (seenChunks.has(msg.id)) return;
   seenChunks.add(msg.id);
@@ -1224,6 +1226,7 @@ function resetLocal() {
     evoEl.textContent = "";
     evoEl.classList.remove("show");
   }
+  if (motifHud) motifHud.reset();
   feltSpeed = rules.speed;
   comboEl.hidden = true;
   comboEl.classList.remove("hot");
@@ -2063,6 +2066,8 @@ function connect() {
       });
     } else if (msg.op === "chunk") {
       addChunk(msg);
+    } else if (msg.op === "motifs") {
+      motifHud.setItems(Array.isArray(msg.items) ? msg.items : []);
     } else if (msg.op === "state") {
       liveStateAt[liveStateN % liveStateAt.length] = performance.now();
       liveStateN += 1;
@@ -2944,6 +2949,7 @@ function frame(now) {
       const relocated = Math.abs(player[0] - preX) > 0.75;
       if (ev0 === "oops" || ev0 === "bump" || jumped || landed || relocated) present.snap(poseFrom(player), pieces);
       else present.commit(poseFrom(player));
+      motifHud.maybeCue(player[0]);
       const wasWard = wardReady;
       const ward = wardStep(wardReady, wardLeft, ev0, DT);
       wardReady = ward.ready;
@@ -4181,6 +4187,14 @@ const pauseMetaEl = document.getElementById("pause-meta");
 const debugDrawerEl = document.getElementById("debug-drawer");
 const debugOpenBtn = document.getElementById("debug-open");
 const debugCloseBtn = document.getElementById("debug-close");
+const motifHud = installMotifHud({
+  doc: document,
+  lang: LANG,
+  params,
+  reduced: () => reduced,
+  send: (obj) => { if (ws && ws.readyState === 1) ws.send(JSON.stringify(obj)); },
+  onShow: (holdMs) => { bannerUntil = performance.now() + holdMs; },
+});
 const wishFab = document.getElementById("wish-fab");
 const wishPopover = document.getElementById("wish-popover");
 const wishClose = document.getElementById("wish-close");
@@ -4210,6 +4224,7 @@ function localizeChrome() {
   setText("debug-title", "监控与调试", "Monitor & Debug");
   setText("debug-perf-title", "性能监控", "Performance");
   setText("debug-evo-title", "进化与试跑状态", "Evolution & Trial");
+  setText("debug-motif-title", "自发现抽象", "Self-Discovered Motifs");
   setText("wish-fab-label", "许愿", "Wish");
   setText("wish-pop-title", "许愿 · 世界进化", "Wish · Evolve World");
   setText("wish-send", "发送", "Send");
@@ -4288,6 +4303,8 @@ function setDebugOpen(next) {
       paintNotes();
       if (badgeEl) badgeEl.setAttribute("aria-expanded", "true");
     }
+    if (ws && ws.readyState === 1) ws.send(JSON.stringify({ op: "motifs" }));
+    motifHud.render();
     paintStats();
   }
 }

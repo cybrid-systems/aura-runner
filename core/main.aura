@@ -194,25 +194,32 @@
 (define motif-learn-on #f)
 (define learn-ready #f)
 (define (ensure-learn!)
-  (if learn-ready
-    #t
+  (if (not learn-ready)
     (begin
       (require "lib/pain")
       (require "lib/motif-mine")
       (require "lib/motif-mdl")
       (require "lib/motif-duel")
-      (set! learn-ready #t)
-      (if (not motif-lib-loaded)
-        (let* ((custom (let ((v (try (getenv "LUMEN_MOTIFS_FILE") (catch (e) ""))))
-                         (if (and (string? v) (> (string-length v) 0)) v "")))
-               (forms (if (> (string-length custom) 0)
-                        (try (motif-forms-of-source (read-file custom)) (catch (e) (list)))
-                        motifs-learned-forms)))
-          (set! motif-lib (try (motif-valid-learned forms) (catch (e) (list))))
-          (set! motifs-src-now (motif-lib-source motif-lib))
-          (set! motifs-live-sent (if hot-loaded motifs-src-now ""))
-          (set! motif-lib-loaded #t))
-        #f)
+      (set! learn-ready #t))
+    #f)
+  #t)
+
+; Load and validate the persisted motif library. Kept out of the hello
+; path: layout-form inside on-hello hit an intermittent Aura pair error;
+; the idle window runs the same call reliably after the state is on wire.
+(define (motif-lib-load!)
+  (if motif-lib-loaded
+    #f
+    (let* ((custom (let ((v (try (getenv "LUMEN_MOTIFS_FILE") (catch (e) ""))))
+                     (if (and (string? v) (> (string-length v) 0)) v "")))
+           (forms (if (> (string-length custom) 0)
+                    (try (motif-forms-of-source (read-file custom)) (catch (e) (list)))
+                    motifs-learned-forms)))
+      (set! motif-lib (try (motif-valid-learned forms) (catch (e) (list))))
+      (set! motifs-src-now (motif-lib-source motif-lib))
+      (set! motifs-live-sent (if hot-loaded motifs-src-now ""))
+      (set! motif-lib-loaded #t)
+      (set! motif-public-dirty #t)
       #t)))
 (define pain-st #f)
 (define pain-pending (list))
@@ -428,6 +435,7 @@
     (if (not (ensure-learn!))
       #f
       (begin
+        (if (not motif-lib-loaded) (motif-lib-load!) #f)
         (let ((forms (motif-corpus-forms)))
           (if (and (or (not (hash? motif-miner))
                        (hash-ref motif-miner "done" #f))
@@ -3499,15 +3507,19 @@
         "banner" banner-text "banner-gain" banner-gain))
 
 (define (chunk-msg c)
-  (hash "op" "chunk"
-        "id" (hash-ref c "id")
-        "x0" (hash-ref c "x0")
-        "x1" (hash-ref c "x1")
-        "band" (hash-ref c "band")
-        "origin" (hash-ref c "origin")
-        "hue" (hash-ref c "hue")
-        "thing" (hash-ref c "thing" #f)
-        "pieces" (hash-ref c "pieces")))
+  (let ((m (hash "op" "chunk"
+                 "id" (hash-ref c "id")
+                 "x0" (hash-ref c "x0")
+                 "x1" (hash-ref c "x1")
+                 "band" (hash-ref c "band")
+                 "origin" (hash-ref c "origin")
+                 "hue" (hash-ref c "hue")
+                 "thing" (hash-ref c "thing" #f)
+                 "pieces" (hash-ref c "pieces"))))
+    (if (and motif-learn-on (string=? (hash-ref c "origin" "") "learned"))
+      (hash-set (hash-set m "motif" (hash-ref c "motif" ""))
+                "motif-reuse" (hash-ref c "motif-reuse" 0))
+      m)))
 
 ; all? resends every chunk still on the server. A reconnect cannot
 ; rebuild the road from the browser's pruned list alone.
@@ -11156,10 +11168,13 @@
       ((string=? op "persist-motifs-reply") #f)
       ((string=? op "motifs")
        (set! motifs-subscribed #t)
-       (send c (hash "op" "motifs" "items" (motif-public-list motif-lib))))
+       (if motif-lib-loaded
+         (send c (hash "op" "motifs" "items" (motif-public-list motif-lib)))
+         (set! motif-public-dirty #t)))
       ((string=? op "motif-pin")
        (let ((name (hash-ref msg "name" "")))
          (try (ensure-learn!) (catch (e) #f))
+         (try (motif-lib-load!) (catch (e) #f))
          (let ((row (motif-find-by-name motif-lib name)))
            (if (hash? row)
              (begin
@@ -11171,6 +11186,7 @@
       ((string=? op "motif-ban")
        (let ((name (hash-ref msg "name" "")))
          (try (ensure-learn!) (catch (e) #f))
+         (try (motif-lib-load!) (catch (e) #f))
          (let ((row (motif-find-by-name motif-lib name)))
            (if (hash? row)
              (begin
@@ -11182,6 +11198,7 @@
       ((string=? op "motif-unban")
        (let ((name (hash-ref msg "name" "")))
          (try (ensure-learn!) (catch (e) #f))
+         (try (motif-lib-load!) (catch (e) #f))
          (let ((row (motif-find-by-name motif-lib name)))
            (if (hash? row)
              (begin
@@ -11862,6 +11879,17 @@
   (require "lib/explore")
   (require "lib/bundle")
   (require "lib/director")
+  ; Self-discovery modules compile before the port opens when the switch
+  ; is on; runtime require during hello can collide with live fibers.
+  (if (env-on? "LUMEN_MOTIF_LEARN")
+    (try (begin
+           (require "lib/pain")
+           (require "lib/motif-mine")
+           (require "lib/motif-mdl")
+           (require "lib/motif-duel")
+           (set! learn-ready #t))
+         (catch (e) #f))
+    #f)
   ; Bounded multi-fiber rehearsal pool (#197). Spawned before the boot
   ; publish, because a fiber:spawn after it never runs. Idle workers
   ; block on channel:recv; jobs are only dispatched for a live evolver
