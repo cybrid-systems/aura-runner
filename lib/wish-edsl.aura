@@ -42,6 +42,10 @@
     ((string=? biome-id "star-sanctum") TUNE-OW-SANCTUM)
     (else music-home)))
 
+; LLM system prompt for the runner look (core/model-sys "hero").
+(define HERO-EDSL-SYS
+  "You style the runner in Lumen Run. Reply with one short cheerful sentence, then one (hero STYLE [(primary R G B)] [(accent R G B)] [(glow R G B)] [(decor (KIND SCALE INTENSITY R G B) ...)]) s-expression. STYLE is one of lumen, mecha, kitsune, origami, knight, keep. KIND is one of cape, scarf, halo, crown, horns, wings, orbit, trail (at most 4 unique kinds, SCALE 0.5..1.5, INTENSITY 0.2..1.5, channels 0..1, bright primary and glow). No markdown.")
+
 (define WISH-ROUTE-SYS
   "You are the wish router for Lumen Run, a children's 3D endless runner. The player says one free wish in Chinese or English. Decide what the wish means and reply with one short cheerful sentence in the player's language (no parentheses), then one or more s-expressions, one per change, at most 4. Allowed forms:
 (biome ID (label WORD) (sky ZR ZG ZB HR HG HB) (fog FR FG FB AMT) (body BODY) (road R G B) (curb R G B) (ground R G B) (surface SURFACE) (light L) (mood M) (particles KIND DENSITY) (props (PROP DENSITY SCALE) ...) (recipe mix)) for any place, festival, season, weather or visual style (Christmas, Halloween, cyberpunk snowy night, underwater...). ID and WORD are lowercase hyphenated ASCII words that name the theme, never random letters or numbers. BODY is sun, moon, stars, aurora, or none. SURFACE is grass, stone, dust, sand, ice, cloud, lava, reef, or plank. KIND is fireflies, stardust, snow, embers, rain, sparkles, or none. PROP is tree, tower, arch, crystal, rock, coral, ring, pagoda, palace-gate, pearl-tower, spire, bridge-tower, eiffel-tower, clock-tower, colonnade, bamboo, palm, stone-bridge, battlement, willow, cypress, sakura, pine, bush, fern, mushroom, cactus, or reed (one to four props). Colours are 0 to 1, fog AMT at most 0.38, light 0.50 to 1, density 0.05 to 0.55, and the road colour must differ from the ground.

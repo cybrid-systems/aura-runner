@@ -41,6 +41,7 @@
 (assert-true "law-clear" (string=? (wr-law-form "(law clear)") "clear"))
 
 ; 4. Hero EDSL still validates through its gate.
+(assert-true "hero-prompt" (and (string? HERO-EDSL-SYS) (string-contains? HERO-EDSL-SYS "(hero STYLE")))
 (define hero-chk (edsl-hero-check "(hero knight (decor (crown 1.05 1.00 0.98 0.82 0.42)))"))
 (assert-true "hero-gate" (hash-ref hero-chk "ok" #f))
 (assert-true "hero-style" (string=? (hash-ref (hash-ref hero-chk "hero") "style" "") "knight"))
