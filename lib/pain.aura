@@ -1,0 +1,453 @@
+; Self-discovered abstraction pain collector (W0/MVP-1, #203).
+; Pure data + pure functions: no evo:trial, no rebind, no file writes.
+; A chunk trace is a flat list so the live tick path can build one with
+; cons/set! and never touches a shared hash.
+;
+; Trace layout:
+;   0 "trace"  1 chunk-id  2 origin  3 band  4 level  5 speed
+;   6 biome    7 style-serial  8 form-text  9 bumps  10 oops
+;   11 coins-got  12 coins-offer  13 verbs  14 verbs-mask  15 span
+;
+; Candidate pain thresholds are starting values, not playtested:
+;   HURT-K / HURT-DELTA  sustained hurt above the EWMA prediction
+;   DEAD-N               a trap appears N times with zero interaction
+;   MONOTONE-M           M identical clean skeletons in a row
+;   SURPRISE-DELTA       sustained coin pick rate deviation
+(require "lib/sexp")
+(require "lib/gen")
+(require "std/string" all:)
+
+(define PAIN-CAP 32)
+(define PAIN-CORPUS-CAP 128)
+(define PAIN-WINDOW-CAP 32)
+(define PAIN-HURT-K 3)
+(define PAIN-HURT-DELTA 0.4)
+(define PAIN-DEAD-N 3)
+(define PAIN-MONOTONE-M 3)
+(define PAIN-SURPRISE-DELTA 0.4)
+(define PAIN-ALPHA 0.35)
+(define PAIN-DEFAULT-HURT 0.15)
+(define PAIN-DEFAULT-ACTION 0.4)
+(define PAIN-DEFAULT-COIN 0.5)
+(define PAIN-TRAPS (list "spring" "flyer" "risk-line"))
+
+(define T-ID 1)
+(define T-ORIGIN 2)
+(define T-BAND 3)
+(define T-LEVEL 4)
+(define T-SPEED 5)
+(define T-BIOME 6)
+(define T-STYLE 7)
+(define T-FORM 8)
+(define T-BUMPS 9)
+(define T-OOPS 10)
+(define T-COINS-GOT 11)
+(define T-COINS-OFFER 12)
+(define T-VERBS 13)
+(define T-MASK 14)
+(define T-SPAN 15)
+
+(define (pain-trace-ref t i fallback)
+  (if (and (pair? t) (> (length t) i)) (list-ref t i) fallback))
+
+(define (pain-make-trace id origin band level speed biome style form
+                        bumps oops coins-got coins-offer verbs mask span)
+  (list "trace" id origin band level speed biome style form
+        bumps oops coins-got coins-offer verbs mask span))
+
+(define (pain-trace-id t) (pain-trace-ref t T-ID 0))
+(define (pain-trace-origin t) (pain-trace-ref t T-ORIGIN "offline"))
+(define (pain-trace-band t) (pain-trace-ref t T-BAND 0))
+(define (pain-trace-level t) (pain-trace-ref t T-LEVEL 1))
+(define (pain-trace-speed t) (pain-trace-ref t T-SPEED 8.0))
+(define (pain-trace-biome t) (pain-trace-ref t T-BIOME "garden"))
+(define (pain-trace-style t) (pain-trace-ref t T-STYLE "h1s1w1d1g1t1"))
+(define (pain-trace-form t) (pain-trace-ref t T-FORM ""))
+(define (pain-trace-bumps t) (pain-trace-ref t T-BUMPS 0))
+(define (pain-trace-oops t) (pain-trace-ref t T-OOPS 0))
+(define (pain-trace-coins-got t) (pain-trace-ref t T-COINS-GOT 0))
+(define (pain-trace-coins-offer t) (pain-trace-ref t T-COINS-OFFER 0))
+(define (pain-trace-verbs t) (pain-trace-ref t T-VERBS 0))
+(define (pain-trace-mask t) (pain-trace-ref t T-MASK 0))
+(define (pain-trace-span t) (pain-trace-ref t T-SPAN 1.0))
+
+(define (pain-join xs sep)
+  (let loop ((ys xs) (out ""))
+    (if (or (not (pair? ys)) (null? ys))
+      out
+      (loop (cdr ys)
+            (if (string=? out "") (car ys) (string-append out sep (car ys)))))))
+
+(define (pain-take-last xs n)
+  (let ((len (length xs)))
+    (if (<= len n)
+      xs
+      (let loop ((ys xs) (skip (- len n)))
+        (if (<= skip 0) ys (loop (cdr ys) (- skip 1)))))))
+
+(define (pain-append-cap xs item cap)
+  (pain-take-last (append xs (list item)) cap))
+
+(define (pain-num v fallback)
+  (if (number? v) (exact->inexact v) fallback))
+
+(define (pain-max a b) (if (> a b) a b))
+
+(define (pain-fmt n)
+  (let ((x (exact->inexact (if (number? n) n 0.0))))
+    (let ((s (number->string x)))
+      (if (and (string-contains? s ".") (not (string-contains? s "e")))
+        (let loop ((k (string-length s)))
+          (if (and (> k 0) (string=? (substring s (- k 1) k) "0"))
+            (loop (- k 1))
+            (if (and (> k 0) (string=? (substring s (- k 1) k) "."))
+              (substring s 0 k)
+              (substring s 0 k))))
+        s))))
+
+; Skeleton: symbols stay, every number becomes "_".
+(define (pain-skel-list xs)
+  (if (not (pair? xs))
+    (list)
+    (cons (pain-skel-node (car xs)) (pain-skel-list (cdr xs)))))
+
+(define (pain-skel-node x)
+  (cond
+    ((string? x) x)
+    ((number? x) "_")
+    ((pair? x) (string-append "(" (pain-join (pain-skel-list x) " ") ")"))
+    (else "?")))
+
+(define (pain-signature form-text)
+  (let ((form (if (string? form-text) (sexp-parse form-text) #f)))
+    (if (not form)
+      form-text
+      (pain-skel-node form))))
+
+(define (pain-form-symbols form-text)
+  (let ((form (if (string? form-text) (sexp-parse form-text) #f)))
+    (if form (form-symbols form) (list))))
+
+(define (pain-has-sym? syms sym)
+  (let loop ((ys syms))
+    (if (or (not (pair? ys)) (null? ys))
+      #f
+      (if (string=? (car ys) sym) #t (loop (cdr ys))))))
+
+(define (pain-context-key band origin)
+  (string-append (pain-fmt band) ":" (if (string? origin) origin "offline")))
+
+(define (pain-ewma old obs)
+  (+ (* (- 1.0 PAIN-ALPHA) old) (* PAIN-ALPHA obs)))
+
+(define (pain-pred-get preds key)
+  (let ((p (hash-ref preds key #f)))
+    (if (hash? p)
+      p
+      (hash "hurt" PAIN-DEFAULT-HURT
+            "action" PAIN-DEFAULT-ACTION
+            "coin" PAIN-DEFAULT-COIN
+            "n" 0))))
+
+(define (pain-blank)
+  (hash "traces" 0
+        "pred" (hash)
+        "sig" (hash)
+        "pains" (list)
+        "corpus" (list)
+        "window" (list)
+        "seq-sig" ""
+        "seq-run" 0
+        "next-id" 1))
+
+(define (pain-stats st)
+  (let ((pains (hash-ref st "pains" (list)))
+        (corpus (hash-ref st "corpus" (list))))
+    (let loop ((xs pains) (hurt 0) (dead 0) (mono 0) (sur 0))
+      (if (or (not (pair? xs)) (null? xs))
+        (hash "traces" (hash-ref st "traces" 0)
+              "corpus" (length corpus)
+              "pains" (length pains)
+              "hurt-combo" hurt
+              "dead-trap" dead
+              "monotone" mono
+              "surprise" sur)
+        (let ((k (hash-ref (car xs) "kind" "")))
+          (loop (cdr xs)
+                (+ hurt (if (string=? k "hurt-combo") 1 0))
+                (+ dead (if (string=? k "dead-trap") 1 0))
+                (+ mono (if (string=? k "monotone") 1 0))
+                (+ sur (if (string=? k "surprise") 1 0))))))))
+
+(define (pain-str-hash s)
+  (let ((n (string-length (if (string? s) s ""))))
+    (let loop ((i 0) (h 7))
+      (if (>= i n)
+        h
+        (loop (+ i 1) (modulo (+ (* h 31) (string-ref s i)) 100000))))))
+
+(define (pain-make-id kind sig band origin)
+  (string-append kind "-" (pain-fmt band) "-" (if (string? origin) origin "offline")
+                 "-" (number->string (pain-str-hash sig))))
+
+(define (pain-pain-row st kind sig forms ctx count pred obs surprise source)
+  (let* ((band (hash-ref ctx "band" 0))
+         (origin (hash-ref ctx "origin" "offline"))
+         (id (pain-make-id kind sig band origin)))
+    (hash "id" id "kind" kind "sig" sig "forms" forms "ctx" ctx
+          "count" count "pred" pred "obs" obs "surprise" surprise
+          "source" source)))
+
+(define (pain-same-id? a b)
+  (string=? (hash-ref a "id" "")
+            (hash-ref b "id" "")))
+
+(define (pain-put-pain st pain)
+  (let ((pains (hash-ref st "pains" (list))))
+    (let loop ((xs pains) (out (list)) (hit #f))
+      (if (or (not (pair? xs)) (null? xs))
+        (let ((merged (if hit
+                        (reverse out)
+                        (append (reverse out) (list pain)))))
+          (hash-set st "pains" (pain-take-last merged PAIN-CAP)))
+        (if (pain-same-id? (car xs) pain)
+          (loop (cdr xs) (cons pain out) #t)
+          (loop (cdr xs) (cons (car xs) out) hit))))))
+
+(define (pain-add-form forms form)
+  (if (or (not (string? form)) (= (string-length form) 0))
+    forms
+    (if (pain-member-string? forms form)
+      forms
+      (pain-take-last (append forms (list form)) 6))))
+
+(define (pain-member-string? xs s)
+  (let loop ((ys xs))
+    (if (or (not (pair? ys)) (null? ys))
+      #f
+      (if (and (string? (car ys)) (string=? (car ys) s)) #t (loop (cdr ys))))))
+
+(define (pain-add-string xs s cap)
+  (if (or (not (string? s)) (= (string-length s) 0) (pain-member-string? xs s))
+    xs
+    (pain-take-last (append xs (list s)) cap)))
+
+(define (pain-sig-stats sigstats sig)
+  (let ((row (hash-ref sigstats sig #f)))
+    (if (hash? row)
+      row
+      (hash "count" 0 "hurt" 0.0 "pred-hurt" 0.0 "coin" 0.0 "pred-coin" 0.0
+            "forms" (list) "sources" (list)
+            "band" 0 "origin" "offline" "biome" "garden" "speed" 8.0))))
+
+(define (pain-trace-hurt t)
+  (+ (pain-trace-bumps t) (pain-trace-oops t)))
+
+(define (pain-trace-coin-rate t)
+  (let ((got (pain-trace-coins-got t))
+        (offer (pain-trace-coins-offer t)))
+    (if (> offer 0)
+      (/ (exact->inexact got) (exact->inexact offer))
+      (if (> got 0) 1.0 0.0))))
+
+(define (pain-action-density t)
+  (let ((span (pain-trace-span t)))
+    (/ (exact->inexact (pain-trace-verbs t)) (max 1.0 (exact->inexact span)))))
+
+(define (pain-trace-triggered? t)
+  (> (+ (pain-trace-bumps t) (pain-trace-oops t)
+        (pain-trace-coins-got t) (pain-trace-verbs t))
+     0))
+
+(define (pain-trap-dead? window kind)
+  (let ((n 0) (hit 0))
+    (let loop ((xs window) (n 0) (hit 0))
+      (if (or (not (pair? xs)) (null? xs))
+        (list n hit)
+        (let ((t (car xs)))
+          (if (pain-has-sym? (pain-form-symbols (pain-trace-form t)) kind)
+            (loop (cdr xs)
+                  (+ n 1)
+                  (+ hit (if (pain-trace-triggered? t) 1 0)))
+            (loop (cdr xs) n hit)))))))
+
+(define (pain-trace-context t source)
+  (hash "band" (pain-trace-band t)
+        "origin" (pain-trace-origin t)
+        "biome" (pain-trace-biome t)
+        "speed" (pain-trace-speed t)
+        "style" (pain-trace-style t)
+        "level" (pain-trace-level t)
+        "source" source))
+
+; Fold one settled trace into the predictor, signatures, corpus and
+; candidate pains. Returns the new flat state hash.
+(define (pain-process-trace st trace)
+  (if (or (not (hash? st)) (not (pair? trace)) (< (length trace) 16))
+    st
+    (pain-process-trace-1 st trace)))
+
+(define (pain-process-trace-1 st trace)
+  (let* ((band (pain-trace-band trace))
+         (origin (pain-trace-origin trace))
+         (form (pain-trace-form trace))
+         (sig (pain-signature form))
+         (source "runtime")
+         (ctx (pain-trace-context trace source))
+         (pkey (pain-context-key band origin))
+         (preds (hash-ref st "pred" (hash)))
+         (prow (pain-pred-get preds pkey))
+         (hurt (pain-trace-hurt trace))
+         (coin-rate (pain-trace-coin-rate trace))
+         (density (pain-action-density trace))
+         (pred-hurt (pain-num (hash-ref prow "hurt" PAIN-DEFAULT-HURT) PAIN-DEFAULT-HURT))
+         (pred-coin (pain-num (hash-ref prow "coin" PAIN-DEFAULT-COIN) PAIN-DEFAULT-COIN))
+         (pred-action (pain-num (hash-ref prow "action" PAIN-DEFAULT-ACTION) PAIN-DEFAULT-ACTION))
+         (new-pred (hash "hurt" (pain-ewma pred-hurt (exact->inexact hurt))
+                         "coin" (pain-ewma pred-coin coin-rate)
+                         "action" (pain-ewma pred-action density)
+                         "n" (+ 1 (hash-ref prow "n" 0))))
+         (preds1 (hash-set preds pkey new-pred))
+         (sigstats (hash-ref st "sig" (hash)))
+         (srow (pain-sig-stats sigstats sig))
+         (srow1 (hash "count" (+ (hash-ref srow "count" 0) 1)
+                      "hurt" (+ (pain-num (hash-ref srow "hurt" 0.0) 0.0) (exact->inexact hurt))
+                      "pred-hurt" (+ (pain-num (hash-ref srow "pred-hurt" 0.0) 0.0) pred-hurt)
+                      "coin" (+ (pain-num (hash-ref srow "coin" 0.0) 0.0) coin-rate)
+                      "pred-coin" (+ (pain-num (hash-ref srow "pred-coin" 0.0) 0.0) pred-coin)
+                      "forms" (pain-add-form (hash-ref srow "forms" (list)) form)
+                      "sources" (pain-add-string (hash-ref srow "sources" (list))
+                                                 (number->string (pain-trace-id trace)) 8)
+                      "band" band "origin" origin
+                      "biome" (pain-trace-biome trace)
+                      "speed" (pain-trace-speed trace)))
+         (sigstats1 (hash-set sigstats sig srow1))
+         (cnt (hash-ref srow1 "count" 1))
+         (avg-hurt (/ (hash-ref srow1 "hurt" 0.0) cnt))
+         (avg-pred-hurt (/ (hash-ref srow1 "pred-hurt" 0.0) cnt))
+         (avg-coin (/ (hash-ref srow1 "coin" 0.0) cnt))
+         (avg-pred-coin (/ (hash-ref srow1 "pred-coin" 0.0) cnt))
+         (forms (hash-ref srow1 "forms" (list)))
+         (window (pain-append-cap (hash-ref st "window" (list)) trace PAIN-WINDOW-CAP))
+         (prev-sig (hash-ref st "seq-sig" ""))
+         (run (if (string=? prev-sig sig) (+ (hash-ref st "seq-run" 0) 1) 1))
+         (st1 (hash-set (hash-set st "pred" preds1) "sig" sigstats1))
+         (st2 (hash-set (hash-set (hash-set st1 "window" window)
+                                  "seq-sig" sig) "seq-run" run))
+         (st3 (hash-set st2 "traces" (+ 1 (hash-ref st "traces" 0))))
+         (st4 (if (and (= hurt 0) (> (string-length form) 0))
+                (hash-set st3 "corpus"
+                          (pain-append-cap (hash-ref st3 "corpus" (list))
+                                           (hash "form" form "ctx" ctx)
+                                           PAIN-CORPUS-CAP))
+                st3))
+         (st5 (if (and (>= cnt PAIN-HURT-K) (> avg-hurt 0.0)
+                       (>= (- avg-hurt avg-pred-hurt) PAIN-HURT-DELTA))
+                (pain-put-pain st4
+                  (pain-pain-row st4 "hurt-combo" sig forms ctx cnt
+                                 avg-pred-hurt avg-hurt
+                                 (- avg-hurt avg-pred-hurt) source))
+                st4))
+         (st6 (if (and (>= cnt PAIN-HURT-K) (> (pain-trace-coins-offer trace) 0)
+                       (>= (abs (- avg-coin avg-pred-coin)) PAIN-SURPRISE-DELTA))
+                (pain-put-pain st5
+                  (pain-pain-row st5 "surprise" sig forms ctx cnt
+                                 avg-pred-coin avg-coin
+                                 (abs (- avg-coin avg-pred-coin)) source))
+                st5))
+         (st7 (if (and (>= run PAIN-MONOTONE-M) (= hurt 0))
+                (pain-put-pain st6
+                  (pain-pain-row st6 "monotone" sig forms ctx run 0.0 0.0 0.0 source))
+                st6))
+         (st8 (let loop ((kinds PAIN-TRAPS) (s st7))
+                (if (or (not (pair? kinds)) (null? kinds))
+                  s
+                  (let ((got (pain-trap-dead? window (car kinds))))
+                    (if (and (>= (car got) PAIN-DEAD-N) (= (car (cdr got)) 0))
+                      (loop (cdr kinds)
+                            (pain-put-pain s
+                              (pain-pain-row s "dead-trap" (string-append "trap:" (car kinds))
+                                             forms ctx (car got) 0.0 0.0 0.0 source)))
+                      (loop (cdr kinds) s)))))))
+    st8))
+
+(define (pain-pain-text p)
+  (let ((ctx (hash-ref p "ctx" (hash)))
+        (forms (hash-ref p "forms" (list)))
+        (id (hash-ref p "id" ""))
+        (kind (hash-ref p "kind" ""))
+        (sig (hash-ref p "sig" ""))
+        (count (hash-ref p "count" 0))
+        (pred (hash-ref p "pred" 0.0))
+        (obs (hash-ref p "obs" 0.0))
+        (surprise (hash-ref p "surprise" 0.0)))
+    (string-append
+      "(pain " id
+      " (kind " kind ")"
+      " (sig \"" sig "\")"
+      " (forms"
+      (let loop ((xs forms) (out ""))
+        (if (or (not (pair? xs)) (null? xs))
+          out
+          (loop (cdr xs) (string-append out " \"" (car xs) "\""))))
+      ")"
+      " (ctx (band " (pain-fmt (hash-ref ctx "band" 0))
+      ") (origin " (hash-ref ctx "origin" "offline")
+      ") (biome " (hash-ref ctx "biome" "garden")
+      ") (speed " (pain-fmt (hash-ref ctx "speed" 8.0)) "))"
+      " (count " (pain-fmt count) ")"
+      " (pred " (pain-fmt pred) ")"
+      " (obs " (pain-fmt obs) ")"
+      " (surprise " (pain-fmt surprise) ") (source " (hash-ref p "source" "runtime") "))")))
+
+(define (pain-pains st)
+  (hash-ref st "pains" (list)))
+
+(define (pain-corpus st)
+  (hash-ref st "corpus" (list)))
+
+(define (pain-to-text st)
+  (let ((pains (pain-pains st)))
+    (if (null? pains)
+      ""
+      (pain-join
+        (let loop ((xs pains) (out (list)))
+          (if (or (not (pair? xs)) (null? xs))
+            (reverse out)
+            (loop (cdr xs) (cons (pain-pain-text (car xs)) out))))
+        "\n"))))
+
+(define (pain-corpus-text st)
+  (let ((cs (pain-corpus st)))
+    (let loop ((xs cs) (out (list)))
+      (if (or (not (pair? xs)) (null? xs))
+        (pain-join (reverse out) "\n")
+        (let* ((row (car xs))
+               (ctx (hash-ref row "ctx" (hash))))
+          (loop (cdr xs)
+                (cons (string-append
+                        "(corpus (form \"" (hash-ref row "form" "") "\")"
+                        " (band " (pain-fmt (hash-ref ctx "band" 0)) ")"
+                        " (origin " (hash-ref ctx "origin" "offline") ")"
+                        " (biome " (hash-ref ctx "biome" "garden") "))") out)))))))
+
+(define (pain-export-text st)
+  (let ((pt (pain-to-text st))
+        (ct (pain-corpus-text st)))
+    (string-append
+      "; pain-stats " (pain-fmt (hash-ref (pain-stats st) "traces" 0)) " traces, "
+      (pain-fmt (hash-ref (pain-stats st) "corpus" 0)) " corpus, "
+      (pain-fmt (hash-ref (pain-stats st) "pains" 0)) " pains\n"
+      pt
+      (if (and (> (string-length pt) 0) (> (string-length ct) 0)) "\n" "")
+      ct)))
+
+(define (pain-step st pending budget)
+  (if (or (not (pair? pending)) (null? pending) (<= budget 0))
+    (list st pending 0)
+    (let loop ((ss st) (xs pending) (left budget) (done 0))
+      (if (or (<= left 0) (not (pair? xs)) (null? xs))
+        (list ss xs done)
+        (loop (pain-process-trace ss (car xs)) (cdr xs) (- left 1) (+ done 1))))))
+
+(void)

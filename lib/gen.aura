@@ -1051,11 +1051,13 @@
   (let ((speed (opt-speed rest)))
     (let* ((rng (make-random (modulo (+ seed (* index 9973) (* band 13)) 2147483646)))
            (picked (pick-pattern band rng))
-           (laid (layout-specs (car picked) 0.0 speed)))
+           (specs (car picked))
+           (laid (layout-specs specs 0.0 speed)))
       (if (not laid)
         #f
         (let ((pieces (car laid)))
           (hash "pieces" pieces "x1" (car (cdr laid)) "origin" "offline"
+                "form" (string-append "(seq" (specs-src specs) ")")
                 "margin" (spare-time pieces (hash "speed" speed))))))))
 
 ; Used when a pattern refuses to lay out. Always advances the track and
@@ -1072,6 +1074,7 @@
         #f
         (let ((pieces (car laid)))
           (hash "pieces" pieces "x1" (car (cdr laid)) "origin" "fallback"
+                "form" (string-append "(seq" (specs-src fallback-specs) ")")
                 "margin" (spare-time pieces (hash "speed" speed))))))))
 
 (define (chunk-or-fallback ch . rest)
@@ -1104,7 +1107,8 @@
       #f
       (let ((pieces (car laid)))
         (if (violations-clear? (constraint-hash pieces rules))
-          (hash "pieces" pieces "x1" (car (cdr laid)) "origin" "offline")
+          (hash "pieces" pieces "x1" (car (cdr laid)) "origin" "offline"
+                "form" (string-append "(seq" (specs-src specs) ")"))
           #f)))))
 
 ; Shift a laid-out chunk (which starts at x=0) onto a world origin.
@@ -1555,6 +1559,7 @@
       #f
       (let ((pieces (car laid)))
         (hash "pieces" pieces "x1" (car (cdr laid)) "origin" "offline"
+              "form" (string-append "(seq" (specs-src specs) ")")
               "margin" (spare-time pieces (hash "speed" speed)))))))
 
 ; phase is build, peak, or breather. Build is pattern-chunk itself.

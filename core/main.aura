@@ -188,6 +188,101 @@
       #t
       (begin (load-slow-one!) (loop)))))
 
+; Self-discovered abstractions (#203-#207). The learning switch is off
+; unless LUMEN_MOTIF_LEARN=1 and the evolver is on and this is not a
+; daily run. Modules load lazily so a golden run never pays their compile.
+(define motif-learn-on #f)
+(define learn-ready #f)
+(define (ensure-learn!)
+  (if learn-ready
+    #t
+    (begin
+      (require "lib/pain")
+      (set! learn-ready #t)
+      #t)))
+(define pain-st #f)
+(define pain-pending (list))
+(define pain-obs-queue (list))
+(define pain-cur-bumps 0)
+(define pain-cur-oops 0)
+(define pain-cur-coins 0)
+(define pain-cur-verbs 0)
+(define pain-cur-mask 0)
+
+(define (pain-reset-cur!)
+  (set! pain-cur-bumps 0)
+  (set! pain-cur-oops 0)
+  (set! pain-cur-coins 0)
+  (set! pain-cur-verbs 0)
+  (set! pain-cur-mask 0))
+
+(define (pain-bump-one!)
+  (if (and motif-learn-on (pair? pain-obs-queue))
+    (set! pain-cur-bumps (+ pain-cur-bumps 1))
+    #f))
+
+(define (pain-oops-one!)
+  (if (and motif-learn-on (pair? pain-obs-queue))
+    (set! pain-cur-oops (+ pain-cur-oops 1))
+    #f))
+
+(define (pain-coin-one!)
+  (if (and motif-learn-on (pair? pain-obs-queue))
+    (set! pain-cur-coins (+ pain-cur-coins 1))
+    #f))
+
+(define (pain-verb-one! bit)
+  (if (and motif-learn-on (pair? pain-obs-queue))
+    (begin
+      (set! pain-cur-verbs (+ pain-cur-verbs 1))
+      (set! pain-cur-mask (+ pain-cur-mask bit)))
+    #f))
+
+(define (pain-settle-row! row)
+  (let ((id (list-ref row 0))
+        (origin (list-ref row 1))
+        (band0 (list-ref row 2))
+        (level0 (list-ref row 3))
+        (speed0 (list-ref row 4))
+        (biome0 (list-ref row 5))
+        (style0 (list-ref row 6))
+        (form0 (list-ref row 7))
+        (offer (list-ref row 11)))
+    (set! pain-pending
+      (let ((next (append pain-pending
+                          (list (pain-make-trace id origin band0 level0 speed0
+                                                 biome0 style0 form0
+                                                 pain-cur-bumps pain-cur-oops
+                                                 pain-cur-coins offer
+                                                 pain-cur-verbs pain-cur-mask
+                                                 (list-ref row 12))))))
+        (if (> (length next) 256) (take-n next 256) next)))
+    (pain-reset-cur!)))
+
+(define (pain-settle-passed!)
+  (if (and motif-learn-on (pair? pain-obs-queue)
+           (>= (player-x player) (list-ref (car pain-obs-queue) 10)))
+    (let ((row (car pain-obs-queue)))
+      (set! pain-obs-queue (cdr pain-obs-queue))
+      ; span is the chunk length; the row keeps x1, and the previous
+      ; boundary is x0. Use x1 - x0 carried in slot 12 when present.
+      (pain-settle-row! row)
+      (pain-settle-passed!)
+      #t)
+    #f))
+
+(define (pain-idle!)
+  (if (and motif-learn-on (ensure-learn!))
+    (begin
+      (if (not (hash? pain-st)) (set! pain-st (pain-blank)))
+      (if (pair? pain-pending)
+        (let ((r (pain-step pain-st pain-pending 2)))
+          (set! pain-st (car r))
+          (set! pain-pending (car (cdr r))))
+        #f)
+      #t)
+    #f))
+
 (define SYS
   "You design one obstacle phrase for a children's 3D endless runner called Lumen Run. The runner has three lanes (0 left, 1 centre, 2 right), jumps, and slides. No markdown. Allowed pieces: (seq (ground W) (gap W) (hurdle H W) (gate BOTTOM W) (coin Y) (spring W) (block LANE DEPTH) (coin-lane LANE Y)). Every parameter is a number; never write the words BOTTOM, W, H, LANE, DEPTH or other placeholders. Ranges in meters: spring W 0.45-1.6, hurdle W 0.35-2.2 and H 0.15-0.9, gate W 0.35-2.0 and BOTTOM 0.58-0.85, coin Y 0.4-2.4, coin-lane LANE 0, 1 or 2 and Y 0.4-2.4, ground W 0.8-18, gap W 0.4-2.0, block LANE 0, 1 or 2 and DEPTH 0.5-2.2. Optional (loot KIND) restyles every pickup. KIND is coin, star, gem, blossom, or apple. Optional (bend AMP) turns the road. AMP is 0.12 to 0.65. Start and end with ground. Leave at least one lane open beside every block. No violence, fear, weapons, or scary words. Bright garden, friendly shapes. First write one short bright English sentence with no parentheses, then the s-expression. That sentence is what the child reads. A ground of 10.4 is one beat, about 1.3 seconds, and a ground of 4.8 is a short rest. Leave a full beat of ground before a jump. Optional (flyer KIND LANE Y) sends one gentle toy flying toward the runner along one lane. KIND is plane, bubble, lantern, leaf, or ball. LANE is 0, 1 or 2. Y is 0.55 to 0.85. At most two flyers, and never on every lane at once. Optional last word on a hurdle, a gate, or a block picks its look. A hurdle is bar, log, fence, bloom, or drum. A gate is bar, ribbon, vine, lights, or scarf. A block is pot, stump, mushroom, crate, or bush. A low wide shape is a jump, a bar with room underneath is a slide, and one tall shape in a single lane is a lane change. Recolor a shape freely. One beat holds one move. Optional (slope GRADE LENGTH) is a gentle hill. GRADE is from -0.16 to -0.04 or from 0.04 to 0.16. LENGTH is 0.8 to 18 and scales like ground. Pair an up slope with a down slope of the same length so the road returns to flat. Do not put a gap on the crest. Example: (seq (ground 6) (block 0 1) (hurdle 0.4 0.7) (ground 5) (gate 0.72 0.8) (ground 5) (gap 1.1) (ground 5))")
 
@@ -2317,6 +2412,21 @@
                    (exact->inexact (car rest))
                    9.0))
          (ready? (and (pair? rest) (pair? (cdr rest)) (eq? (car (cdr rest)) #t)))
+         (form0 (if (and (pair? rest) (pair? (cdr rest)) (pair? (cdr (cdr rest)))
+                         (string? (car (cdr (cdr rest)))))
+                  (car (cdr (cdr rest)))
+                  ""))
+         (motif0 (if (and (pair? rest) (pair? (cdr rest)) (pair? (cdr (cdr rest)))
+                          (pair? (cdr (cdr (cdr rest))))
+                          (string? (car (cdr (cdr (cdr rest))))))
+                   (car (cdr (cdr (cdr rest))))
+                   ""))
+         (reuse0 (if (and (pair? rest) (pair? (cdr rest)) (pair? (cdr (cdr rest)))
+                          (pair? (cdr (cdr (cdr rest))))
+                          (pair? (cdr (cdr (cdr (cdr rest)))))
+                          (number? (car (cdr (cdr (cdr (cdr rest)))))))
+                   (car (cdr (cdr (cdr (cdr rest)))))
+                   0))
          (coins (if ready?
                   pieces
                   (string-pickups pieces b span pressure-now (loot-worth loot-now)
@@ -2343,8 +2453,20 @@
       (set! chunks (append chunks (list (hash "id" id "x0" x0 "x1" x1
                                               "band" b "origin" origin "hue" h
                                               "margin" margin
+                                              "form" form0 "motif" motif0
+                                              "motif-reuse" reuse0
                                               "thing" thing
                                               "pieces" with))))
+      (if motif-learn-on
+        (let ((offers (let loop ((xs placed) (n 0))
+                        (if (or (not (pair? xs)) (null? xs)) n
+                          (loop (cdr xs) (if (= (piece-k (car xs)) 5.0) (+ n 1) n))))))
+          (set! pain-obs-queue
+            (append pain-obs-queue
+                    (list (list id origin b level-n speed-now biome-now
+                                (style-bucket style-st) form0 motif0 reuse0
+                                x1 offers span)))))
+        #f)
       (set! live-st (live-absorb live-st with))
       (set! next-x x1)
       (set! next-id (+ id 1))
@@ -2365,8 +2487,10 @@
       (let ((laid (layout-form motif-now (rules-hash))))
         (if (and (hash? laid) (> (hash-ref laid "x1" 0.0) 0.5))
           (hash "origin" "motif" "pieces" (hash-ref laid "pieces")
+                "form" motif-now
                 "x1" (hash-ref laid "x1") "margin" (hash-ref laid "margin" 9.0))
-          (hash "origin" "motif" "pieces" motif-pieces "x1" motif-span "margin" 9.0)))
+          (hash "origin" "motif" "pieces" motif-pieces "x1" motif-span
+                "form" motif-now "margin" 9.0)))
       (let ((ch (chunk-or-fallback
                   (course-chunk wave-on seed next-id band speed-now
                                 level-n level-bumps level-near level-overtakes
@@ -2376,6 +2500,7 @@
           ch
           (hash "origin" "fallback"
                 "pieces" (list (piece 3.0 1.2 0.7 0.45 0.0))
+                "form" "(seq (ground 10.4) (gate 0.8 0.8) (ground 10.4) (hurdle 0.4 0.65) (ground 4.8))"
                 "x1" 8.0 "margin" 9.0))))))
 
 (define (install-chunk! ch)
@@ -2383,7 +2508,11 @@
               (hash-ref ch "pieces")
               (hash-ref ch "x1")
               band hue-now
-              (hash-ref ch "margin" 9.0)))
+              (hash-ref ch "margin" 9.0)
+              #f
+              (hash-ref ch "form" "")
+              (hash-ref ch "motif" "")
+              (hash-ref ch "motif-reuse" 0)))
 
 (define (spawn-chunk!)
   (install-chunk! (make-next-chunk)))
@@ -2405,7 +2534,10 @@
               (hash-ref ch "x1")
               b h
               (hash-ref ch "margin" 9.0)
-              #t))
+              #t
+              (hash-ref ch "form" "")
+              (hash-ref ch "motif" "")
+              (hash-ref ch "motif-reuse" 0)))
 
 (define (road-slice!)
   (cond
@@ -2592,6 +2724,9 @@
   (set! live-st (live-blank))
   (set! staged-chunk #f)
   (set! chunks (list))
+  (set! pain-obs-queue (list))
+  (set! pain-pending (list))
+  (pain-reset-cur!)
   (set! next-id 0)
   (set! next-x 0.0)
   (set! sent-id 0)
@@ -3189,6 +3324,14 @@
           (if (> (length tick-effects) 64)
             (set! tick-effects (take-n tick-effects 64))
             #f)
+          (if (string=? ev "bump")
+            (pain-bump-one!)
+            (if (string=? ev "oops")
+              (pain-oops-one!)
+              (if (string=? ev "coin")
+                (pain-coin-one!)
+                #f)))
+          (pain-settle-passed!)
           ev)))))
 
 ; Drop coins that were picked up and pieces that have fallen behind.
@@ -8997,6 +9140,11 @@
         (and (msg-on? msg "evolver")
              (not (env-on? "LUMEN_SKIP_EVOLVER"))))
   (set! daily-on (msg-on? msg "daily"))
+  (set! motif-learn-on
+        (and (env-on? "LUMEN_MOTIF_LEARN")
+             evolver-on
+             (not daily-on)))
+  (if motif-learn-on (try (ensure-learn!) (catch (e) #f)) #f)
   (if (and evolver-on (not daily-on) (hash? world-archive))
     (try (director-seed-archive! world-archive (edsl-valid-evolved biomes-evolved-forms)) (catch (e) 0))
     0)
@@ -9685,11 +9833,13 @@
   (if (and (player-alive? player) (> (hash-ref msg "jump" 0) 0))
     (begin
       (set! player (press-jump player jump-buffer-now))
+      (pain-verb-one! 1)
       (if evolver-on (set! style-st (style-note style-st "hop" 1)) #f))
     #f)
   (if (and (player-alive? player) (> (hash-ref msg "slide" 0) 0))
     (begin
       (set! player (press-slide player slide-buffer-now))
+      (pain-verb-one! 2)
       (if evolver-on (set! style-st (style-note style-st "slide" 1)) #f))
     #f)
   (if (and (player-alive? player) (number? (hash-ref msg "lane" 0))
@@ -9699,6 +9849,7 @@
       (if (not (= (player-lane player) before))
         (begin
           (set! level-swaps (+ level-swaps 1))
+          (pain-verb-one! 4)
           (if evolver-on (set! style-st (style-note style-st "weave" 1)) #f))
         #f))
     #f)
@@ -10706,6 +10857,17 @@
       ((string=? op "work-ready") (on-work-ready msg))
       ((string=? op "work-reply") (on-work-reply c msg))
       ((string=? op "persist-biomes-reply") #f)
+      ((string=? op "pain-stats")
+       (let ((st (if (hash? pain-st) pain-st (pain-blank))))
+         (send c (hash "op" "pain-stats"
+                       "stats" (pain-stats st)
+                       "pains" (pain-to-text st)
+                       "corpus" (pain-corpus-text st)))))
+      ((string=? op "pain-export")
+       (let ((st (if (hash? pain-st) pain-st (pain-blank))))
+         (send c (hash "op" "pain-export"
+                       "stats" (pain-stats st)
+                       "text" (pain-export-text st)))))
       ((string=? op "save-biome") (begin (persist-biomes! #t) (flush-notes! c)))
       ((string=? op "hello") (on-hello c msg))
       ((string=? op "restart") (on-restart c msg))
@@ -10811,6 +10973,7 @@
   (archive-visit-expire! (monotonic-ms))
   (flush-tick-effects!)
   (archive-flush!)
+  (try (pain-idle!) (catch (e) #f))
   (try (explore-idle!) (catch (e) #f))
   (flush-late-notes!)
   ; One unit per idle window at the page's 50 ms cadence. A gate

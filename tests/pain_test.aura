@@ -1,0 +1,77 @@
+; #203: chunk source form retention, pain collector predictors, candidates,
+; success corpus and fixed buffer caps.
+(require "lib/gen")
+(require "lib/pain")
+
+(define (expect name ok)
+  (if ok
+    #t
+    (begin
+      (display "FAIL ")
+      (display name)
+      (newline)
+      (error (string-append "pain: " name)))))
+
+(define rules (rules-of 32.0 11.2 8.0 0.48 0.12 0.12))
+
+; 1. Offline chunks keep their source seq; pieces match laying that form.
+(define ch (pattern-chunk 42 0 0 8.0))
+(define ch-form (hash-ref ch "form" ""))
+(expect "chunk-form-present" (string-prefix? ch-form "(seq"))
+(define laid-form (layout-form ch-form rules))
+(expect "chunk-form-same-pieces"
+  (equal? (hash-ref ch "pieces") (hash-ref laid-form "pieces")))
+(define paced (paced-chunk 42 1 0 3 0 0 0 0 8.0))
+(expect "paced-form-present" (string-prefix? (hash-ref paced "form" "") "(seq"))
+(define fallback (fallback-chunk 8.0))
+(expect "fallback-form-present" (string-prefix? (hash-ref fallback "form") "(seq"))
+
+(define fly "(seq (ground 10.4) (flyer plane 0.0 0.7) (ground 10.4))")
+(define (tr id form bumps oops verbs cg co)
+  (pain-make-trace id "offline" 0 1 8.0 "garden" "h1s1w1d1g1t1"
+                   form bumps oops cg co verbs 0 20.0))
+
+; 2. Single bump is not a pain; repeated same-signature bumps are hurt-combo.
+(define s1 (pain-process-trace (pain-blank) (tr 1 fly 1 0 0 0 0)))
+(expect "single-bump-none" (= 0 (hash-ref (pain-stats s1) "hurt-combo")))
+(define s2 (pain-process-trace s1 (tr 2 fly 1 0 0 0 0)))
+(define s3 (pain-process-trace s2 (tr 3 fly 1 0 0 0 0)))
+(expect "hurt-combo" (>= (hash-ref (pain-stats s3) "hurt-combo") 1))
+(expect "hurt-text" (string-contains? (pain-to-text s3) "(kind hurt-combo)"))
+
+; 3. A trap seen repeatedly with zero interaction is dead-trap.
+(define d1 (pain-process-trace (pain-blank) (tr 1 fly 0 0 0 0 0)))
+(define d2 (pain-process-trace d1 (tr 2 fly 0 0 0 0 0)))
+(define d3 (pain-process-trace d2 (tr 3 fly 0 0 0 0 0)))
+(expect "dead-trap" (>= (hash-ref (pain-stats d3) "dead-trap") 1))
+
+; 4. Consecutive identical clean skeletons are monotone.
+(expect "monotone" (>= (hash-ref (pain-stats d3) "monotone") 1))
+
+; 5. Clean chunks feed the success corpus and corpus cap holds at 128.
+(expect "corpus-added" (= (hash-ref (pain-stats d3) "corpus") 3))
+(let loop ((i 0) (st d3))
+  (if (< i 140)
+    (loop (+ i 1) (pain-process-trace st (tr (+ 10 i) fly 0 0 0 0 0)))
+    (expect "corpus-cap" (= (hash-ref (pain-stats st) "corpus") PAIN-CORPUS-CAP))))
+
+; 6. Candidate pain ring buffer holds at most 32 and drops the oldest.
+(let loop ((i 0) (st (pain-blank)))
+  (if (< i 40)
+    (loop (+ i 1)
+          (pain-put-pain st
+            (hash "id" (string-append "p" (number->string i))
+                  "kind" "surprise" "sig" "x" "forms" (list)
+                  "ctx" (hash "band" 0 "origin" "offline" "biome" "garden" "speed" 8.0)
+                  "count" 1 "pred" 0.0 "obs" 1.0 "surprise" 1.0 "source" "test")))
+    (begin
+      (expect "pain-cap" (= (length (pain-pains st)) PAIN-CAP))
+      (expect "oldest-dropped"
+        (not (string=? (hash-ref (car (pain-pains st)) "id" "") "p0")))
+      (expect "newest-kept"
+        (string=? (hash-ref (car (pain-take-last (pain-pains st) 1)) "id" "")
+                  "p39")))))
+
+(display "pain-test ok")
+(newline)
+(void)
