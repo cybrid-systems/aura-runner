@@ -1,0 +1,87 @@
+; #205: MDL compression gain, exact rewrite equivalence, cross-scene
+; reuse dedup, keep/prune/stale rules and human pin/ban/unban states.
+(require "lib/motif-mine")
+(require "lib/motif-mdl")
+(require "lib/gen")
+
+(define (expect name ok)
+  (if ok
+    #t
+    (begin
+      (display "FAIL ")
+      (display name)
+      (newline)
+      (error (string-append "motif-mdl: " name)))))
+
+(define m-forms (list
+  "(seq (ground 10.4) (hurdle 0.4 0.6 log) (ground 10.4))"
+  "(seq (ground 9.6) (hurdle 0.5 0.7 log) (ground 9.6))"
+  "(seq (ground 11.2) (hurdle 0.45 0.65 log) (ground 11.2))"))
+(define m (car (motif-mine m-forms)))
+(define base "(seq (ground 10.4) (hurdle 0.4 0.6 log) (ground 10.4) (gate 0.8 0.8 ribbon) (ground 10.4))")
+(define corpus (let loop ((i 0) (out (list)))
+                 (if (< i 15) (loop (+ i 1) (cons base out)) (reverse out))))
+
+; 1. Repeated skeleton compresses; one-off does not.
+(expect "gain-positive" (> (mdl-gain m corpus) 0))
+(expect "gain-single-nonpositive" (<= (mdl-gain m (list base)) 0))
+
+; 2. Exact rewrite keeps the original pieces.
+(define rules MOTIF-DEFAULT-RULES)
+(define src-pieces (hash-ref (layout-form base rules) "pieces"))
+(define rw (mdl-rewrite-text (list m) base))
+(expect "rewrite-uses-motif" (string-contains? rw "(m"))
+(define unrw (mdl-unrewrite-text (list m) rw))
+(define dst-pieces (hash-ref (layout-form unrw rules) "pieces"))
+(expect "rewrite-pieces-identical" (equal? src-pieces dst-pieces))
+
+; 3. Reuse counts distinct context combinations only.
+(define lib0 (motif-merge-candidates (list) (list m) 0))
+(define name (hash-ref (car lib0) "name" ""))
+(define (ctx biome band speed style wish phase level)
+  (hash "biome" biome "band" band "speed" speed "style" style
+        "wish" wish "phase" phase "level" level))
+(define r1 (motif-reuse-note lib0 name (ctx "garden" 0 8 "h1s1w1d1g1t1" "none" "build" 1)))
+(define r2 (motif-reuse-note r1 name (ctx "city" 0 8 "h1s1w1d1g1t1" "none" "build" 1)))
+(define r3 (motif-reuse-note r2 name (ctx "garden" 1 10 "h1s1w1d1g1t1" "speed" "peak" 2)))
+(define r4 (motif-reuse-note r3 name (ctx "garden" 1 10 "h1s1w1d1g1t1" "speed" "peak" 2)))
+(expect "reuse-distinct" (= (hash-ref (car r3) "reuse" 0) 3))
+(expect "reuse-duplicate" (= (hash-ref (car r4) "reuse" 0) 3))
+
+; 4. Candidate -> kept needs gain and REUSE_MIN; observation prunes misses.
+(define kept (motif-reconcile r3 corpus 1))
+(expect "kept-threshold" (string=? (hash-ref (car kept) "state" "") "kept"))
+(define low-reuse (motif-reconcile lib0 corpus (+ MOTIF-OBSERVE-CHUNKS 1)))
+(expect "pruned-after-observe" (string=? (hash-ref (car low-reuse) "state" "") "pruned"))
+(expect "pruned-inactive" (not (motif-active (car low-reuse))))
+
+; 5. Pin protects a low-gain abstraction from pruning and keeps it persisted.
+(define pinned-lib (motif-set-state lib0 name "pinned"))
+(define pinned (motif-reconcile pinned-lib (list base) 9999))
+(expect "pin-kept" (string=? (hash-ref (car pinned) "state" "") "pinned"))
+(expect "pin-active" (motif-active (car pinned)))
+(define reloaded (motif-valid-learned (list (motif-text (car pinned)))))
+(expect "pin-persisted" (string=? (hash-ref (car reloaded) "state" "") "pinned"))
+
+; 6. Ban stops generation and the same skeleton is never re-mined.
+(define banned-lib (motif-set-state lib0 name "banned"))
+(define banned (motif-reconcile banned-lib corpus 1))
+(expect "ban-stays" (string=? (hash-ref (car banned) "state" "") "banned"))
+(expect "ban-inactive" (not (motif-active (car banned))))
+(define remerged (motif-merge-candidates banned (list m) 5))
+(expect "ban-no-readd" (= (length remerged) 1))
+(expect "ban-no-revive" (string=? (hash-ref (car remerged) "state" "") "banned"))
+(define unbanned (motif-set-state banned name "candidate"))
+(expect "unban-state" (string=? (hash-ref (car unbanned) "state" "") "candidate"))
+
+; 7. Kept abstraction with no new reuse downgrades back to candidate.
+(define stale
+  (let loop ((i 0) (lib kept))
+    (if (>= i (+ MOTIF-STALE-SWEEPS 2))
+      lib
+      (loop (+ i 1) (motif-reconcile lib corpus 2)))))
+(expect "stale-downgrade" (string=? (hash-ref (car stale) "state" "") "candidate"))
+
+(display "motif-mdl-test ok")
+(newline)
+(void)

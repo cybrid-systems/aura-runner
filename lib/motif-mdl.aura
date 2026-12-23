@@ -1,0 +1,347 @@
+; MDL compression pressure, cross-scene reuse and keep/prune rules for
+; self-discovered motifs (W0/MVP-3, #205). Pure data + pure functions.
+;
+; Threshold constants are starting values, not playtested.
+(require "lib/sexp")
+(require "lib/gen")
+(require "lib/motif-mine")
+(require "std/string" all:)
+
+(define MOTIF-GAIN-MIN 1.0)
+(define MOTIF-REUSE-MIN 3)
+(define MOTIF-OBSERVE-CHUNKS 24)
+(define MOTIF-STALE-SWEEPS 3)
+
+; AST node count: a list counts 1 plus its children, an atom counts 1.
+(define (mdl-ast-size form)
+  (cond
+    ((null? form) 1)
+    ((pair? form)
+     (let loop ((xs form) (n 1))
+       (if (or (not (pair? xs)) (null? xs))
+         n
+         (loop (cdr xs) (+ n (mdl-ast-size (car xs)))))))
+    (else 1)))
+
+(define (mdl-form-of x)
+  (if (string? x) (sexp-parse x) #f))
+
+(define (mdl-specs-of x)
+  (let ((form (if (string? x) (sexp-parse x) x)))
+    (if form (specs-of-form form) #f)))
+
+(define (mdl-l0-forms forms)
+  (let loop ((xs forms) (n 0))
+    (if (or (not (pair? xs)) (null? xs))
+      n
+      (let ((f (mdl-form-of (if (string? (car xs))
+                              (car xs)
+                              (if (hash? (car xs)) (hash-ref (car xs) "form" "") (car xs))))))
+        (loop (cdr xs) (+ n (if f (mdl-ast-size f) 0)))))))
+
+(define (mdl-corpus-forms corpus)
+  (let loop ((xs (if (pair? corpus) corpus (list))) (out (list)))
+    (if (or (not (pair? xs)) (null? xs))
+      (reverse out)
+      (let* ((x (car xs))
+             (f (cond ((string? x) x)
+                      ((hash? x) (hash-ref x "form" ""))
+                      (else ""))))
+        (loop (cdr xs) (if (and (string? f) (> (string-length f) 0)) (cons f out) out))))))
+
+(define (mdl-param-row params pname)
+  (let loop ((xs params))
+    (if (or (not (pair? xs)) (null? xs))
+      #f
+      (if (string=? (car (car xs)) pname)
+        (car xs)
+        (loop (cdr xs))))))
+
+(define (mdl-spec-match tmpl sp params)
+  (let ((kind (car tmpl)) (k2 (if (pair? sp) (car sp) "")))
+    (if (or (not (string? kind)) (not (string? k2)) (not (string=? kind k2)))
+      (list #f (list))
+      (let ((tx (cdr tmpl)) (sx (cdr sp)))
+        (if (not (= (length tx) (length sx)))
+          (list #f (list))
+          (let loop ((ts tx) (ss sx) (vals (list)) (ok #t))
+            (if (or (not (pair? ts)) (null? ts))
+              (list ok vals)
+              (let ((ta (car ts)) (sa (if (pair? ss) (car ss) #f)))
+                (cond
+                  ((or (not ok) (not (pair? ss)))
+                   (loop (cdr ts) (if (pair? ss) (cdr ss) (list)) vals #f))
+                  ((string? ta)
+                   (let ((prow (mdl-param-row params ta)))
+                     (if (pair? prow)
+                       ; Parameter: source must be a number inside [lo, hi].
+                       (if (and (number? sa)
+                                (>= (exact->inexact sa) (car (cdr (cdr prow))))
+                                (<= (exact->inexact sa) (car (cdr (cdr (cdr prow))))))
+                         (loop (cdr ts) (cdr ss) (append vals (list (exact->inexact sa))) ok)
+                         (loop (cdr ts) (cdr ss) vals #f))
+                       (if (and (string? sa) (string=? ta sa))
+                         (loop (cdr ts) (cdr ss) vals ok)
+                         (loop (cdr ts) (cdr ss) vals #f)))))
+                  ((number? ta)
+                   (if (and (number? sa)
+                            (< (abs (- (exact->inexact ta) (exact->inexact sa))) 0.0001))
+                     (loop (cdr ts) (cdr ss) vals ok)
+                     (loop (cdr ts) (cdr ss) vals #f)))
+                  (else (loop (cdr ts) (cdr ss) vals #f)))))))))))
+
+(define (mdl-match-window motif specs start)
+  (let* ((tmpl (motif-body-specs-of motif))
+         (params (motif-params-of motif))
+         (n (length tmpl)))
+    (if (or (< (+ start n) (+ 0 n)) (> (+ start n) (length specs)))
+      #f
+      (let loop ((ts tmpl) (k start) (vals (list)))
+        (if (or (not (pair? ts)) (null? ts))
+          vals
+          (let ((got (mdl-spec-match (car ts) (list-ref specs k) params)))
+            (if (not (car got))
+              #f
+              (loop (cdr ts) (+ k 1) (append vals (car (cdr got)))))))))))
+
+; Rewrite one specs list using the given motif hashes in order.
+; Returns the rewritten node: (seq spec-or-call ...).
+(define (mdl-rewrite-specs motifs specs)
+  (let ((n (length specs)))
+    (let loop ((i 0) (out (list)))
+      (if (>= i n)
+        (reverse out)
+        (let trym ((ms motifs))
+          (if (or (not (pair? ms)) (null? ms))
+            (loop (+ i 1) (cons (list-ref specs i) out))
+            (let ((vals (mdl-match-window (car ms) specs i)))
+              (if vals
+                (let* ((name (motif-name-of (car ms)))
+                       (call (cons name vals)))
+                  (loop (+ i (length (motif-body-specs-of (car ms)))) (cons call out)))
+                (trym (cdr ms))))))))))
+
+(define (mdl-motif-def-size motif)
+  (let* ((params (motif-params-of motif))
+         (pform (cons "params" (map (lambda (row) (list (car row)
+                                                        (car (cdr row))
+                                                        (car (cdr (cdr row)))
+                                                        (car (cdr (cdr (cdr row))))))
+                                    params)))
+         (specs (motif-body-specs-of motif))
+         (bform (list "body" (cons "seq" specs)))
+         (def (list "motif" (motif-name-of motif) pform bform)))
+    (mdl-ast-size def)))
+
+(define (mdl-rewritten-size motifs form)
+  (let ((specs (specs-of-form form)))
+    (if (not specs)
+      0
+      (mdl-ast-size (cons "seq" (mdl-rewrite-specs motifs specs))))))
+
+(define (mdl-l1 motifs forms)
+  (+ (let loop ((xs motifs) (n 0))
+       (if (or (not (pair? xs)) (null? xs))
+         n
+         (loop (cdr xs) (+ n (mdl-motif-def-size (car xs))))))
+     (let loop ((xs forms) (n 0))
+       (if (or (not (pair? xs)) (null? xs))
+         n
+         (let ((f (mdl-form-of (car xs))))
+           (loop (cdr xs) (+ n (if f (mdl-rewritten-size motifs f) 0))))))))
+
+(define (mdl-gain motif forms)
+  (let* ((fs (mdl-corpus-forms forms))
+         (l0 (mdl-l0-forms fs))
+         (l1 (mdl-l1 (list motif) fs)))
+    (- l0 l1)))
+
+(define (mdl-sort-motifs motifs forms)
+  (let ((scored (let loop ((xs motifs) (out (list)))
+                  (if (or (not (pair? xs)) (null? xs))
+                    out
+                    (loop (cdr xs)
+                          (cons (list (mdl-gain (car xs) forms) (car xs)) out))))))
+    (let insert-all ((xs scored) (acc (list)))
+      (if (or (not (pair? xs)) (null? xs))
+        (map (lambda (row) (car (cdr row))) acc)
+        (let* ((item (car xs))
+               (sc (car item)))
+          (let place ((ys acc) (head (list)))
+            (if (or (not (pair? ys)) (null? ys) (>= sc (car (car ys))))
+              (insert-all (cdr xs) (append (reverse head) (cons item ys)))
+              (place (cdr ys) (cons (car ys) head)))))))))
+
+; Greedy MDL selection: sort by individual gain, add only when combined
+; compression improves. Returns (selected final-gain l0 l1).
+(define (mdl-select motifs forms)
+  (let* ((fs (mdl-corpus-forms forms))
+         (l0 (mdl-l0-forms fs))
+         (sorted (mdl-sort-motifs motifs fs)))
+    (let loop ((xs sorted) (sel (list)) (best (- l0 l0)) (best-l1 l0))
+      (if (or (not (pair? xs)) (null? xs))
+        (list (reverse sel) best l0 best-l1)
+        (let* ((cand (append (reverse sel) (list (car xs))))
+               (l1 (mdl-l1 cand fs))
+               (gain (- l0 l1)))
+          (if (> gain best)
+            (loop (cdr xs) (cons (car xs) sel) gain l1)
+            (loop (cdr xs) sel best best-l1)))))))
+
+; Expand a rewritten node back to a normal seq form (for equivalence tests).
+(define (mdl-unrewrite specs-out motifs)
+  (let loop ((xs specs-out) (out (list)))
+    (if (or (not (pair? xs)) (null? xs))
+      (reverse out)
+      (let ((item (car xs)))
+        (let ((m (if (and (pair? item) (string? (car item)))
+                  (motif-find-by-name motifs (car item))
+                  #f)))
+          (if (hash? m)
+            (let* ((vals (cdr item))
+                   (expanded (motif-body-specs-expanded m vals)))
+              (loop (cdr xs) (append (reverse expanded) out)))
+            (loop (cdr xs) (cons item out))))))))
+
+(define (mdl-rewrite-text motifs form-text)
+  (let ((specs (mdl-specs-of form-text)))
+    (if (not specs)
+      ""
+      (string-append "(seq" (motif-specs-text (mdl-rewrite-specs motifs specs)) ")"))))
+
+(define (mdl-unrewrite-text motifs rewritten-text)
+  (let ((specs (mdl-specs-of rewritten-text)))
+    (if (not specs)
+      ""
+      (string-append "(seq" (motif-specs-text (mdl-unrewrite specs motifs)) ")"))))
+
+; Context token: distinct tags (biome, band, speed, style, wish, phase, level).
+(define (mdl-sanitize s)
+  (let ((n (string-length s)))
+    (let loop ((i 0) (out ""))
+      (if (>= i n)
+        out
+        (let* ((c (string-ref s i))
+               (ok (or (and (>= c 65) (<= c 90))
+                       (and (>= c 97) (<= c 122))
+                       (and (>= c 48) (<= c 57))
+                       (= c 45))))
+          (loop (+ i 1) (string-append out (if ok (substring s i (+ i 1)) "-"))))))))
+
+(define (mdl-num-tag x fallback)
+  (cond
+    ((number? x) (number->string (floor (exact->inexact x))))
+    ((string? x) (mdl-sanitize x))
+    (else fallback)))
+
+(define (mdl-context-token ctx)
+  (if (not (hash? ctx))
+    "c-none"
+    (string-append
+      "c-"
+      (mdl-sanitize (let ((v (hash-ref ctx "biome" "garden"))) (if (string? v) v "garden")))
+      "-" (mdl-num-tag (hash-ref ctx "band" 0) "0")
+      "-" (mdl-num-tag (hash-ref ctx "speed" 8) "8")
+      "-" (mdl-sanitize (let ((v (hash-ref ctx "style" "h1s1w1d1g1t1"))) (if (string? v) v "h1s1w1d1g1t1")))
+      "-" (mdl-sanitize (let ((v (hash-ref ctx "wish" "none"))) (if (string? v) v "none")))
+      "-" (mdl-sanitize (let ((v (hash-ref ctx "phase" "build"))) (if (string? v) v "build")))
+      "-" (mdl-num-tag (hash-ref ctx "level" 1) "1"))))
+
+(define (mdl-set-motif lib name row)
+  (let loop ((xs lib) (out (list)))
+    (if (or (not (pair? xs)) (null? xs))
+      (reverse out)
+      (if (string=? (hash-ref (car xs) "name" "") name)
+        (loop (cdr xs) (cons row out))
+        (loop (cdr xs) (cons (car xs) out))))))
+
+(define (mdl-sync-meta row)
+  (let ((meta (hash-ref row "meta" (hash))))
+    (hash-set row "meta"
+              (hash-set (hash-set (hash-set (hash-set meta
+                "state" (hash-ref row "state" "candidate"))
+                "gain" (hash-ref row "gain" 0.0))
+                "reuse" (hash-ref row "reuse" 0))
+                "contexts" (hash-ref row "contexts" (list))))))
+
+(define (mdl-motif-member? xs s)
+  (let loop ((ys xs))
+    (if (or (not (pair? ys)) (null? ys))
+      #f
+      (if (string=? (car ys) s) #t (loop (cdr ys))))))
+
+; Record one clean learned-chunk pass in a distinct context.
+(define (motif-reuse-note lib name ctx)
+  (let ((row (motif-find-by-name lib name)))
+    (if (not (hash? row))
+      lib
+      (let* ((token (mdl-context-token ctx))
+             (old (hash-ref row "contexts" (list)))
+             (next (if (mdl-motif-member? old token) old (append old (list token))))
+             (row1 (hash-set (hash-set row "contexts" next) "reuse" (length next))))
+        (mdl-set-motif lib name (mdl-sync-meta row1))))))
+
+; Update gain and state for every motif. total-chunks is the run's chunk
+; counter; born and observation windows use the same counter scale.
+(define (mdl-candidate-state m gain reuse total born-n)
+  (cond
+    ((and (>= gain MOTIF-GAIN-MIN) (>= reuse MOTIF-REUSE-MIN)) "kept")
+    ((>= (- total born-n) MOTIF-OBSERVE-CHUNKS) "pruned")
+    (else "candidate")))
+
+(define (mdl-kept-next m gain reuse meta0)
+  (cond
+    ((< gain MOTIF-GAIN-MIN) (list "candidate" meta0 0))
+    (else
+     (let* ((prev (hash-ref meta0 "sweep-reuse" -1))
+            (idle0 (hash-ref meta0 "sweep-idle" 0))
+            (idle (if (= reuse prev) (+ idle0 1) 0)))
+       (if (>= idle MOTIF-STALE-SWEEPS)
+         (list "candidate" meta0 0)
+         (list "kept" meta0 idle))))))
+
+(define (mdl-reconcile-row m fs total)
+  (let* ((name (hash-ref m "name" ""))
+         (state (hash-ref m "state" "candidate"))
+         (born (hash-ref m "born" 0))
+         (born-n (if (number? born) (floor (exact->inexact born)) 0))
+         (reuse (hash-ref m "reuse" 0))
+         (gain (mdl-gain m fs))
+         (meta0 (hash-ref m "meta" (hash)))
+         (m0 (hash-set m "gain" (exact->inexact gain)))
+         (step
+           (cond
+             ((string=? state "banned") (list "banned" meta0 0))
+             ((string=? state "pinned") (list "pinned" meta0 0))
+             ((string=? state "pruned") (list "pruned" meta0 0))
+             ((string=? state "candidate")
+              (let ((ns (mdl-candidate-state m0 gain reuse total born-n)))
+                (list ns meta0 0)))
+             ((string=? state "kept")
+              (mdl-kept-next m0 gain reuse meta0))
+             (else (list state meta0 0))))
+         (ns (car step))
+         (meta1 (car (cdr step)))
+         (idle1 (car (cdr (cdr step))))
+         (reset-reuse (and (string=? state "kept") (string=? ns "candidate")))
+         (reuse1 (if reset-reuse 0 reuse))
+         (ctxs1 (if reset-reuse (list) (hash-ref m0 "contexts" (list))))
+         (meta2 (hash-set (hash-set meta1 "sweep-reuse" reuse1)
+                          "sweep-idle" idle1))
+         (row1 (hash-set (hash-set (hash-set (hash-set m0 "state" ns)
+                                            "reuse" reuse1)
+                                   "contexts" ctxs1)
+                         "meta" (hash-set meta2 "state" ns))))
+    (mdl-sync-meta row1)))
+
+(define (motif-reconcile lib forms total-chunks)
+  (let ((fs (if (pair? forms) forms (list)))
+        (total (if (number? total-chunks)
+                 (floor (exact->inexact total-chunks))
+                 0)))
+    (let loop ((xs lib) (out (list)))
+      (if (or (not (pair? xs)) (null? xs))
+        (reverse out)
+        (loop (cdr xs) (cons (mdl-reconcile-row (car xs) fs total) out))))))
+
+(void)

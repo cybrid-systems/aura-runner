@@ -199,6 +199,7 @@
     (begin
       (require "lib/pain")
       (require "lib/motif-mine")
+      (require "lib/motif-mdl")
       (set! learn-ready #t)
       (if (not motif-lib-loaded)
         (let* ((custom (let ((v (try (getenv "LUMEN_MOTIFS_FILE") (catch (e) ""))))
@@ -269,6 +270,15 @@
                                                  pain-cur-verbs pain-cur-mask
                                                  (list-ref row 12))))))
         (if (> (length next) 256) (take-n next 256) next)))
+    (if (and (string=? origin "learned")
+             (string? (list-ref row 8)) (> (string-length (list-ref row 8)) 0)
+             (= (+ pain-cur-bumps pain-cur-oops) 0))
+      (set! motif-reuse-queue
+            (append motif-reuse-queue
+                    (list (list (list-ref row 8)
+                                biome0 band0 speed0 style0
+                                wish-recent wave-phase level0))))
+      #f)
     (pain-reset-cur!)))
 
 (define (pain-settle-passed!)
@@ -304,6 +314,9 @@
 (define motif-lib-dirty #f)
 (define motif-public-dirty #f)
 (define motifs-subscribed #f)
+(define motif-reuse-queue (list))
+(define motif-sweep-tick 0)
+(define wish-recent "none")
 
 (define (motif-corpus-forms)
   (let ((corpus (if (hash? pain-st) (pain-corpus pain-st) (list))))
@@ -431,6 +444,25 @@
                     #f))
                 #f))
             #f))
+        (if (pair? motif-reuse-queue)
+          (let ((row (car motif-reuse-queue)))
+            (set! motif-reuse-queue (cdr motif-reuse-queue))
+            (motif-set-lib!
+              (motif-reuse-note motif-lib (list-ref row 0)
+                (hash "biome" (list-ref row 1)
+                      "band" (list-ref row 2)
+                      "speed" (list-ref row 3)
+                      "style" (list-ref row 4)
+                      "wish" (list-ref row 5)
+                      "phase" (list-ref row 6)
+                      "level" (list-ref row 7)))))
+          #f)
+        (set! motif-sweep-tick (+ motif-sweep-tick 1))
+        (if (and (pair? motif-lib) (= (modulo motif-sweep-tick 8) 0))
+          (motif-set-lib!
+            (motif-reconcile motif-lib (motif-corpus-forms)
+              (if (hash? pain-st) (hash-ref pain-st "traces" 0) 0)))
+          #f)
         (if (pair? motif-lib)
           (try (motif-gate-one!) (catch (e) #f))
           #f)
@@ -2911,6 +2943,7 @@
   (set! chunks (list))
   (set! pain-obs-queue (list))
   (set! pain-pending (list))
+  (set! motif-reuse-queue (list))
   (pain-reset-cur!)
   (set! next-id 0)
   (set! next-x 0.0)
@@ -7929,6 +7962,7 @@
 ; decides what the sentence means; this function only applies the action
 ; and reports whether it changed the game.
 (define (wish-intent! act name dir say)
+  (set! wish-recent (if (and (string? act) (> (string-length act) 0)) act "none"))
   (let ((zh (string=? wish-locale "zh")))
     (cond
       ((string=? act "drop-pal")
@@ -11047,6 +11081,39 @@
       ((string=? op "motifs")
        (set! motifs-subscribed #t)
        (send c (hash "op" "motifs" "items" (motif-public-list motif-lib))))
+      ((string=? op "motif-pin")
+       (let ((name (hash-ref msg "name" "")))
+         (try (ensure-learn!) (catch (e) #f))
+         (let ((row (motif-find-by-name motif-lib name)))
+           (if (hash? row)
+             (begin
+               (motif-set-lib! (motif-set-state motif-lib name "pinned"))
+               (try (persist-motifs!) (catch (e) #f))
+               (try (motif-publish!) (catch (e) #f)))
+             #f))
+         (send c (hash "op" "motifs" "items" (motif-public-list motif-lib)))))
+      ((string=? op "motif-ban")
+       (let ((name (hash-ref msg "name" "")))
+         (try (ensure-learn!) (catch (e) #f))
+         (let ((row (motif-find-by-name motif-lib name)))
+           (if (hash? row)
+             (begin
+               (motif-set-lib! (motif-set-state motif-lib name "banned"))
+               (try (persist-motifs!) (catch (e) #f))
+               (try (motif-publish!) (catch (e) #f)))
+             #f))
+         (send c (hash "op" "motifs" "items" (motif-public-list motif-lib)))))
+      ((string=? op "motif-unban")
+       (let ((name (hash-ref msg "name" "")))
+         (try (ensure-learn!) (catch (e) #f))
+         (let ((row (motif-find-by-name motif-lib name)))
+           (if (hash? row)
+             (begin
+               (motif-set-lib! (motif-set-state motif-lib name "candidate"))
+               (try (persist-motifs!) (catch (e) #f))
+               (try (motif-publish!) (catch (e) #f)))
+             #f))
+         (send c (hash "op" "motifs" "items" (motif-public-list motif-lib)))))
       ((string=? op "pain-stats")
        (let ((st (if (hash? pain-st) pain-st (pain-blank))))
          (send c (hash "op" "pain-stats"

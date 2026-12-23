@@ -108,7 +108,7 @@ async function stopCore(core) {
   });
 }
 
-const tmpDir = fs.mkdtempSync(path.join(root, "lib", ".motif-persist-"));
+const tmpDir = fs.mkdtempSync(path.join(root, "lib", "motif-persist-"));
 const outFile = path.join(tmpDir, "motifs-learned.aura");
 
 try {
@@ -138,7 +138,7 @@ try {
     let learned = null;
     let items = null;
     let persisted = null;
-    for (let i = 0; i < 40; i++) {
+    for (let i = 0; i < 160; i++) {
       const m = await c1.io.next(25000);
       if (m.op === "chunk" && m.origin === "learned" && !learned) learned = m;
       if (m.op === "motifs") items = m.items || [];
@@ -146,6 +146,7 @@ try {
       if (learned && items && persisted) break;
       if (m.op === "state") {
         c1.io.send({ op: "tick", dt: 50, jump: 0, slide: 0, lane: 0 });
+        await new Promise((r) => setTimeout(r, 15));
       }
     }
     if (!persisted || persisted.count < 1 || !persisted.source.includes("(motif m1")) {
@@ -158,8 +159,66 @@ try {
       throw new Error("no origin=learned chunk: " + JSON.stringify(learned && learned.origin));
     }
     fs.writeFileSync(outFile, persisted.source, "utf8");
+
+    // 2b. Human veto: pin and ban update state and persist.
+    c1.io.send({ op: "motif-pin", name: "m1" });
+    let pinnedMsg = null;
+    for (let i = 0; i < 30; i++) {
+      const m = await c1.io.next(15000);
+      if (m.op === "motifs" && (m.items || []).some((r) => r.name === "m1" && r.state === "pinned")) {
+        pinnedMsg = m;
+        break;
+      }
+    }
+    if (!pinnedMsg) throw new Error("motif-pin did not update state");
+    c1.io.send({ op: "motif-ban", name: "m1" });
+    let bannedPersist = null;
+    let bannedItems = null;
+    for (let i = 0; i < 40; i++) {
+      const m = await c1.io.next(15000);
+      if (m.op === "motifs" && (m.items || []).some((r) => r.name === "m1" && r.state === "banned")) {
+        bannedItems = m.items;
+      }
+      if (m.op === "persist-motifs" && typeof m.source === "string" && m.source.includes("(state banned)")) {
+        bannedPersist = m;
+      }
+      if (bannedItems && bannedPersist) break;
+    }
+    if (!bannedItems || !bannedPersist) throw new Error("motif-ban did not persist state banned");
+    fs.writeFileSync(outFile, bannedPersist.source, "utf8");
   } finally {
     await stopCore(c1);
+  }
+
+  // 2c. Banned state survives restart and stops learned generation; unban restores.
+  const c2 = await bootCore(outFile, 18788);
+  try {
+    c2.io.send({ op: "hello", seed: 42, evolver: 1 });
+    c2.io.send({ op: "motifs" });
+    let items2 = null;
+    let sawLearned = false;
+    for (let i = 0; i < 40; i++) {
+      const m = await c2.io.next(15000);
+      if (m.op === "chunk" && m.origin === "learned") sawLearned = true;
+      if (m.op === "motifs") items2 = m.items || [];
+      if (items2) break;
+    }
+    if (!items2 || !items2.some((r) => r.name === "m1" && r.state === "banned")) {
+      throw new Error("banned state lost after restart: " + JSON.stringify(items2));
+    }
+    if (sawLearned) throw new Error("banned motif still generated a learned chunk");
+    c2.io.send({ op: "motif-unban", name: "m1" });
+    let afterUnban = null;
+    for (let i = 0; i < 30; i++) {
+      const m = await c2.io.next(15000);
+      if (m.op === "motifs" && (m.items || []).some((r) => r.name === "m1" && r.state === "candidate")) {
+        afterUnban = m.items;
+        break;
+      }
+    }
+    if (!afterUnban) throw new Error("motif-unban did not restore candidate");
+  } finally {
+    await stopCore(c2);
   }
 
   // 3. The written file reloads cleanly through Aura and lib/motif-mine.
