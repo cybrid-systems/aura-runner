@@ -1,0 +1,784 @@
+; EDSL abstraction miner for self-discovered motifs (W0/MVP-2, #204).
+; Parses success-corpus phrases, anti-unifies repeated 2..6 spec windows
+; into parameterized (seq ...) bodies, serializes them to an Aura module
+; (lib/motifs-learned.aura), and expands them back to normal seq forms.
+; Pure data/functions: no evo:trial, no rebind, no file writes.
+(require "lib/sexp")
+(require "lib/gen")
+(require "lib/motifs-learned")
+(require "std/string" all:)
+
+(define MOTIFS-CAP 16)
+(define MOTIF-WIN-MIN 2)
+(define MOTIF-WIN-MAX 6)
+(define MOTIF-MIN-OCC 3)
+(define MOTIF-MIN-SOURCES 2)
+(define MOTIF-MAX-WINDOWS 64)
+(define MOTIF-DEFAULT-RULES (rules-of 32.0 11.2 8.0 0.48 0.12 0.12))
+
+(define (motif-form-of x)
+  (cond
+    ((string? x) x)
+    ((hash? x) (let ((f (hash-ref x "form" #f))) (if (string? f) f "")))
+    (else "")))
+
+(define (motif-mem-string? xs s)
+  (let loop ((ys xs))
+    (if (or (not (pair? ys)) (null? ys))
+      #f
+      (if (and (string? (car ys)) (string=? (car ys) s)) #t (loop (cdr ys))))))
+
+(define (motif-add-string xs s cap)
+  (if (or (not (string? s)) (= (string-length s) 0) (motif-mem-string? xs s))
+    xs
+    (let ((next (append xs (list s))))
+      (if (> (length next) cap)
+        (let loop ((ys next) (skip (- (length next) cap)))
+          (if (<= skip 0) ys (loop (cdr ys) (- skip 1))))
+        next))))
+
+(define (motif-take xs n)
+  (if (<= n 0)
+    (list)
+    (if (or (not (pair? xs)) (null? xs))
+      (list)
+      (cons (car xs) (motif-take (cdr xs) (- n 1))))))
+
+(define (motif-drop xs n)
+  (if (or (<= n 0) (not (pair? xs)) (null? xs))
+    xs
+    (motif-drop (cdr xs) (- n 1))))
+
+(define (motif-join xs sep)
+  (let loop ((ys xs) (out ""))
+    (if (or (not (pair? ys)) (null? ys))
+      out
+      (loop (cdr ys)
+            (if (string=? out "") (car ys) (string-append out sep (car ys)))))))
+
+(define (motif-fmt n)
+  (if (number? n)
+    (exact->inexact n)
+    0.0))
+
+(define (motif-num-str n)
+  (token-num (exact->inexact (if (number? n) n 0.0))))
+
+; Skeleton of a spec window: symbols stay, numbers and param symbols become "_".
+(define (motif-atom-skel a pnames)
+  (cond
+    ((number? a) "_")
+    ((and (string? a) (motif-mem-string? pnames a)) "_")
+    ((string? a) a)
+    (else "?")))
+
+(define (motif-spec-skel sp pnames)
+  (let loop ((xs sp) (out (list)))
+    (if (or (not (pair? xs)) (null? xs))
+      (string-append "(" (motif-join (reverse out) " ") ")")
+      (loop (cdr xs) (cons (motif-atom-skel (car xs) pnames) out)))))
+
+(define (motif-specs-skel specs pnames)
+  (let loop ((ss specs) (out (list)))
+    (if (or (not (pair? ss)) (null? ss))
+      (motif-join (reverse out) " ")
+      (loop (cdr ss) (cons (motif-spec-skel (car ss) pnames) out)))))
+
+(define (motif-form-specs form-text)
+  (if (not (string? form-text))
+    #f
+    (let ((form (sexp-parse form-text)))
+      (if (not form)
+        #f
+        (specs-of-form form)))))
+
+(define (motif-skeleton-form form-text)
+  (let ((specs (motif-form-specs form-text)))
+    (if specs (motif-specs-skel specs (list)) form-text)))
+
+; Legal numeric range from lib/gen place-one. Returns (lo hi) or #f.
+(define (motif-legal-range kind idx)
+  (cond
+    ((string=? kind "ground")
+     (if (= idx 1) (list 0.8 18.0) #f))
+    ((string=? kind "slope")
+     (cond ((= idx 1) (list -0.16 0.16))
+           ((= idx 2) (list 0.8 18.0))
+           (else #f)))
+    ((string=? kind "gap")
+     (if (= idx 1) (list 0.4 8.0) #f))
+    ((string=? kind "hurdle")
+     (cond ((= idx 1) (list 0.15 3.0))
+           ((= idx 2) (list 0.35 2.2))
+           (else #f)))
+    ((string=? kind "gate")
+     (cond ((= idx 1) (list 0.3 1.6))
+           ((= idx 2) (list 0.35 2.0))
+           (else #f)))
+    ((string=? kind "coin")
+     (if (= idx 1) (list 0.4 2.4) #f))
+    ((string=? kind "spring")
+     (if (= idx 1) (list 0.45 1.6) #f))
+    ((string=? kind "block")
+     (cond ((= idx 1) (list 0.0 2.0))
+           ((= idx 2) (list 0.5 2.2))
+           (else #f)))
+    ((string=? kind "coin-lane")
+     (cond ((= idx 1) (list 0.0 2.0))
+           ((= idx 2) (list 0.4 2.4))
+           (else #f)))
+    ((string=? kind "flyer")
+     (cond ((= idx 2) (list 0.0 2.0))
+           ((= idx 3) (list 0.55 0.85))
+           (else #f)))
+    ((string=? kind "bend")
+     (if (= idx 1) (list 0.12 0.65) #f))
+    (else #f)))
+
+(define (motif-clamp-range kind idx lo hi def)
+  (let ((legal (motif-legal-range kind idx)))
+    (if (not legal)
+      (list lo hi)
+      (let* ((gl (car legal))
+             (gh (car (cdr legal)))
+             (l (if (< lo gl) gl lo))
+             (h (if (> hi gh) gh hi)))
+        (if (string=? kind "slope")
+          ; Slope keeps a sign and a minimum grade of 0.04.
+          (if (>= (motif-fmt def) 0.0)
+            (list (max 0.04 l) (max 0.04 h))
+            (let ((h0 (min -0.04 h)))
+              (list (min -0.04 l) h0)))
+          (if (<= l h) (list l h) (list h l)))))))
+
+(define (motif-round2 v)
+  (/ (floor (+ (* (exact->inexact v) 100.0) 0.5)) 100.0))
+
+(define (motif-clamp v lo hi)
+  (if (< v lo) lo (if (> v hi) hi v)))
+
+; Fold one window observation into the skeleton accumulator.
+(define (motif-note-slot vh sk v)
+  (let ((old (hash-ref vh sk #f)))
+    (if (hash? old)
+      (hash-set vh sk
+                (hash "min" (min (hash-ref old "min" v) v)
+                      "max" (max (hash-ref old "max" v) v)
+                      "sum" (+ (hash-ref old "sum" v) v)
+                      "n" (+ (hash-ref old "n" 1) 1)))
+      (hash-set vh sk (hash "min" v "max" v "sum" v "n" 1)))))
+
+(define (motif-note-args vh xs si ai)
+  (if (or (not (pair? xs)) (null? xs))
+    vh
+    (let ((a (car xs)))
+      (if (number? a)
+        (let ((sk (string-append (number->string si) ":" (number->string ai))))
+          (motif-note-args (motif-note-slot vh sk (exact->inexact a))
+                           (cdr xs) si (+ ai 1)))
+        (motif-note-args vh (cdr xs) si (+ ai 1))))))
+
+(define (motif-note-spec-values vh sp si)
+  (motif-note-args vh (if (pair? sp) (cdr sp) (list)) si 1))
+
+(define (motif-note-window-values vh ss si)
+  (if (or (not (pair? ss)) (null? ss))
+    vh
+    (motif-note-window-values (motif-note-spec-values vh (car ss) si)
+                              (cdr ss) (+ si 1))))
+
+(define (motif-note-window obs specs src form)
+  (let* ((key (motif-specs-skel specs (list)))
+         (row (hash-ref obs key #f))
+         (vals0 (if (hash? row) (hash-ref row "values" (hash)) (hash)))
+         (n (if (hash? row) (hash-ref row "count" 0) 0))
+         (vals1 (motif-note-window-values vals0 specs 0))
+         (sources (if (hash? row) (hash-ref row "sources" (list)) (list)))
+         (forms (if (hash? row) (hash-ref row "forms" (list)) (list)))
+         (next (hash "count" (+ n 1)
+                     "sources" (motif-add-string sources src 16)
+                     "forms" (motif-add-string forms form 6)
+                     "values" vals1
+                     "win" (if (hash? row) (hash-ref row "win" specs) specs))))
+    (hash-set obs key next)))
+
+; Expand specs with a value map per (spec-index arg-index) -> number.
+(define (motif-template-specs win vals-hash)
+  (let loop-s ((ss win) (si 0) (params (list)) (out (list)))
+    (if (or (not (pair? ss)) (null? ss))
+      (list (reverse out) (reverse params))
+      (let ((sp (car ss)))
+        (let loop-a ((xs (cdr sp)) (ai 1) (sp-out (list (car sp))) (params2 params))
+          (if (or (not (pair? xs)) (null? xs))
+            (loop-s (cdr ss) (+ si 1) params2 (cons (reverse sp-out) out))
+            (if (number? (car xs))
+              (let* ((sk (string-append (number->string si) ":" (number->string ai)))
+                     (stat (hash-ref vals-hash sk #f))
+                     (mn (if (hash? stat) (hash-ref stat "min" (car xs)) (car xs)))
+                     (mx (if (hash? stat) (hash-ref stat "max" (car xs)) (car xs)))
+                     (sum (if (hash? stat) (hash-ref stat "sum" (car xs)) (car xs)))
+                     (n (if (hash? stat) (hash-ref stat "n" 1) 1))
+                     (avg (/ sum (max 1 n))))
+                (if (and (> mx mn) (not (= mx mn)))
+                  (let* ((pname (string-append "p" (number->string (+ 1 (length params2)))))
+                         (kind (car sp))
+                         (rng (motif-clamp-range kind ai mn mx avg))
+                         (lo (car rng))
+                         (hi (car (cdr rng)))
+                         (def (motif-round2 (motif-clamp avg lo hi)))
+                         (prow (list pname def lo hi)))
+                    (loop-a (cdr xs) (+ ai 1)
+                            (cons pname sp-out)
+                            (cons prow params2)))
+                  (loop-a (cdr xs) (+ ai 1) (cons (car xs) sp-out) params2)))
+              (loop-a (cdr xs) (+ ai 1) (cons (car xs) sp-out) params2))))))))
+
+; Replace param symbols in specs with the given values (a list in params order).
+(define (motif-apply-values specs params vals)
+  (let loop ((ss specs) (out (list)))
+    (if (or (not (pair? ss)) (null? ss))
+      (reverse out)
+      (let ((sp (car ss)))
+        (let loop-a ((xs sp) (acc (list)))
+          (if (or (not (pair? xs)) (null? xs))
+            (loop (cdr ss) (cons (reverse acc) out))
+            (let* ((a (car xs))
+                   (hit (let scan ((ps params) (vs vals) (k 0))
+                          (if (or (not (pair? ps)) (null? ps))
+                            #f
+                            (if (and (string? a)
+                                     (string=? a (car (car ps)))
+                                     (pair? vs))
+                              (car vs)
+                              (scan (cdr ps) (if (pair? vs) (cdr vs) (list)) (+ k 1)))))))
+              (loop-a (cdr xs) (cons (if hit (exact->inexact hit) a) acc)))))))))
+
+(define (motif-params-of m) (hash-ref m "params" (list)))
+(define (motif-body-specs-of m) (hash-ref m "body-specs" (list)))
+(define (motif-name-of m) (hash-ref m "name" ""))
+(define (motif-skeleton-of m) (hash-ref m "skeleton" ""))
+
+(define (motif-default-vals m)
+  (let ((ps (motif-params-of m)))
+    (let loop ((xs ps) (out (list)))
+      (if (or (not (pair? xs)) (null? xs))
+        (reverse out)
+        (loop (cdr xs) (cons (car (cdr (car xs))) out))))))
+
+(define (motif-body-specs-expanded m vals)
+  (motif-apply-values (motif-body-specs-of m) (motif-params-of m) vals))
+
+(define (motif-specs-text specs)
+  (let loop ((xs specs) (out ""))
+    (if (or (not (pair? xs)) (null? xs))
+      out
+      (loop (cdr xs) (string-append out " " (spec-src (car xs)))))))
+
+(define (motif-expand-text m vals)
+  (let ((specs (motif-body-specs-expanded m vals)))
+    (if (not (pair? specs))
+      ""
+      (string-append "(seq" (motif-specs-text specs) ")"))))
+
+(define (motif-values m seed)
+  (let ((ps (motif-params-of m))
+        (s (if (number? seed) (floor (exact->inexact seed)) 0)))
+    (let loop ((xs ps) (i 0) (out (list)))
+      (if (or (not (pair? xs)) (null? xs))
+        (reverse out)
+        (let* ((row (car xs))
+               (def (car (cdr row)))
+               (lo (car (cdr (cdr row))))
+               (hi (car (cdr (cdr (cdr row)))))
+               (span (- hi lo))
+               (slot (modulo (+ s (* i 7)) 5))
+               (u (- 0.5 (/ (exact->inexact slot) 4.0)))
+               (v (motif-round2 (motif-clamp (+ def (* span u 0.5)) lo hi))))
+          (loop (cdr xs) (+ i 1) (cons v out)))))))
+
+(define (motif-expand-for m seed)
+  (motif-expand-text m (motif-values m seed)))
+
+; Validate an expanded default against allowed symbols, layout and the
+; same fairness constraint-hash the gate uses.
+; Cheap structural validation: allowed symbols, layout envelope, budget,
+; geometry and spare margin. The full autopilot fairness gate runs when
+; the motif is selected through evo:trial (core idle path).
+(define (motif-hash-valid? m)
+  (if (or (not (hash? m)) (not (pair? (motif-body-specs-of m))))
+    #f
+    (let* ((text (motif-expand-text m (motif-default-vals m)))
+           (form (if (string? text) (sexp-parse text) #f))
+           (laid (if form (layout-form text MOTIF-DEFAULT-RULES) #f)))
+      (and form
+           (symbols-allowed? form)
+           (hash? laid)
+           (<= (hash-ref laid "geometry" 1.0) 0.0)
+           (<= (hash-ref laid "budget" 1.0) 0.0)
+           (>= (hash-ref laid "margin" 0.0) 0.25)))))
+
+(define (motif-valid-hash? m)
+  (and (hash? m)
+       (string? (hash-ref m "name" #f))
+       (pair? (motif-params-of m))
+       (motif-hash-valid? m)))
+
+(define (motif-make-hash name skeleton params specs meta)
+  (hash "name" name
+        "skeleton" skeleton
+        "params" params
+        "body-specs" specs
+        "meta" meta
+        "born" (hash-ref meta "born" 0)
+        "sources" (hash-ref meta "sources" (list))
+        "pains" (hash-ref meta "pains" (list))
+        "gain" (hash-ref meta "gain" 0.0)
+        "reuse" (hash-ref meta "reuse" 0)
+        "state" (hash-ref meta "state" "candidate")
+        "gate" (hash-ref meta "gate" "pending")
+        "contexts" (hash-ref meta "contexts" (list))
+        "count" (hash-ref meta "count" 0)))
+
+(define (motif-accum-form obs specs src form)
+  (let ((n (length specs)))
+    (let loop-s ((start 0) (a obs))
+      (if (>= start n)
+        a
+        (loop-s (+ start 1)
+                (let loop-l ((len MOTIF-WIN-MIN) (a2 a))
+                  (if (or (> len MOTIF-WIN-MAX) (> (+ start len) n))
+                    a2
+                    (loop-l (+ len 1)
+                            (motif-note-window a2
+                                               (motif-take (motif-drop specs start) len)
+                                               src form)))))))))
+
+; Mine one corpus into candidate motif hashes (no names yet).
+(define (motif-mine-candidates forms)
+  (let ((obs (let loop ((fs forms) (idx 0) (acc (hash)))
+               (if (or (not (pair? fs)) (null? fs))
+                 acc
+                 (let* ((form (motif-form-of (car fs)))
+                        (specs (motif-form-specs form)))
+                   (if (not specs)
+                     (loop (cdr fs) (+ idx 1) acc)
+                     (let ((acc1 (motif-accum-form acc specs
+                                                   (string-append "s" (number->string idx))
+                                                   form)))
+                       (loop (cdr fs) (+ idx 1) acc1))))))))
+    (let ((keys (hash-keys obs)))
+      (let loop ((ks keys) (acc (list)))
+        (if (or (not (pair? ks)) (null? ks))
+          (reverse acc)
+          (let* ((key (car ks))
+                 (row (hash-ref obs key #f))
+                 (cnt (if (hash? row) (hash-ref row "count" 0) 0))
+                 (srcs (if (hash? row) (hash-ref row "sources" (list)) (list)))
+                 (win (if (hash? row) (hash-ref row "win" (list)) (list)))
+                 (vals (if (hash? row) (hash-ref row "values" (hash)) (hash))))
+            (if (or (< cnt MOTIF-MIN-OCC) (< (length srcs) MOTIF-MIN-SOURCES))
+              (loop (cdr ks) acc)
+              (let* ((tpl (motif-template-specs win vals))
+                     (specs (car tpl))
+                     (params (car (cdr tpl))))
+                (if (or (not (pair? params)) (not (pair? specs)))
+                  (loop (cdr ks) acc)
+                  (let ((m (motif-make-hash ""
+                                            key params specs
+                                            (hash "sources" srcs
+                                                  "pains" (list)
+                                                  "forms" (hash-ref row "forms" (list))
+                                                  "count" cnt
+                                                  "born" 0 "gain" 0.0 "reuse" 0
+                                                  "state" "candidate" "gate" "pending"
+                                                  "contexts" (list)))))
+                    (if (motif-hash-valid? m)
+                      (loop (cdr ks) (cons m acc))
+                      (loop (cdr ks) acc))))))))))))
+
+; Full-batch convenience used by tests and the small offline path.
+(define (motif-mine forms)
+  (motif-merge-candidates (list) (motif-mine-candidates forms) 0))
+
+; Sliced miner: (motif-miner-blank forms) keeps a snapshot and walks it a
+; few forms per idle window.
+(define (motif-miner-blank forms)
+  (hash "forms" (if (pair? forms) forms (list))
+        "i" 0
+        "obs" (hash)
+        "done" #f
+        "candidates" (list)))
+
+(define (motif-miner-step miner budget)
+  (if (not (hash? miner))
+    miner
+    (if (hash-ref miner "done" #f)
+      miner
+      (let* ((forms (hash-ref miner "forms" (list)))
+             (n (length forms))
+             (i (hash-ref miner "i" 0))
+             (b (max 1 (if (number? budget) (floor budget) 1))))
+        (if (>= i n)
+          (hash-set miner "done" #t)
+          (let loop ((k i) (left b) (obs (hash-ref miner "obs" (hash))))
+            (if (or (>= k n) (<= left 0))
+              (let ((m1 (hash-set (hash-set miner "i" k) "obs" obs)))
+                (if (>= k n)
+                  (hash-set m1 "done" #t)
+                  m1))
+              (let* ((form (motif-form-of (list-ref forms k)))
+                     (specs (motif-form-specs form)))
+                (if (not specs)
+                  (loop (+ k 1) (- left 1) obs)
+                  (let ((obs1 (motif-accum-form obs specs
+                                                (string-append "s" (number->string k))
+                                                form)))
+                    (loop (+ k 1) (- left 1) obs1)))))))))))
+
+(define (motif-miner-finalize miner)
+  (if (or (not (hash? miner)) (not (hash-ref miner "done" #f)))
+    (list)
+    (let ((obs (hash-ref miner "obs" (hash))))
+      (let ((saved (hash-ref miner "forms" (list))))
+        (motif-mine-candidates saved)))))
+
+(define (motif-valid-name? name names)
+  (and (string? name) (> (string-length name) 0) (not (motif-mem-string? names name))))
+
+(define (motif-next-name lib)
+  (let loop ((k (+ 1 (length lib))))
+    (let ((name (string-append "m" (number->string k))))
+      (if (let scan ((xs lib))
+            (if (or (not (pair? xs)) (null? xs))
+              #f
+              (if (string=? (hash-ref (car xs) "name" "") name) #t (scan (cdr xs)))))
+        (loop (+ k 1))
+        name))))
+
+(define (motif-find-by-skel lib skel)
+  (let loop ((xs lib))
+    (if (or (not (pair? xs)) (null? xs))
+      #f
+      (if (string=? (hash-ref (car xs) "skeleton" "") skel)
+        (car xs)
+        (loop (cdr xs))))))
+
+(define (motif-find-by-name lib name)
+  (let loop ((xs lib))
+    (if (or (not (pair? xs)) (null? xs))
+      #f
+      (if (string=? (hash-ref (car xs) "name" "") name)
+        (car xs)
+        (loop (cdr xs))))))
+
+(define (motif-merge-params old new)
+  (if (not (= (length old) (length new)))
+    old
+    (let loop ((xs old) (ys new) (out (list)))
+      (if (or (not (pair? xs)) (null? xs))
+        (reverse out)
+        (let* ((a (car xs))
+               (b (car ys))
+               (pname (car a))
+               (lo (min (car (cdr (cdr a))) (car (cdr (cdr b)))))
+               (hi (max (car (cdr (cdr (cdr a)))) (car (cdr (cdr (cdr b))))))
+               (def (car (cdr a))))
+          (loop (cdr xs) (cdr ys) (cons (list pname def lo hi) out)))))))
+
+(define (motif-merge-meta old new)
+  (let ((sources (let loop ((xs (hash-ref old "sources" (list)))
+                            (ys (hash-ref new "sources" (list))) (acc (hash-ref old "sources" (list))))
+                   (if (or (not (pair? ys)) (null? ys))
+                     acc
+                     (loop xs (cdr ys) (motif-add-string acc (car ys) 32))))))
+    (hash-set old "sources" sources)))
+
+; Merge candidates into a motif library. Same skeleton merges observations;
+; banned skeletons are never re-introduced; new entries stop at the cap.
+(define (motif-merge-candidates lib candidates born)
+  (let ((base (if (pair? lib) lib (list)))
+        (cands (if (pair? candidates) candidates (list))))
+    (let loop ((cs cands) (l base))
+      (if (or (not (pair? cs)) (null? cs))
+        l
+        (let* ((c (car cs))
+               (skel (hash-ref c "skeleton" ""))
+               (existing (motif-find-by-skel l skel)))
+          (cond
+            ((and (hash? existing)
+                  (string=? (hash-ref existing "state" "") "banned"))
+             (loop (cdr cs) l))
+            ((hash? existing)
+             (let* ((old-params (hash-ref existing "params" (list)))
+                    (new-params (hash-ref c "params" (list)))
+                    (params (motif-merge-params old-params new-params))
+                    (meta (motif-merge-meta existing (hash-ref c "meta" (hash))))
+                    (merged (hash-set (hash-set existing "params" params)
+                                      "meta" meta)))
+               (loop (cdr cs)
+                     (let map ((xs l))
+                       (if (or (not (pair? xs)) (null? xs))
+                         (list)
+                         (if (equal? (hash-ref (car xs) "name" "") (hash-ref existing "name" ""))
+                           (cons merged (map (cdr xs)))
+                           (cons (car xs) (map (cdr xs)))))))))
+            ((>= (length l) MOTIFS-CAP)
+             (loop (cdr cs) l))
+            (else
+             (let* ((name (motif-next-name l))
+                    (meta (hash-set (hash-ref c "meta" (hash)) "born" born))
+                    (row (hash-set c "name" name)))
+               (loop (cdr cs) (append l (list (hash-set row "meta" meta))))))))))))
+
+; Serialize motif hash -> (motif NAME (params ...) (body ...) (meta ...)).
+(define (motif-text m)
+  (let* ((name (hash-ref m "name" ""))
+         (params (hash-ref m "params" (list)))
+         (specs (hash-ref m "body-specs" (list)))
+         (sources (hash-ref m "sources" (list)))
+         (pains (hash-ref m "pains" (list)))
+         (born (hash-ref m "born" 0))
+         (gain (hash-ref m "gain" 0.0))
+         (reuse (hash-ref m "reuse" 0))
+         (state (hash-ref m "state" "candidate"))
+         (contexts (hash-ref m "contexts" (list)))
+         (params-text
+           (let loop ((xs params) (out ""))
+             (if (or (not (pair? xs)) (null? xs))
+               out
+               (let ((row (car xs)))
+                 (loop (cdr xs)
+                       (string-append out " (" (car row) " "
+                                      (token-num (exact->inexact (car (cdr row)))) " "
+                                      (token-num (exact->inexact (car (cdr (cdr row))))) " "
+                                      (token-num (exact->inexact (car (cdr (cdr (cdr row)))))) ")"))))))
+         (meta-text
+           (string-append
+             " (meta"
+             " (born " (number->string (if (number? born) (floor born) 0)) ")"
+             " (pain" (let loop ((xs pains) (out ""))
+                        (if (or (not (pair? xs)) (null? xs)) out
+                          (loop (cdr xs) (string-append out " " (if (string? (car xs)) (car xs) "p"))))) ")"
+             " (sources" (let loop ((xs sources) (out ""))
+                           (if (or (not (pair? xs)) (null? xs)) out
+                             (loop (cdr xs) (string-append out " " (if (string? (car xs)) (car xs) "s"))))) ")"
+             " (gain " (token-num (exact->inexact gain)) ")"
+             " (reuse " (number->string (if (number? reuse) (floor reuse) 0)) ")"
+             " (state " (if (string? state) state "candidate") ")"
+             " (contexts" (let loop ((xs contexts) (out ""))
+                            (if (or (not (pair? xs)) (null? xs)) out
+                              (loop (cdr xs) (if (string? (car xs)) (string-append out " " (car xs)) out)))) "))")))
+    (string-append "(motif " name
+                   " (params" params-text ")"
+                   " (body (seq" (motif-specs-text specs) "))"
+                   meta-text ")")))
+
+(define (motif-escape-str s)
+  (let ((n (string-length s)))
+    (let loop ((i 0) (acc ""))
+      (if (>= i n)
+        acc
+        (let ((ch (substring s i (+ i 1))))
+          (cond
+            ((string=? ch "\\") (loop (+ i 1) (string-append acc "\\\\")))
+            ((string=? ch "\"") (loop (+ i 1) (string-append acc "\\\"")))
+            ((string=? ch "\n") (loop (+ i 1) (string-append acc " ")))
+            ((string=? ch "\r") (loop (+ i 1) acc))
+            (else (loop (+ i 1) (string-append acc ch)))))))))
+
+(define (motif-to-source motifs)
+  (let ((valid (if (pair? motifs) motifs (list))))
+    (if (not (pair? valid))
+      "; Auto-generated learned motifs persisted via to-source.\n(define motifs-learned-forms (list))\n"
+      (let loop ((xs valid) (out "; Auto-generated learned motifs persisted via to-source.\n(define motifs-learned-forms\n  (list"))
+        (if (or (not (pair? xs)) (null? xs))
+          (string-append out "))\n")
+          (loop (cdr xs)
+                (string-append out "\n    \"" (motif-escape-str (motif-text (car xs))) "\"")))))))
+
+(define (motif-clause forms key)
+  (let loop ((xs forms))
+    (if (or (not (pair? xs)) (null? xs))
+      #f
+      (let ((c (car xs)))
+        (if (and (pair? c) (string? (car c)) (string=? (car c) key))
+          c
+          (loop (cdr xs)))))))
+
+(define (motif-meta-one meta key fallback)
+  (let ((c (motif-clause meta key)))
+    (if (and (pair? c) (pair? (cdr c))) (car (cdr c)) fallback)))
+
+(define (motif-meta-list meta key)
+  (let ((c (motif-clause meta key)))
+    (if (and (pair? c) (pair? (cdr c))) (cdr c) (list))))
+
+(define (motif-parse-text text)
+  (if (not (string? text))
+    #f
+    (let ((form (sexp-parse text)))
+      (if (or (not (pair? form)) (not (string? (car form)))
+              (not (string=? (car form) "motif"))
+              (not (pair? (cdr form))) (not (string? (car (cdr form)))))
+        #f
+        (let* ((name (car (cdr form)))
+               (clauses (cdr (cdr form)))
+               (pc (motif-clause clauses "params"))
+               (bc (motif-clause clauses "body"))
+               (mc (motif-clause clauses "meta")))
+          (if (or (not (pair? pc)) (not (pair? bc)))
+            #f
+            (let* ((params (let loop ((xs (cdr pc)) (out (list)))
+                             (if (or (not (pair? xs)) (null? xs))
+                               (reverse out)
+                               (let ((row (car xs)))
+                                 (if (and (pair? row) (>= (length row) 4)
+                                          (string? (car row)) (number? (car (cdr row)))
+                                          (number? (car (cdr (cdr row))))
+                                          (number? (car (cdr (cdr (cdr row))))))
+                                   (loop (cdr xs)
+                                         (cons (list (car row)
+                                                     (exact->inexact (car (cdr row)))
+                                                     (exact->inexact (car (cdr (cdr row))))
+                                                     (exact->inexact (car (cdr (cdr (cdr row))))))
+                                               out))
+                                   (loop (cdr xs) out))))))
+                   (body-form (cdr bc))
+                   (specs (if (pair? body-form) (specs-of-form (car body-form)) #f))
+                   (pnames (let loop ((xs params) (out (list)))
+                             (if (or (not (pair? xs)) (null? xs)) (reverse out)
+                               (loop (cdr xs) (cons (car (car xs)) out))))))
+              (if (or (not specs) (null? params))
+                #f
+                (let* ((skel (motif-specs-skel specs pnames))
+                       (born (motif-meta-one mc "born" 0))
+                       (pains (motif-meta-list mc "pain"))
+                       (sources (motif-meta-list mc "sources"))
+                       (gain (motif-meta-one mc "gain" 0.0))
+                       (reuse (motif-meta-one mc "reuse" 0))
+                       (state (motif-meta-one mc "state" "candidate"))
+                       (contexts (motif-meta-list mc "contexts"))
+                       (meta (hash "born" (if (number? born) born 0)
+                                   "sources" sources
+                                   "pains" pains
+                                   "gain" (if (number? gain) (exact->inexact gain) 0.0)
+                                   "reuse" (if (number? reuse) (floor reuse) 0)
+                                   "state" (if (string? state) state "candidate")
+                                   "contexts" contexts
+                                   "count" 0)))
+                  (motif-make-hash name skel params specs meta))))))))))
+
+; Reload and validate a persisted list of motif texts. Invalid or
+; duplicate-skeleton entries are dropped; cap is MOTIFS-CAP.
+(define (motif-valid-learned forms)
+  (let loop ((xs (if (pair? forms) forms (list))) (skels (list)) (n 0) (acc (list)))
+    (if (or (not (pair? xs)) (null? xs) (>= n MOTIFS-CAP))
+      (reverse acc)
+      (let* ((raw (car xs))
+             (m (if (string? raw) (motif-parse-text raw) #f))
+             (sk (if (hash? m) (hash-ref m "skeleton" "") ""))
+             (ok (and (hash? m) (motif-valid-hash? m)
+                      (not (motif-mem-string? skels sk)))))
+        (if ok
+          (loop (cdr xs) (cons sk skels) (+ n 1) (cons m acc))
+          (loop (cdr xs) skels n acc))))))
+
+(define (motif-unescape-str s)
+  (let ((n (string-length s)))
+    (let loop ((i 0) (out ""))
+      (if (>= i n)
+        out
+        (let ((ch (substring s i (+ i 1))))
+          (if (and (string=? ch "\\") (< (+ i 1) n))
+            (let ((nx (substring s (+ i 1) (+ i 2))))
+              (cond
+                ((string=? nx "n") (loop (+ i 2) (string-append out " ")))
+                ((string=? nx "r") (loop (+ i 2) out))
+                ((string=? nx "\"") (loop (+ i 2) (string-append out "\"")))
+                ((string=? nx "\\") (loop (+ i 2) (string-append out "\\")))
+                (else (loop (+ i 2) (string-append out nx)))))
+            (loop (+ i 1) (string-append out ch))))))))
+
+; Read string literals that look like (motif ...) from a persisted
+; motifs-learned.aura source.
+(define (motif-forms-of-source text)
+  (if (not (string? text))
+    (list)
+    (let ((n (string-length text)))
+      (let loop ((i 0) (acc (list)))
+        (if (>= i n)
+          (reverse acc)
+          (if (not (= (string-ref text i) 34))
+            (loop (+ i 1) acc)
+            (let scan ((j (+ i 1)))
+              (if (>= j n)
+                (reverse acc)
+                (let ((c (string-ref text j)))
+                  (cond
+                    ((= c 92) (scan (+ j 2)))
+                    ((= c 34)
+                     (let* ((raw (substring text (+ i 1) j))
+                            (val (motif-unescape-str raw)))
+                       (if (string-prefix? val "(motif ")
+                         (loop (+ j 1) (cons val acc))
+                         (loop (+ j 1) acc))))
+                    (else (scan (+ j 1)))))))))))))
+
+(define (motif-boot)
+  (motif-valid-learned motifs-learned-forms))
+
+(define (motif-lib-source lib)
+  (motif-to-source (if (pair? lib) lib (list))))
+
+(define (motif-active m)
+  (let ((st (hash-ref m "state" "candidate"))
+        (gate (hash-ref m "gate" "pending")))
+    (not (or (string=? st "banned")
+             (string=? st "pruned")
+             (string=? gate "fail")))))
+
+(define (motif-active-list lib)
+  (let loop ((xs lib) (out (list)))
+    (if (or (not (pair? xs)) (null? xs))
+      (reverse out)
+      (loop (cdr xs) (if (motif-active (car xs)) (cons (car xs) out) out)))))
+
+(define (motif-replace-by-name lib name row)
+  (let loop ((xs lib) (out (list)))
+    (if (or (not (pair? xs)) (null? xs))
+      (reverse out)
+      (if (string=? (hash-ref (car xs) "name" "") name)
+        (loop (cdr xs) (cons row out))
+        (loop (cdr xs) (cons (car xs) out))))))
+
+(define (motif-set-gate lib name gate)
+  (let ((row (motif-find-by-name lib name)))
+    (if (not (hash? row))
+      lib
+      (motif-replace-by-name lib name (hash-set row "gate" gate)))))
+
+(define (motif-set-state lib name state)
+  (let ((row (motif-find-by-name lib name)))
+    (if (not (hash? row))
+      lib
+      (let* ((row1 (hash-set row "state" state))
+             (meta (hash-set (hash-ref row1 "meta" (hash)) "state" state)))
+        (motif-replace-by-name lib name (hash-set row1 "meta" meta))))))
+
+(define (motif-public-list lib)
+  (let loop ((xs lib) (out (list)))
+    (if (or (not (pair? xs)) (null? xs))
+      (reverse out)
+      (let ((m (car xs)))
+        (loop (cdr xs)
+              (cons (hash "name" (hash-ref m "name" "")
+                          "state" (hash-ref m "state" "candidate")
+                          "gain" (hash-ref m "gain" 0.0)
+                          "reuse" (hash-ref m "reuse" 0)
+                          "sources" (hash-ref m "sources" (list))
+                          "pains" (hash-ref m "pains" (list))
+                          "source" (motif-text m)
+                          "active" (motif-active m))
+                    out))))))
+
+(void)

@@ -198,7 +198,19 @@
     #t
     (begin
       (require "lib/pain")
+      (require "lib/motif-mine")
       (set! learn-ready #t)
+      (if (not motif-lib-loaded)
+        (let* ((custom (let ((v (try (getenv "LUMEN_MOTIFS_FILE") (catch (e) ""))))
+                         (if (and (string? v) (> (string-length v) 0)) v "")))
+               (forms (if (> (string-length custom) 0)
+                        (try (motif-forms-of-source (read-file custom)) (catch (e) (list)))
+                        motifs-learned-forms)))
+          (set! motif-lib (try (motif-valid-learned forms) (catch (e) (list))))
+          (set! motifs-src-now (motif-lib-source motif-lib))
+          (set! motifs-live-sent (if hot-loaded motifs-src-now ""))
+          (set! motif-lib-loaded #t))
+        #f)
       #t)))
 (define pain-st #f)
 (define pain-pending (list))
@@ -283,6 +295,174 @@
       #t)
     #f))
 
+(define motif-lib (list))
+(define motif-lib-loaded #f)
+(define motifs-live-sent "")
+(define motifs-persisted-sent "")
+(define motif-miner #f)
+(define motif-mined-len -1)
+(define motif-lib-dirty #f)
+(define motif-public-dirty #f)
+(define motifs-subscribed #f)
+
+(define (motif-corpus-forms)
+  (let ((corpus (if (hash? pain-st) (pain-corpus pain-st) (list))))
+    (let loop ((xs corpus) (out (list)))
+      (if (or (not (pair? xs)) (null? xs))
+        (reverse (if (and (string? motif-now) (> (string-length motif-now) 0))
+                   (cons motif-now out)
+                   out))
+        (let ((f (hash-ref (car xs) "form" "")))
+          (loop (cdr xs) (if (and (string? f) (> (string-length f) 0)) (cons f out) out)))))))
+
+(define (motif-set-lib! newlib)
+  (let ((old (motif-lib-source motif-lib)))
+    (set! motif-lib newlib)
+    (let ((newsrc (motif-lib-source newlib)))
+      (if (not (string=? newsrc old))
+        (begin
+          (set! motifs-src-now newsrc)
+          (set! motif-lib-dirty #t)
+          (set! motif-public-dirty #t)
+          #t)
+        #f))))
+
+(define (motif-gate-one!)
+  (if (or chat-open? llm-posting? trial-open)
+    #f
+    (let ((pending (let loop ((xs motif-lib))
+                     (if (or (not (pair? xs)) (null? xs))
+                       #f
+                       (let ((m (car xs)))
+                         (if (and (motif-active m)
+                                  (not (string=? (hash-ref m "gate" "pending") "ok"))
+                                  (not (string=? (hash-ref m "gate" "pending") "fail")))
+                           m
+                           (loop (cdr xs))))))))
+      (if (not (hash? pending))
+        #f
+        (let* ((name (hash-ref pending "name" ""))
+               (form (motif-expand-for pending (+ (floor seed) (floor level-n))))
+               (laid (layout-form form (rules-hash)))
+               (fair (and (hash? laid)
+                          (<= (hash-ref laid "geometry" 1.0) 0.0)
+                          (<= (hash-ref laid "budget" 1.0) 0.0)
+                          (margin-ok? laid)))
+               (cand (evo:candidate form (hash "id" (string-append "motif-" name)
+                                               "target" "motifs-form")))
+               (trial (open-trial cand
+                                 (hash "timeout-ms" 1500
+                                       "apply" (lambda (c) #t)
+                                       "evaluate"
+                                       (lambda (c)
+                                         (hash "status" "ok"
+                                               "objectives" (hash "fair" (if fair 1.0 0.0))
+                                               "constraints"
+                                               (hash "budget" (if (hash? laid) (hash-ref laid "budget" 1.0) 1.0)
+                                                     "geometry" (if (hash? laid) (hash-ref laid "geometry" 1.0) 1.0)
+                                                     "reachable" (if fair 0.0 1.0)
+                                                     "safe" 0.0)
+                                               "behavior" (hash "band" (exact->inexact band))))))))
+          (if (trial-wait? trial)
+            #f
+            (let ((ok (and fair trial (evo:trial-ok? trial) (evo:feasible? trial))))
+              (if slot-mine (release-slot!) #f)
+              (motif-set-lib! (motif-set-gate motif-lib name (if ok "ok" "fail")))
+              #t)))))))
+
+(define (motif-publish!)
+  (if (or (not motif-learn-on) (not hot-loaded)
+          (string=? motifs-src-now motifs-live-sent))
+    #f
+    (if (not (publish-claim!))
+      #f
+      (let ((how (try (publish-rule! "motifs-form" (motifs-body motifs-src-now) (publish-src))
+                      (catch (e) "fail"))))
+        (publish-release!)
+        (if (or (string=? how "rebind") (string=? how "set-code"))
+          (begin
+            (set! motifs-live-sent motifs-src-now)
+            (set! publish-via how)
+            (set! rules-dirty #t)
+            #t)
+          #f)))))
+
+(define (persist-motifs!)
+  (if (not motif-learn-on)
+    #f
+    (let ((source (motif-lib-source motif-lib)))
+      (if (and conn (not (string=? source motifs-persisted-sent)))
+        (begin
+          (set! motifs-persisted-sent source)
+          (send conn (hash "op" "persist-motifs" "source" source "count" (length motif-lib)))
+          #t)
+        #f))))
+
+(define (motif-send-public!)
+  (if (and motifs-subscribed conn motif-public-dirty)
+    (begin
+      (set! motif-public-dirty #f)
+      (send conn (hash "op" "motifs" "items" (motif-public-list motif-lib)))
+      #t)
+    #f))
+
+(define (motif-idle!)
+  (if (not motif-learn-on)
+    #f
+    (if (not (ensure-learn!))
+      #f
+      (begin
+        (let ((forms (motif-corpus-forms)))
+          (if (and (or (not (hash? motif-miner))
+                       (hash-ref motif-miner "done" #f))
+                   (not (= (length forms) motif-mined-len))
+                   (>= (length forms) 3))
+            (begin
+              (set! motif-miner (motif-miner-blank forms))
+              (set! motif-mined-len (length forms)))
+            #f)
+          (if (and (hash? motif-miner) (not (hash-ref motif-miner "done" #f)))
+            (begin
+              (set! motif-miner (motif-miner-step motif-miner 2))
+              (if (hash-ref motif-miner "done" #f)
+                (let ((cands (motif-miner-finalize motif-miner)))
+                  (if (pair? cands)
+                    (motif-set-lib! (motif-merge-candidates motif-lib cands (hash-ref pain-st "traces" 0)))
+                    #f))
+                #f))
+            #f))
+        (if (pair? motif-lib)
+          (try (motif-gate-one!) (catch (e) #f))
+          #f)
+        (try (motif-publish!) (catch (e) #f))
+        (try (persist-motifs!) (catch (e) #f))
+        (motif-send-public!)
+        #t))))
+
+; Pick an active learned motif and expand it into a fair seq chunk.
+(define (motif-learned-chunk)
+  (if (not (and motif-learn-on (pair? motif-lib) (= (modulo (+ seed next-id) 4) 0)))
+    #f
+    (let ((active (motif-active-list motif-lib)))
+      (if (not (pair? active))
+        #f
+        (let* ((pick (list-ref active (modulo (+ seed next-id level-n) (length active))))
+               (name (hash-ref pick "name" ""))
+               (text (motif-expand-for pick (+ seed (* next-id 17) level-n)))
+               (laid (layout-form text (rules-hash)))
+               (fair (and (hash? laid)
+                          (<= (hash-ref laid "geometry" 1.0) 0.0)
+                          (<= (hash-ref laid "budget" 1.0) 0.0)
+                          (margin-ok? laid))))
+          (if (and (hash? laid) (> (hash-ref laid "x1" 0.0) 0.5) fair)
+            (hash "origin" "learned" "pieces" (hash-ref laid "pieces")
+                  "x1" (hash-ref laid "x1")
+                  "form" text
+                  "motif" name
+                  "motif-reuse" (hash-ref pick "reuse" 0)
+                  "margin" (hash-ref laid "margin" 9.0))
+            #f))))))
+
 (define SYS
   "You design one obstacle phrase for a children's 3D endless runner called Lumen Run. The runner has three lanes (0 left, 1 centre, 2 right), jumps, and slides. No markdown. Allowed pieces: (seq (ground W) (gap W) (hurdle H W) (gate BOTTOM W) (coin Y) (spring W) (block LANE DEPTH) (coin-lane LANE Y)). Every parameter is a number; never write the words BOTTOM, W, H, LANE, DEPTH or other placeholders. Ranges in meters: spring W 0.45-1.6, hurdle W 0.35-2.2 and H 0.15-0.9, gate W 0.35-2.0 and BOTTOM 0.58-0.85, coin Y 0.4-2.4, coin-lane LANE 0, 1 or 2 and Y 0.4-2.4, ground W 0.8-18, gap W 0.4-2.0, block LANE 0, 1 or 2 and DEPTH 0.5-2.2. Optional (loot KIND) restyles every pickup. KIND is coin, star, gem, blossom, or apple. Optional (bend AMP) turns the road. AMP is 0.12 to 0.65. Start and end with ground. Leave at least one lane open beside every block. No violence, fear, weapons, or scary words. Bright garden, friendly shapes. First write one short bright English sentence with no parentheses, then the s-expression. That sentence is what the child reads. A ground of 10.4 is one beat, about 1.3 seconds, and a ground of 4.8 is a short rest. Leave a full beat of ground before a jump. Optional (flyer KIND LANE Y) sends one gentle toy flying toward the runner along one lane. KIND is plane, bubble, lantern, leaf, or ball. LANE is 0, 1 or 2. Y is 0.55 to 0.85. At most two flyers, and never on every lane at once. Optional last word on a hurdle, a gate, or a block picks its look. A hurdle is bar, log, fence, bloom, or drum. A gate is bar, ribbon, vine, lights, or scarf. A block is pot, stump, mushroom, crate, or bush. A low wide shape is a jump, a bar with room underneath is a slide, and one tall shape in a single lane is a lane change. Recolor a shape freely. One beat holds one move. Optional (slope GRADE LENGTH) is a gentle hill. GRADE is from -0.16 to -0.04 or from 0.04 to 0.16. LENGTH is 0.8 to 18 and scales like ground. Pair an up slope with a down slope of the same length so the road returns to flat. Do not put a gap on the crest. Example: (seq (ground 6) (block 0 1) (hurdle 0.4 0.7) (ground 5) (gate 0.72 0.8) (ground 5) (gap 1.1) (ground 5))")
 
@@ -319,6 +499,7 @@
 (define slide-buffer-now FEEL-SLIDE-BUFFER)
 (define hue-now 0.0)
 (define motif-now "")
+(define motifs-src-now "")
 (define motif-pieces (list))
 (define motif-span 0.0)
 (define tune-now music-home)
@@ -559,7 +740,8 @@
     g-now jump-now slide-now speed-now coyote-now forgive-now hue-now
     motif-now scene-now pals-now air-now magnet-now pad-now
     jump-buffer-now slide-buffer-now var-jump-now
-    thing-src-now edsl-form hero-edsl-form (law-src-now) loot-now tune-now))
+    thing-src-now edsl-form hero-edsl-form (law-src-now) loot-now tune-now
+    motifs-src-now))
 
 ; Full live source for charter checks and the set-code fallback.
 (define (publish-src)
@@ -2491,17 +2673,20 @@
                 "x1" (hash-ref laid "x1") "margin" (hash-ref laid "margin" 9.0))
           (hash "origin" "motif" "pieces" motif-pieces "x1" motif-span
                 "form" motif-now "margin" 9.0)))
-      (let ((ch (chunk-or-fallback
-                  (course-chunk wave-on seed next-id band speed-now
-                                level-n level-bumps level-near level-overtakes
-                                level-streak)
-                  speed-now)))
-        (if ch
-          ch
-          (hash "origin" "fallback"
-                "pieces" (list (piece 3.0 1.2 0.7 0.45 0.0))
-                "form" "(seq (ground 10.4) (gate 0.8 0.8) (ground 10.4) (hurdle 0.4 0.65) (ground 4.8))"
-                "x1" 8.0 "margin" 9.0))))))
+      (let ((learned (try (motif-learned-chunk) (catch (e) #f))))
+        (if (hash? learned)
+          learned
+          (let ((ch (chunk-or-fallback
+                      (course-chunk wave-on seed next-id band speed-now
+                                    level-n level-bumps level-near level-overtakes
+                                    level-streak)
+                      speed-now)))
+            (if ch
+              ch
+              (hash "origin" "fallback"
+                    "pieces" (list (piece 3.0 1.2 0.7 0.45 0.0))
+                    "form" "(seq (ground 10.4) (gate 0.8 0.8) (ground 10.4) (hurdle 0.4 0.65) (ground 4.8))"
+                    "x1" 8.0 "margin" 9.0))))))))
 
 (define (install-chunk! ch)
   (add-chunk! (hash-ref ch "origin" "offline")
@@ -10842,7 +11027,8 @@
               (string=? op "llm-reply")
               (string=? op "work-ready")
               (string=? op "work-reply")
-              (string=? op "persist-biomes-reply"))
+              (string=? op "persist-biomes-reply")
+              (string=? op "persist-motifs-reply"))
         (if (and (string=? op "tick") (> (player-x player) 3.0))
           (load-slow-one!)
           #f)
@@ -10857,6 +11043,10 @@
       ((string=? op "work-ready") (on-work-ready msg))
       ((string=? op "work-reply") (on-work-reply c msg))
       ((string=? op "persist-biomes-reply") #f)
+      ((string=? op "persist-motifs-reply") #f)
+      ((string=? op "motifs")
+       (set! motifs-subscribed #t)
+       (send c (hash "op" "motifs" "items" (motif-public-list motif-lib))))
       ((string=? op "pain-stats")
        (let ((st (if (hash? pain-st) pain-st (pain-blank))))
          (send c (hash "op" "pain-stats"
@@ -10974,6 +11164,7 @@
   (flush-tick-effects!)
   (archive-flush!)
   (try (pain-idle!) (catch (e) #f))
+  (try (motif-idle!) (catch (e) #f))
   (try (explore-idle!) (catch (e) #f))
   (flush-late-notes!)
   ; One unit per idle window at the page's 50 ms cadence. A gate

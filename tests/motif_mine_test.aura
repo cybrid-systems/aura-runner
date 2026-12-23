@@ -1,0 +1,81 @@
+; #204: anti-unified motif mining, parameter ranges, expansion fairness,
+; sliced miner, source serialization reload and invalid filtering.
+(require "lib/motif-mine")
+(require "lib/gen")
+(require "std/string" all:)
+
+(define (expect name ok)
+  (if ok
+    #t
+    (begin
+      (display "FAIL ")
+      (display name)
+      (newline)
+      (error (string-append "motif-mine: " name)))))
+
+(define rules MOTIF-DEFAULT-RULES)
+(define f1 "(seq (ground 10.4) (hurdle 0.4 0.6 log) (ground 10.4) (gate 0.8 0.8 ribbon) (ground 10.4))")
+(define f2 "(seq (ground 9.6) (hurdle 0.5 0.7 log) (ground 9.6) (gate 0.8 0.8 ribbon) (ground 9.6))")
+(define f3 "(seq (ground 11.2) (hurdle 0.45 0.65 log) (ground 11.2) (gate 0.8 0.8 ribbon) (ground 11.2))")
+(define once "(seq (ground 6.4) (spring 0.9) (coin 1.4) (ground 6.4))")
+
+(define lib (motif-mine (list f1 f2 f3 once)))
+(expect "mined-nonempty" (pair? lib))
+(define m (car lib))
+(expect "named" (string-prefix? (hash-ref m "name" "") "m"))
+(define params (hash-ref m "params" (list)))
+(expect "params-present" (>= (length params) 2))
+; Ground width p1 observed 9.6..11.2 and hurdle p2/p3 0.4..0.5 / 0.6..0.7.
+(define p1 (car params))
+(expect "range-lo" (< (abs (- (car (cdr (cdr p1))) 9.6)) 0.001))
+(expect "range-hi" (< (abs (- (car (cdr (cdr (cdr p1)))) 11.2)) 0.001))
+; A subsequence appearing only once (spring/coin) is not mined.
+(expect "single-no-motif"
+  (let loop ((xs lib))
+    (if (not (pair? xs))
+      #t
+      (if (string-contains? (motif-text (car xs)) "spring")
+        #f
+        (loop (cdr xs))))))
+
+; Expansion is a legal seq that lays out and passes the fairness gate.
+(define exp (motif-expand-for m 5))
+(define form (sexp-parse exp))
+(expect "expand-parses" (pair? form))
+(expect "expand-symbols-allowed" (symbols-allowed? form))
+(define laid (layout-form exp rules))
+(expect "expand-lays-out" (and (hash? laid) (> (hash-ref laid "x1" 0.0) 0.0)))
+(define fair (check-source exp rules))
+(expect "expand-fair" (and (hash? fair) (hash-ref fair "ok" #f)))
+
+; Serialization reloads into a valid motif; invalid/duplicate entries drop.
+(define src (motif-to-source (list m)))
+(expect "source-header" (string-prefix? src "; Auto-generated learned motifs"))
+(expect "source-define" (string-contains? src "(define motifs-learned-forms"))
+(define txt (motif-text m))
+(define bad "(motif bad (params (p1 1.0 1.0 1.0)) (body (seq (ground 99.0))))")
+(define dup-valid (motif-valid-learned (list txt bad txt)))
+(expect "reload-valid-count" (= (length dup-valid) 1))
+(expect "reload-same-skeleton" (string=? (motif-skeleton-of (car dup-valid))
+                                         (motif-skeleton-of m)))
+
+; Sliced miner reaches the same candidates over several bounded steps.
+(define miner (motif-miner-blank (list f1 f2 f3)))
+(define steps
+  (let loop ((miner miner) (n 0))
+    (if (or (hash-ref miner "done" #f) (> n 20))
+      (list n miner)
+      (loop (motif-miner-step miner 1) (+ n 1)))))
+(define done-miner (car (cdr steps)))
+(expect "sliced-done" (hash-ref done-miner "done" #f))
+(expect "sliced-multi-step" (>= (car steps) 2))
+(define sliced (motif-merge-candidates (list) (motif-miner-finalize done-miner) 0))
+(expect "sliced-mined" (pair? sliced))
+
+; Bookmark merge dedups by skeleton and keeps ranges.
+(define merged (motif-merge-candidates (list) (list (car lib) (car lib)) 3))
+(expect "dedup-skeleton" (= (length merged) 1))
+
+(display "motif-mine-test ok")
+(newline)
+(void)

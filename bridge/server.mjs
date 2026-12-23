@@ -298,24 +298,50 @@ function resolveBiomesTarget() {
   }
   return path.join(root, "lib", "biomes-evolved.aura");
 }
-function persistBiomes(msg, writeLine) {
+function persistSource(msg, writeLine, spec) {
   const source = msg && typeof msg.source === "string" ? msg.source : "";
   if (!source.length || Buffer.byteLength(source, "utf8") > MAX_BIOMES_SOURCE_BYTES
-      || !source.startsWith("; Auto-generated evolved biomes")
-      || !source.includes("(define biomes-evolved-forms")) {
-    writeLine(JSON.stringify({ op: "persist-biomes-reply", ok: false, error: "invalid-source" }));
+      || !source.startsWith(spec.header)
+      || !source.includes(spec.define)) {
+    writeLine(JSON.stringify({ op: spec.reply, ok: false, error: "invalid-source" }));
     return;
   }
-  const target = resolveBiomesTarget();
+  const target = spec.target();
   persistChain = persistChain.then(async () => {
     const dir = path.dirname(target);
     const tmp = target + "." + process.pid + "." + Date.now() + ".tmp";
     await fs.promises.mkdir(dir, { recursive: true });
     await fs.promises.writeFile(tmp, source, "utf8");
     await fs.promises.rename(tmp, target);
-    writeLine(JSON.stringify({ op: "persist-biomes-reply", ok: true, bytes: Buffer.byteLength(source, "utf8") }));
+    writeLine(JSON.stringify({ op: spec.reply, ok: true, bytes: Buffer.byteLength(source, "utf8") }));
   }).catch((err) => {
-    writeLine(JSON.stringify({ op: "persist-biomes-reply", ok: false, error: String((err && err.message) || err) }));
+    writeLine(JSON.stringify({ op: spec.reply, ok: false, error: String((err && err.message) || err) }));
+  });
+}
+
+function persistBiomes(msg, writeLine) {
+  persistSource(msg, writeLine, {
+    header: "; Auto-generated evolved biomes",
+    define: "(define biomes-evolved-forms",
+    target: resolveBiomesTarget,
+    reply: "persist-biomes-reply",
+  });
+}
+
+function resolveMotifsTarget() {
+  const custom = process.env.LUMEN_MOTIFS_FILE;
+  if (custom && typeof custom === "string" && custom.trim()) {
+    return path.resolve(root, custom.trim());
+  }
+  return path.join(root, "lib", "motifs-learned.aura");
+}
+
+function persistMotifs(msg, writeLine) {
+  persistSource(msg, writeLine, {
+    header: "; Auto-generated learned motifs",
+    define: "(define motifs-learned-forms",
+    target: resolveMotifsTarget,
+    reply: "persist-motifs-reply",
   });
 }
 
@@ -420,6 +446,10 @@ function attachSocket(ws) {
       }
       if (msg && msg.op === "persist-biomes") {
         persistBiomes(msg, writeLine);
+        continue;
+      }
+      if (msg && msg.op === "persist-motifs") {
+        persistMotifs(msg, writeLine);
         continue;
       }
       if (sendDelayMs > 0) {

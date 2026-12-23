@@ -25,7 +25,7 @@
         "\n" "\\n")
       "\r" "\\r")))
 
-(define (hot-source g jump slide speed coyote forgive hue motif scene pals air magnet pad jbuf sbuf vjump)
+(define (hot-source g jump slide speed coyote forgive hue motif scene pals air magnet pad jbuf sbuf vjump motifs)
   (string-append
     "(define (rule-gravity) " (num-src g) ")\n"
     "(define (rule-jump-v) " (num-src jump) ")\n"
@@ -41,12 +41,13 @@
     "(define (rule-magnet) " (num-src magnet) ")\n"
     "(define (rule-var-jump) " (num-src vjump) ")\n"
     "(define (motif-form) \"" (live-quote motif) "\")\n"
+    "(define (motifs-form) \"" (live-quote (if (string? motifs) motifs "")) "\")\n"
     "(define (scene-form) \"" (live-quote (if (and (string? scene) (> (string-length scene) 0)) scene default-scene)) "\")\n"
     "(define (pals-form) \"" (live-quote (if (and (string? pals) (> (string-length pals) 0)) pals default-pals)) "\")\n"
     "(define (fork-offer) \"\")\n"
     "0"))
 
-(define (hot-source-all g jump slide speed coyote forgive hue motif scene pals air magnet pad jbuf sbuf vjump thing biome hero law loot tune)
+(define (hot-source-all g jump slide speed coyote forgive hue motif scene pals air magnet pad jbuf sbuf vjump thing biome hero law loot tune motifs)
   (string-append
     "(define (rule-gravity) " (num-src g) ")\n"
     "(define (rule-jump-v) " (num-src jump) ")\n"
@@ -62,6 +63,7 @@
     "(define (rule-magnet) " (num-src magnet) ")\n"
     "(define (rule-var-jump) " (num-src vjump) ")\n"
     "(define (motif-form) \"" (live-quote motif) "\")\n"
+    "(define (motifs-form) \"" (live-quote (if (string? motifs) motifs "")) "\")\n"
     "(define (scene-form) \"" (live-quote (if (and (string? scene) (> (string-length scene) 0)) scene default-scene)) "\")\n"
     "(define (pals-form) \"" (live-quote (if (and (string? pals) (> (string-length pals) 0)) pals default-pals)) "\")\n"
     "(define (thing-form) \"" (live-quote thing) "\")\n"
@@ -88,6 +90,7 @@
 (define (law-body text) (str-body text))
 (define (loot-body text) (str-body text))
 (define (tune-body text) (str-body text))
+(define (motifs-body text) (str-body text))
 
 (define (env-on? name)
   (let ((v (try (getenv name) (catch (e) ""))))

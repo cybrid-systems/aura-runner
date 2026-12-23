@@ -57,6 +57,11 @@
 (assert-rebind! "motif" "motif-form" (motif-body m-form)
                 (lambda () (string=? (motif-form) m-form)))
 
+; 3b. Learned motifs library binding (hot rebind, milliseconds)
+(define ml-form "; Auto-generated learned motifs\n(define motifs-learned-forms (list))\n")
+(assert-rebind! "motifs" "motifs-form" (motifs-body ml-form)
+                (lambda () (string=? (motifs-form) ml-form)))
+
 ; 4. Scene EDSL
 (define s-form "(garden (sky 0.90 0.50 0.40) (ground 0.35 0.55 0.35) (flower tulip 0.50) (light 0.85))")
 (assert-rebind! "scene" "scene-form" (scene-body s-form)
@@ -98,6 +103,8 @@
                 (lambda () (string=? (thing-form) "")))
 (assert-rebind! "biome-rollback" "biome-form" (biome-body "")
                 (lambda () (string=? (biome-form) "")))
+(assert-rebind! "motifs-rollback" "motifs-form" (motifs-body "")
+                (lambda () (string=? (motifs-form) "")))
 
 ; 12. Charter protection still blocks protected definitions without rebinding
 (define before-charter rebind-count)
