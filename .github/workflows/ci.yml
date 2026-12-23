@@ -141,6 +141,7 @@ jobs:
           node --check scripts/check-wish-edsl.mjs
           node --check scripts/check-otherworld.mjs
           node --check scripts/check-stall-coins.mjs
+          node --check scripts/check-bridge-corrupt.mjs
       - name: Physics parity with the Aura golden
         run: node scripts/check-sim.mjs
       - name: Feel table, tune rollback, and the twin trace
@@ -197,6 +198,8 @@ jobs:
         run: node scripts/check-voice.mjs
       - name: Sky body, disc, and venue props step per level
         run: node scripts/check-sky.mjs
+      - name: A garbled core line resyncs the page instead of freezing it
+        run: node scripts/check-bridge-corrupt.mjs
       - name: A page load starts the run
         run: node scripts/check-ready.mjs
       - name: Chinese words for a Chinese page, English unchanged

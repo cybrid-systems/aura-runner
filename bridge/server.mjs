@@ -436,19 +436,29 @@ function attachSocket(ws) {
       if (!line.length) continue;
       let msg = null;
       try { msg = JSON.parse(line); } catch { msg = null; }
-      if (msg && msg.op === "work-ask") {
+      // Every core line is one JSON object with a non-empty op. A
+      // truncated or garbled line (a bad nightly string, a newline inside
+      // a value) has no reply the page can use; the page ignores it, and
+      // if it was the state for the one tick in flight, tickFlight would
+      // stay armed forever and the picture freezes. Drop both sockets
+      // instead: the page reconnects and resyncs the road and state.
+      if (!msg || typeof msg !== "object" || typeof msg.op !== "string" || !msg.op) {
+        dropBoth(true);
+        return;
+      }
+      if (msg.op === "work-ask") {
         askWorker(line, msg);
         continue;
       }
-      if (msg && msg.op === "llm-ask") {
+      if (msg.op === "llm-ask") {
         llmAsk(msg, writeLine);
         continue;
       }
-      if (msg && msg.op === "persist-biomes") {
+      if (msg.op === "persist-biomes") {
         persistBiomes(msg, writeLine);
         continue;
       }
-      if (msg && msg.op === "persist-motifs") {
+      if (msg.op === "persist-motifs") {
         persistMotifs(msg, writeLine);
         continue;
       }
@@ -460,8 +470,7 @@ function attachSocket(ws) {
       } else {
         try { ws.write(encodeFrame(line)); } catch { /* closed */ }
       }
-      const op = msg ? (msg.op || "") : "";
-      if (op === "state" || op === "err") releaseTick();
+      if (msg.op === "state" || msg.op === "err") releaseTick();
     }
   });
   // The core accepts one client. Drop both sockets as soon as either side
