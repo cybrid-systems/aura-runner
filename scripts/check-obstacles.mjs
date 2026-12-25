@@ -4,6 +4,8 @@ import {
   hurdleShadowOffsets,
   hurdleTopLineY,
   gateClearanceMetrics,
+  popperPulseMetrics,
+  blockBaseMetrics,
 } from "../web/render.mjs";
 
 // 1. Approach telegraph curve
@@ -37,5 +39,22 @@ for (const bottom of [0.75, 0.92, 1.15]) {
   assert.ok(Math.abs(lowerEdge - bottom) < 1e-6, `gate lower edge ${lowerEdge} must match bottom ${bottom}`);
   assert.ok(m.baseH > 0.1 && m.laneW > 3.5);
 }
+
+// 5. Popper danger ring, near jitter, reduced motion & burst shockwave
+const pFar = popperPulseMetrics(20, 0.5, 0, 0, false);
+const pNear = popperPulseMetrics(4, 0.5, 0, 0, false);
+const pRed = popperPulseMetrics(4, 0.5, 0, 0, true);
+assert.equal(pFar.burst, false);
+assert.equal(pFar.jitter, 0, "far popper does not jitter");
+assert.ok(pNear.ringEmit > pFar.ringEmit, "near popper ring glows brighter");
+assert.equal(pRed.jitter, 0, "reduced motion suppresses popper jitter");
+const pBurstStart = popperPulseMetrics(2, 1.0, 0.44, 1, false);
+const pBurstEnd = popperPulseMetrics(2, 1.0, 0.05, 1, false);
+assert.equal(pBurstStart.burst, true);
+assert.ok(pBurstEnd.ringScale > pBurstStart.ringScale, "shockwave expands over detonation fuse");
+
+// 6. Block grounded plinth
+const bm = blockBaseMetrics(1);
+assert.ok(bm.w >= 1.0 && Math.abs(bm.y - bm.h * 0.5) < 1e-6, "block plinth sits flush on road");
 
 console.log("check-obstacles ok");

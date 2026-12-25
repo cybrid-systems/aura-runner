@@ -699,6 +699,39 @@ export function gateClearanceMetrics(bottom, sc = 1) {
   };
 }
 
+// Popper countdown ring, pre-detonation jitter, and detonation shockwave metrics.
+export function popperPulseMetrics(dist, time, fuse, phase, reduced = false) {
+  const t = Number(time) || 0;
+  const d = Number(dist);
+  if ((Number(phase) || 0) > 0.5) {
+    const life = Math.max(0, Math.min(1, (Number(fuse) || 0) / 0.45));
+    const expand = 1 - life;
+    return {
+      burst: true,
+      ringScale: 0.85 + expand * 1.9,
+      ringEmit: 0.9 * life + 0.15,
+      jitter: 0,
+      sparkEmit: 0.95,
+    };
+  }
+  const near = Number.isFinite(d) && d > -1 && d < 12 ? Math.max(0, 1 - d / 12) : 0;
+  const freq = 6 + near * 14;
+  const wave = reduced ? 0.5 : 0.5 + 0.5 * Math.sin(t * freq);
+  return {
+    burst: false,
+    ringScale: 0.78 + wave * (0.16 + near * 0.18),
+    ringEmit: 0.32 + wave * 0.28 + near * 0.28,
+    jitter: reduced || near < 0.18 ? 0 : Math.sin(t * 42) * 0.035 * near,
+    sparkEmit: reduced || wave > 0.45 ? 0.95 : 0.3,
+  };
+}
+
+// Grounded plinth dimensions for block obstacles.
+export function blockBaseMetrics(sc = 1) {
+  const s = Math.max(0.2, Number(sc) || 1);
+  return { w: 1.06 * s, h: 0.11 * s, y: 0.055 * s };
+}
+
 // A biome gate eases sky, fog, and light over 4.5 s. Reduced motion keeps
 // a short crossfade and skips the full-frame flash. New props start in
 // the fog band, 36 m out, and the frontier walks back to the runner.
@@ -4883,9 +4916,11 @@ export function createRenderer(canvas, hooks) {
     function drawPopper(q, here) {
       const yaw = here.psi;
       const phase = q.length > 6 ? q[6] : 0;
+      const fuse = q.length > 9 ? q[9] : 0;
       const style = popStyle(q);
-      if (phase > 0.5) {
-        const fuse = q.length > 9 ? q[9] : 0;
+      const dist = q[1] - pz;
+      const pm = popperPulseMetrics(dist, (st.time || 0) + q[1] * 0.3, fuse, phase, reduced);
+      if (pm.burst) {
         const life = Math.max(0, Math.min(1, fuse / 0.45));
         const grow = (reduced ? 0.85 : 0.35 + (1 - life) * 1.15);
         const y = 0.55 * grow;
@@ -4894,6 +4929,8 @@ export function createRenderer(canvas, hooks) {
         const hotC = style === 1 ? [1, 0.9, 0.72] : [1, 0.95, 0.75];
         push(here.x, y, here.z, 1.15 * grow, 1.15 * grow, 1.15 * grow, shape, burstC, 0.2, 0.85, yaw);
         push(here.x, y * 0.72, here.z, 0.7 * grow, 0.7 * grow, 0.7 * grow, shape, hotC, 0.15, 0.95, yaw);
+        // Expanding ground shockwave torus ring.
+        push(here.x, 0.12, here.z, pm.ringScale, 0.16, pm.ringScale, 5, hotC, 0.18, pm.ringEmit, yaw);
         if (!q.puffed) {
           q.puffed = 1;
           burst(here.x, 0.6, here.z, style === 1 ? [1, 0.62, 0.35] : [1, 0.78, 0.3], 10, 0.12, 0, yaw);
@@ -4903,23 +4940,26 @@ export function createRenderer(canvas, hooks) {
       const popLane = q.length > 5 && q[5] >= 0 ? q[5] : 1;
       const stripe = style === 1 ? [0.95, 0.32, 0.22] : style === 2 ? [1, 0.62, 0.28] : [1, 0.55, 0.12];
       paintLane(q, laneX(popLane), stripe);
-      const cy = q[4] + q[3] * 0.5;
+      const cy = q[4] + q[3] * 0.5 + pm.jitter * 0.5;
+      const jx = here.x + Math.cos(yaw) * pm.jitter;
+      const jz = here.z - Math.sin(yaw) * pm.jitter;
       const rad = 0.32;
-      contactShadow(here.x, here.z, yaw, cy, 0.42);
+      contactShadow(here.x, here.z, yaw, cy, 0.48);
+      // Ground countdown danger torus ring for clear depth & blast-radius reading.
+      push(here.x, 0.08, here.z, pm.ringScale, 0.09, pm.ringScale, 5, stripe, 0.22, pm.ringEmit, yaw);
       if (style === 0) {
-        push(here.x, cy, here.z, rad * 2, rad * 2, rad * 2, 1, [0.95, 0.42, 0.16], 0.3, 0.22, yaw);
-        push(here.x, cy, here.z, rad * 2.05, 0.08, rad * 2.05, 0, [1, 0.86, 0.42], 0.25, 0.35, yaw);
+        push(jx, cy, jz, rad * 2, rad * 2, rad * 2, 1, [0.95, 0.42, 0.16], 0.3, 0.24, yaw);
+        push(jx, cy, jz, rad * 2.12, 0.12, rad * 2.12, 5, [1, 0.86, 0.42], 0.22, 0.42, yaw);
       } else if (style === 1) {
-        push(here.x, cy, here.z, rad * 2, rad * 2, rad * 2, 1, [0.82, 0.22, 0.18], 0.3, 0.22, yaw);
-        push(here.x, cy + rad * 0.35, here.z, rad * 2.08, 0.07, rad * 2.08, 0, [0.98, 0.86, 0.55], 0.25, 0.4, yaw);
-        push(here.x, cy - rad * 0.28, here.z, rad * 2.02, 0.06, rad * 2.02, 0, [0.98, 0.86, 0.55], 0.25, 0.35, yaw);
+        push(jx, cy, jz, rad * 2, rad * 2, rad * 2, 1, [0.82, 0.22, 0.18], 0.3, 0.24, yaw);
+        push(jx, cy + rad * 0.32, jz, rad * 2.12, 0.1, rad * 2.12, 5, [0.98, 0.86, 0.55], 0.22, 0.45, yaw);
+        push(jx, cy - rad * 0.28, jz, rad * 2.02, 0.08, rad * 2.02, 5, [0.98, 0.86, 0.55], 0.22, 0.38, yaw);
       } else {
-        push(here.x, cy, here.z, rad * 1.7, rad * 1.7, rad * 1.7, 0, [0.95, 0.5, 0.18], 0.35, 0.2, yaw);
-        push(here.x, cy + rad * 0.55, here.z, rad * 1.76, 0.08, rad * 1.76, 0, [0.45, 0.24, 0.12], 0.4, 0.25, yaw);
+        push(jx, cy, jz, rad * 1.75, rad * 1.75, rad * 1.75, 3, [0.95, 0.5, 0.18], 0.34, 0.22, yaw);
+        push(jx, cy + rad * 0.52, jz, rad * 1.84, 0.1, rad * 1.84, 5, [0.45, 0.24, 0.12], 0.38, 0.28, yaw);
       }
-      push(here.x, cy + rad + 0.08, here.z, 0.05, 0.16, 0.05, 0, [0.35, 0.22, 0.12], 0.5, 0.05, yaw);
-      const spark = reduced || Math.sin((st.time || 0) * 16 + q[1]) > 0 ? 0.95 : 0.25;
-      push(here.x, cy + rad + 0.18, here.z, 0.08, 0.08, 0.08, 1, [1, 0.95, 0.55], 0.1, spark, yaw);
+      push(jx, cy + rad + 0.08, jz, 0.06, 0.16, 0.06, 3, [0.35, 0.22, 0.12], 0.5, 0.06, yaw);
+      push(jx, cy + rad + 0.19, jz, 0.1, 0.1, 0.1, 2, [1, 0.95, 0.55], 0.1, pm.sparkEmit, yaw);
     }
 
     // Kind 10 runs the lane toward the hero. The warm stripe is the
@@ -4994,40 +5034,45 @@ export function createRenderer(canvas, hooks) {
       const lat = laneX(lane < 0 ? 1 : lane);
       const here = onRoad(zc, lat);
       const yaw = here.psi;
-      contactShadow(here.x, here.z, yaw, 0, 0.55 * sc);
+      const alert = obstacleTelegraph(zc - pz, reduced);
+      const cueGlow = glow + alert * 0.65;
+      const base = blockBaseMetrics(sc);
+      contactShadow(here.x, here.z, yaw, 0, 0.64 * sc);
+      // Grounded plinth under every block variant for clear lane footprint.
+      push(here.x, base.y, here.z, base.w, base.h, base.w, 3, [0.34, 0.28, 0.24], 0.55, 0.05 + alert * 0.25, yaw);
       if (look === 1) {
-        push(here.x, 0.62 * sc, here.z, 0.78 * sc, 1.24 * sc, 0.78 * sc, 0, [0.52, 0.34, 0.2], 0.6, 0.05, yaw, 0, 0, 3);
-        push(here.x, 1.3 * sc, here.z, 0.98 * sc, 0.18 * sc, 0.98 * sc, 0, [0.7, 0.5, 0.32], 0.45, 0.08, yaw, 0, 0, 3);
-        push(here.x, 1.46 * sc, here.z, 0.66 * sc, 0.14 * sc, 0.66 * sc, 0, [0.62, 0.42, 0.26], 0.5, 0.06, yaw, 0, 0, 3);
+        push(here.x, 0.64 * sc, here.z, 0.78 * sc, 1.16 * sc, 0.78 * sc, 3, [0.52, 0.34, 0.2], 0.58, 0.06 + alert * 0.25, yaw, 0, 0, 3);
+        push(here.x, 1.28 * sc, here.z, 0.96 * sc, 0.18 * sc, 0.96 * sc, 3, [0.7, 0.5, 0.32], 0.42, 0.12 + cueGlow * 0.5, yaw, 0, 0, 3);
+        push(here.x, 1.44 * sc, here.z, 0.62 * sc, 0.14 * sc, 0.62 * sc, 3, [0.62, 0.42, 0.26], 0.48, 0.08, yaw, 0, 0, 3);
       } else if (look === 2) {
-        push(here.x, 0.48 * sc, here.z, 0.38 * sc, 0.96 * sc, 0.38 * sc, 0, [0.96, 0.9, 0.78], 0.4, 0.06, yaw);
-        push(here.x, 1.12 * sc, here.z, 1.05 * sc, 0.36 * sc, 1.05 * sc, 0, [0.9, 0.24, 0.3], 0.35, 0.1, yaw);
-        push(here.x, 1.32 * sc, here.z, 0.52 * sc, 0.4 * sc, 0.52 * sc, 1, [0.92, 0.28, 0.32], 0.3, 0.12, yaw);
+        push(here.x, 0.52 * sc, here.z, 0.42 * sc, 0.92 * sc, 0.42 * sc, 3, [0.96, 0.9, 0.78], 0.38, 0.08, yaw);
+        push(here.x, 1.12 * sc, here.z, 1.06 * sc, 0.36 * sc, 1.06 * sc, 4, [0.9, 0.24, 0.3], 0.32, 0.14 + cueGlow * 0.5, yaw);
+        push(here.x, 1.32 * sc, here.z, 0.54 * sc, 0.36 * sc, 0.54 * sc, 1, [0.92, 0.28, 0.32], 0.28, 0.16 + alert * 0.3, yaw);
         const spots = [[-0.22, 0.04], [0.2, -0.08], [0.02, 0.16]];
         for (let i = 0; i < spots.length; i++) {
           const spot = onRoad(zc + spots[i][1], lat + spots[i][0]);
-          push(spot.x, 1.2 * sc, spot.z, 0.14 * sc, 0.14 * sc, 0.14 * sc, 1, [1, 0.97, 0.92], 0.2, 0.25, spot.psi);
+          push(spot.x, 1.18 * sc, spot.z, 0.14 * sc, 0.14 * sc, 0.14 * sc, 1, [1, 0.97, 0.92], 0.2, 0.28, spot.psi);
         }
       } else if (look === 3) {
-        push(here.x, 0.68 * sc, here.z, 0.92 * sc, 1.36 * sc, 0.92 * sc, 0, [0.76, 0.52, 0.28], 0.5, 0.06, yaw);
-        push(here.x, 0.72 * sc, here.z, 0.98 * sc, 0.08 * sc, 0.98 * sc, 0, [0.5, 0.32, 0.16], 0.45, 0.04, yaw);
-        push(here.x, 1.46 * sc, here.z, 0.26 * sc, 0.26 * sc, 0.26 * sc, 1, [0.95, 0.32, 0.38], 0.3, 0.2, yaw);
-        push(here.x, 1.62 * sc, here.z, 0.05 * sc, 0.1 * sc, 0.05 * sc, 0, pal.leaf, 0.4, 0.08, yaw);
+        push(here.x, 0.7 * sc, here.z, 0.9 * sc, 1.24 * sc, 0.9 * sc, 3, [0.76, 0.52, 0.28], 0.48, 0.08 + alert * 0.25, yaw);
+        push(here.x, 0.48 * sc, here.z, 0.96 * sc, 0.09 * sc, 0.96 * sc, 5, [0.5, 0.32, 0.16], 0.42, 0.06, yaw);
+        push(here.x, 0.96 * sc, here.z, 0.96 * sc, 0.09 * sc, 0.96 * sc, 5, [0.5, 0.32, 0.16], 0.42, 0.06, yaw);
+        push(here.x, 1.44 * sc, here.z, 0.28 * sc, 0.28 * sc, 0.28 * sc, 1, [0.95, 0.32, 0.38], 0.28, 0.24 + alert * 0.35, yaw);
+        push(here.x, 1.6 * sc, here.z, 0.06 * sc, 0.1 * sc, 0.06 * sc, 3, pal.leaf, 0.4, 0.08, yaw);
       } else if (look === 4) {
-        const blobs = [[0, 0.5, 0.7, pal.leaf], [-0.22, 0.62, 0.52, pal.leaf2], [0.22, 0.58, 0.52, pal.leaf], [0, 1.05, 0.58, pal.leaf2], [0.02, 1.34, 0.4, pal.leaf]];
+        const blobs = [[0, 0.52, 0.7, pal.leaf], [-0.22, 0.64, 0.52, pal.leaf2], [0.22, 0.6, 0.52, pal.leaf], [0, 1.05, 0.58, pal.leaf2], [0.02, 1.32, 0.4, pal.leaf]];
         for (let i = 0; i < blobs.length; i++) {
           const blob = blobs[i];
           const at = onRoad(zc, lat + blob[0]);
-          push(at.x, blob[1] * sc, at.z, blob[2] * sc, blob[2] * sc, blob[2] * sc, 1, blob[3], 0.45, 0.08, at.psi);
+          push(at.x, blob[1] * sc, at.z, blob[2] * sc, blob[2] * sc, blob[2] * sc, 1, blob[3], 0.45, 0.08 + alert * 0.2, at.psi);
         }
         const bloom = onRoad(zc, lat + 0.05);
-        push(bloom.x, 1.52 * sc, bloom.z, 0.18 * sc, 0.18 * sc, 0.18 * sc, 1, pal.flower, 0.3, 0.45, bloom.psi);
+        push(bloom.x, 1.5 * sc, bloom.z, 0.2 * sc, 0.2 * sc, 0.2 * sc, 1, pal.flower, 0.28, 0.48 + alert * 0.35, bloom.psi);
       } else {
-        const pot = 0.98 * sc;
-        push(here.x, 0.46 * sc, here.z, pot * 1.08, 0.92 * sc, pot * 1.08, 0, [1, 0.96, 0.84], 0.2, 0.9, yaw);
-        push(here.x, 0.46 * sc, here.z, pot, 0.84 * sc, pot, 0, pal.pot, 0.38, 0.48 + glow, yaw);
-        push(here.x, 0.98 * sc, here.z, pot * 1.1, 0.16 * sc, pot * 1.1, 0, pal.potRim, 0.35, 0.05, yaw);
-        push(here.x, 1.28 * sc, here.z, 0.62 * sc, 0.5 * sc, 0.62 * sc, 1, pal.leaf, 0.55, 0.08, yaw);
+        const pot = 0.94 * sc;
+        push(here.x, 0.52 * sc, here.z, pot, 0.86 * sc, pot, 3, pal.pot, 0.36, 0.46 + cueGlow, yaw);
+        push(here.x, 0.98 * sc, here.z, pot * 1.12, 0.15 * sc, pot * 1.12, 5, pal.potRim, 0.32, 0.22 + alert * 0.45, yaw);
+        push(here.x, 1.28 * sc, here.z, 0.62 * sc, 0.52 * sc, 0.62 * sc, 1, pal.leaf, 0.52, 0.1, yaw);
       }
     }
 
