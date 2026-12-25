@@ -5461,6 +5461,11 @@ export function createRenderer(canvas, hooks) {
           portalPhase: portal ? portal.phase : "",
           landImpact: Number(st.landImpact) || 0,
           slideEnd: !!st.slideEnd,
+          nearFlash: Math.min(1, nearArcLife / 0.22),
+          nearSide: nearArcSide,
+          hurtFlash: st.blink ? 0.55 : 0,
+          fever: st.fever ? 1 : 0,
+          jumpCount: Number(st.jumps) || (air && (st.vy || 0) > 6.5 ? 2 : 1),
         });
         const hPose = heroPoseSnapshot();
         if (!reduced && alive && rel <= 0.06 && !sliding && hPose && hPose.footStrike) {

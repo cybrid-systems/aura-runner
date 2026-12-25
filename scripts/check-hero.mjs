@@ -388,4 +388,23 @@ import { buildHeroPose, heroChainSnapshot, resetHeroPhysics, HERO_RIG_LIMITS } f
 }
 
 
+
+// 9. Wave 2A action states: double-jump tuck, near-miss bank, hurt stagger, fever sprint
+resetHeroPhysics();
+{
+  const pRun = buildHeroPose({ time: 0.4, speed: 10, noStep: true });
+  const pFever = buildHeroPose({ time: 0.4, speed: 10, fever: 1, noStep: true });
+  ok(pFever.leanFwd > pRun.leanFwd, "fever sprint increases forward lean");
+  const pHurt = buildHeroPose({ time: 0.4, speed: 10, hurtFlash: 0.8, noStep: true });
+  ok(pHurt.leanFwd < pRun.leanFwd, "hurt stagger tilts torso slightly back");
+  ok(pHurt.lowestSole >= -1e-6, "hurt stagger keeps feet grounded");
+  const pNear = buildHeroPose({ time: 0.4, speed: 10, nearFlash: 1, nearSide: 1, noStep: true });
+  ok(pNear.bank > pRun.bank, "near-miss evade banks away from hazard");
+  const pJ1 = buildHeroPose({ time: 0.4, speed: 10, air: true, vy: 5, jumpCount: 1, noStep: true });
+  const pJ2 = buildHeroPose({ time: 0.4, speed: 10, air: true, vy: 5, jumpCount: 2, noStep: true });
+  ok(pJ2.tuck === 1 && pJ1.tuck === 0, "double jump engages tuck pose");
+  ok(pJ2.legs[1].kneeFlex > pJ1.legs[1].kneeFlex, "double jump tucks trailing knee higher");
+  for (const l of pJ2.legs) ok(l.kneeFlex <= HERO_RIG_LIMITS.kneeMax + 1e-9, "tuck knee stays within ROM");
+}
+
 console.log("check-hero ok (" + checks + "/" + checks + " checks passed)");

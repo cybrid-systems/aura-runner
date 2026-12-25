@@ -567,12 +567,17 @@ export function buildHeroPose(input = {}) {
   const grade = clampN(fin(inp.posture, 0), -0.2, 0.2);
   const landImpact = fin(inp.landImpact, 0);
   const slideEnd = !!inp.slideEnd;
+  const nearFlash = reduced ? 0 : clampN(fin(inp.nearFlash, 0), 0, 1);
+  const nearSide = clampN(fin(inp.nearSide, 0), -1, 1);
+  const hurtFlash = reduced ? 0 : clampN(fin(inp.hurtFlash, 0), 0, 1);
+  const fever = clampN(fin(inp.fever, 0), 0, 1);
+  const jumpCount = Math.max(1, Math.round(fin(inp.jumpCount, 1)));
   const dt = inp.noStep ? 0 : stepPhys({ time, air, vy, sliding, reduced, landImpact, slideEnd });
 
   const speedK = clampN((speed - 4) / 12, 0, 1.2);
-  const freq = 9.2 + speed * 0.35;
+  const freq = 9.2 + speed * 0.35 + fever * 0.55;
   const phase = reduced ? 0.9 : time * freq;
-  const amp = 0.72 + 0.28 * speedK;
+  const amp = 0.72 + 0.28 * speedK + fever * 0.08;
 
   let footStrike = null;
   if (!inp.noStep) {
@@ -589,13 +594,13 @@ export function buildHeroPose(input = {}) {
     leanFwd: 0, bank: 0, headRoll: 0, pelvisYaw: 0, chestYaw: 0,
     pelvisRoll: 0, bob: 0, compression: land,
     legs: [], arms: [], mode: sliding ? "slide" : air ? "air" : "run",
-    airborne: 0,
+    airborne: 0, nearFlash, hurtFlash, fever, tuck: 0,
   };
 
-  // 躯干前倾：随速度增大，上坡更前倾、下坡略后仰。
-  let leanFwd = sliding ? -0.42 : 0.1 + 0.2 * speedK + grade * 1.1;
-  // 换道：leanLat 为负表示向右压弯。
-  const bank = reduced ? 0 : clampN(-leanLat * 1.6, -0.42, 0.42);
+  // 躯干前倾：随速度增大，上坡更前倾、下坡略后仰，Fever 略加深冲刺倾角。
+  let leanFwd = sliding ? -0.42 : 0.1 + 0.2 * speedK + grade * 1.1 + fever * 0.08;
+  // 换道压弯 + 擦边闪避瞬时侧倾。
+  const bank = reduced ? 0 : clampN(-leanLat * 1.6 + nearSide * 0.14 * nearFlash, -0.46, 0.46);
   pose.bank = bank;
 
   const uL = wrap01(phase / (Math.PI * 2));
@@ -606,18 +611,29 @@ export function buildHeroPose(input = {}) {
 
   if (air) {
     const rising = vy > 0.5;
-    if (rising) {
+    if (rising && jumpCount >= 2 && !reduced) {
+      // 二段跳紧凑收腿（tuck）姿态
+      cL = { hip: 1.18, knee: Math.min(KNEE_MAX, 2.02), foot: -0.35, stance: false };
+      cR = { hip: 0.92, knee: Math.min(KNEE_MAX, 1.82), foot: -0.35, stance: false };
+      aL = { shoulder: -0.55, elbow: 1.55 };
+      aR = { shoulder: 0.55, elbow: 1.55 };
+      leanFwd = 0.34;
+      pose.tuck = 1;
+    } else if (rising) {
       cL = { hip: 0.95, knee: 1.75, foot: -0.2, stance: false };
       cR = { hip: -0.35, knee: 0.55, foot: -0.55, stance: false };
+      aL = { shoulder: -0.9, elbow: 1.2 };
+      aR = { shoulder: 0.9, elbow: 1.2 };
+      leanFwd = 0.22;
     } else {
       // 下落期预伸腿准备着陆
       const prep = clampN(-vy / 8, 0, 1);
       cL = { hip: lerpN(0.35, 0.55, prep), knee: lerpN(0.9, 0.35, prep), foot: 0.15, stance: false };
       cR = { hip: lerpN(-0.1, 0.1, prep), knee: lerpN(0.7, 0.3, prep), foot: 0.1, stance: false };
+      aL = { shoulder: -0.35, elbow: 1.45 };
+      aR = { shoulder: 0.45, elbow: 1.45 };
+      leanFwd = 0.12;
     }
-    aL = { shoulder: rising ? -0.9 : -0.35, elbow: rising ? 1.2 : 1.45 };
-    aR = { shoulder: rising ? 0.9 : 0.45, elbow: rising ? 1.2 : 1.45 };
-    leanFwd = rising ? 0.22 : 0.12;
   } else if (sliding) {
     cL = { hip: 1.35, knee: 0.42, foot: -0.1, stance: true };
     cR = { hip: 0.55, knee: 2.25 - 0.0, foot: -0.4, stance: true };
@@ -654,6 +670,18 @@ export function buildHeroPose(input = {}) {
     if (slideRebound > 0.01 && !reduced) {
       leanFwd += 0.26 * slideRebound;
     }
+  }
+  // 受击微踉跄：短暂后仰与双臂平衡展开（保持在关节 ROM 与接地约束内）
+  if (hurtFlash > 0.01 && !sliding) {
+    leanFwd -= 0.16 * hurtFlash;
+    aL = { shoulder: aL.shoulder - 0.22 * hurtFlash, elbow: clampN(aL.elbow - 0.18 * hurtFlash, 0.35, ELBOW_MAX) };
+    aR = { shoulder: aR.shoulder + 0.22 * hurtFlash, elbow: clampN(aR.elbow - 0.18 * hurtFlash, 0.35, ELBOW_MAX) };
+  }
+  // 变道压弯交叉步平衡：外侧臂略微加宽摆动幅度
+  if (!air && !sliding && !reduced && Math.abs(leanLat) > 0.04) {
+    const asym = clampN(-leanLat * 0.45, -0.18, 0.18);
+    aL = { ...aL, shoulder: aL.shoulder + asym };
+    aR = { ...aR, shoulder: aR.shoulder - asym };
   }
   if (sliding) { cL.knee = Math.min(cL.knee, KNEE_MAX); cR.knee = Math.min(cR.knee, KNEE_MAX); }
   pose.leanFwd = clampN(leanFwd, -0.6, 0.6);
@@ -868,6 +896,11 @@ export function drawHero3D(push, ctx) {
     posture: ctx.posture,
     landImpact: ctx.landImpact,
     slideEnd: ctx.slideEnd,
+    nearFlash: ctx.nearFlash,
+    nearSide: ctx.nearSide,
+    hurtFlash: ctx.hurtFlash,
+    fever: ctx.fever,
+    jumpCount: ctx.jumpCount,
   });
   const dt = Math.max(pose.dt, 0);
   const reduced = !!ctx.reduced;
@@ -901,7 +934,8 @@ export function drawHero3D(push, ctx) {
   const shn = look.sheen;
   const rgh = look.rough;
   const priDark = shade(pri, 0.74);
-  const limbShape = s === "origami" ? 2 : 1;
+  const limbShape = s === "origami" ? 2 : 3;
+  const energyGlow = clampN(pose.fever * 0.22 + pose.nearFlash * 0.32, 0, 0.45);
   const armor = s === "mecha" || s === "knight";
 
   // ---- 腿：髋 → 大腿 → 膝 → 小腿 → 踝 → 脚（脚跟/前掌）----
@@ -936,8 +970,11 @@ export function drawHero3D(push, ctx) {
   // ---- 躯干：骨盆 → 腰/脊柱 → 胸廓 → 颈 → 头 ----
   put(pose.pelvis, 0.3, 0.2, 0.22, s === "origami" ? 2 : 3, sec, rgh + 0.05, 0.06, pose.pelvisYaw, met * 0.5, shn);
   const torsoShape = s === "origami" ? 2 : s === "mecha" ? 0 : 3;
-  bone(pose.pelvis, pose.waist, 0.25, torsoShape, pri, rgh, 0.2, met * 0.6, shn, 1);
-  bone(pose.waist, pose.chest, s === "mecha" ? 0.34 : 0.31, torsoShape, pri, rgh, 0.24, met * 0.7, shn, 1);
+  bone(pose.pelvis, pose.waist, 0.25, torsoShape, pri, rgh, 0.2 + energyGlow * 0.45, met * 0.6, shn, 1);
+  bone(pose.waist, pose.chest, s === "mecha" ? 0.34 : 0.31, torsoShape, pri, rgh, 0.24 + energyGlow * 0.55, met * 0.7, shn, 1);
+  // 背部脊柱高光件（追尾视角视觉重心，Fever / 擦边时温和提亮）
+  const spineBack = vadd(pose.chest, pitchUp(V(0, -0.04, -0.14), pose.leanFwd));
+  put(spineBack, 0.1, 0.2, 0.06, s === "origami" ? 2 : 3, pose.fever > 0.2 || pose.nearFlash > 0.2 ? glw : acc, rgh * 0.7, 0.26 + energyGlow, pose.chestYaw, met * 0.5, shn);
   put(pose.waist, 0.3, 0.08, 0.24, s === "origami" ? 2 : 5, s === "kitsune" ? sec : priDark, rgh, 0.08, pose.chestYaw, met * 0.3, shn);
   const chestFront = vadd(pose.chest, pitchUp(V(0, -0.02, 0.15), pose.leanFwd));
   if (s === "lumen") put(chestFront, 0.12, 0.14, 0.08, 2, glw, 0.12, 0.88 + pulse * 0.1, 0, 0.1, 0);
