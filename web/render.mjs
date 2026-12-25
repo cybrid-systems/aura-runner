@@ -732,6 +732,35 @@ export function blockBaseMetrics(sc = 1) {
   return { w: 1.06 * s, h: 0.11 * s, y: 0.055 * s };
 }
 
+// Rotate a body-local (dx, dz) offset into world XZ by heading yaw.
+export function rotateLocalOffset(dx, dz, yaw) {
+  const c = Math.cos(yaw || 0);
+  const s = Math.sin(yaw || 0);
+  return { x: c * dx + s * dz, z: -s * dx + c * dz };
+}
+
+// Dynamic squash-stretch, stride bob, slide tuck, and banking for dressed (non-keeper) hero skins.
+export function dressedMotionTransform({ time = 0, speed = 8, air = false, sliding = false, squash = 1, widen = 1, leanLat = 0, reduced = false } = {}) {
+  const sq = Number.isFinite(squash) ? Math.max(0.65, Math.min(1.35, squash)) : 1;
+  const wd = Number.isFinite(widen) ? Math.max(0.75, Math.min(1.35, widen)) : 1;
+  if (sliding) {
+    return { bobY: -0.14, sx: wd * 1.12, sy: sq * 0.56, sz: 1.18, yawOff: reduced ? 0 : -leanLat * 0.4 };
+  }
+  if (air) {
+    return { bobY: 0.04, sx: wd * 0.92, sy: sq * 1.12, sz: 0.96, yawOff: reduced ? 0 : -leanLat * 0.45 };
+  }
+  const freq = 9 + Math.min(20, Math.max(0, Number(speed) || 8)) * 0.35;
+  const bobY = reduced ? 0 : Math.abs(Math.sin((Number(time) || 0) * freq)) * 0.075;
+  const stridePulse = reduced ? 0 : Math.sin((Number(time) || 0) * freq * 2) * 0.035;
+  return {
+    bobY,
+    sx: wd * (1 - stridePulse),
+    sy: sq * (1 + stridePulse),
+    sz: 1 + Math.abs(stridePulse) * 0.5,
+    yawOff: reduced ? 0 : -leanLat * 0.55,
+  };
+}
+
 // A biome gate eases sky, fog, and light over 4.5 s. Reduced motion keeps
 // a short crossfade and skips the full-frame flash. New props start in
 // the fog band, 36 m out, and the frontier walks back to the runner.
@@ -3262,6 +3291,17 @@ export function createRenderer(canvas, hooks) {
     push(x + 0.07, y, z + 0.02, 0.07, 0.07, 0.05, 1, ink, 0.2, 0.15);
   }
 
+  let bodySx = 1, bodySy = 1, bodySz = 1;
+  function part(ox, oy, oz, lx, ly, lz, sx, sy, sz, shape, rgb, rough, emit, metal = 0, sheen = 0, kind = 0) {
+    const r = rotateLocalOffset(lx * bodySx, lz * bodySz, spin);
+    push(ox + r.x, oy + ly * bodySy, oz + r.z, sx * bodySx, sy * bodySy, sz * bodySz, shape, rgb, rough, emit, spin, metal, sheen, kind);
+  }
+  function localEyes(ox, oy, oz, ly, lz) {
+    const ink = [0.1, 0.09, 0.12];
+    part(ox, oy, oz, -0.075, ly, lz, 0.055, 0.055, 0.055, 1, ink, 0.15, 0.04);
+    part(ox, oy, oz, 0.075, ly, lz, 0.055, 0.055, 0.055, 1, ink, 0.15, 0.04);
+  }
+
   function drawKitten(x, y, z, rgb) {
     push(x, y + 0.28, z, 0.46, 0.32, 0.58, 1, rgb, 0.35, 0.05);
     push(x, y + 0.56, z + 0.1, 0.34, 0.3, 0.32, 1, shade(rgb, 1.08), 0.25, 0.08);
@@ -5436,7 +5476,15 @@ export function createRenderer(canvas, hooks) {
       const hasEdslCloak = heroLook.decor.some((d) => d.kind === "cape" || d.kind === "scarf");
       if (dressed) {
         const at = spot(sliding ? 0.12 : 0, leanLat);
-        drawBody(heroPlan, at.x, heroY + (sliding ? -0.22 : 0), at.z, contrastInk(palRgb(hero), pal.path || [0.2, 0.4, 0.6], pal.sky, pal.fog), st.time || 0, reduced);
+        const dm = dressedMotionTransform({ time: st.time || 0, speed, air, sliding, squash, widen, leanLat, reduced });
+        const savedSpin = spin;
+        spin = savedSpin + dm.yawOff;
+        bodySx = dm.sx * pScale;
+        bodySy = dm.sy * pScale;
+        bodySz = dm.sz * pScale;
+        drawBody(heroPlan, at.x, heroY + dm.bobY, at.z, contrastInk(palRgb(hero), pal.path || [0.2, 0.4, 0.6], pal.sky, pal.fog), st.time || 0, reduced);
+        bodySx = 1; bodySy = 1; bodySz = 1;
+        spin = savedSpin;
       } else {
         drawHero3D(push, {
           spot,

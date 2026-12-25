@@ -15,7 +15,7 @@ import {
   resolveHeroLook,
 } from "../web/hero.mjs";
 import { OTHERWORLDS } from "../web/portal.mjs";
-import { acceptSpec, dressPalette, palette } from "../web/render.mjs";
+import { acceptSpec, dressPalette, dressedMotionTransform, palette, rotateLocalOffset } from "../web/render.mjs";
 
 let checks = 0;
 function ok(cond, msg) {
@@ -405,6 +405,21 @@ resetHeroPhysics();
   ok(pJ2.tuck === 1 && pJ1.tuck === 0, "double jump engages tuck pose");
   ok(pJ2.legs[1].kneeFlex > pJ1.legs[1].kneeFlex, "double jump tucks trailing knee higher");
   for (const l of pJ2.legs) ok(l.kneeFlex <= HERO_RIG_LIMITS.kneeMax + 1e-9, "tuck knee stays within ROM");
+}
+
+
+// 10. Wave 2B dressed hero motion & local curve rotation
+{
+  const rot0 = rotateLocalOffset(0.3, 0.5, 0);
+  ok(Math.abs(rot0.x - 0.3) < 1e-6 && Math.abs(rot0.z - 0.5) < 1e-6, "zero yaw preserves local offset");
+  const rot90 = rotateLocalOffset(0, 1, Math.PI / 2);
+  ok(Math.abs(rot90.x - 1) < 1e-6 && Math.abs(rot90.z) < 1e-6, "90deg yaw rotates forward local z to +x");
+  const dRun = dressedMotionTransform({ time: 0.15, speed: 10, air: false, sliding: false });
+  const dAir = dressedMotionTransform({ time: 0.15, speed: 10, air: true, sliding: false });
+  const dSlide = dressedMotionTransform({ time: 0.15, speed: 10, air: false, sliding: true });
+  ok(dAir.sy > 1.05, "dressed air stretches vertically");
+  ok(dSlide.sy < 0.7 && dSlide.sz > 1.1, "dressed slide crouches low and elongates");
+  ok(dRun.bobY >= 0 && dRun.bobY <= 0.1, "dressed run bobs within bounds");
 }
 
 console.log("check-hero ok (" + checks + "/" + checks + " checks passed)");
