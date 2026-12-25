@@ -459,7 +459,30 @@ function applySky(pal, sky, custom) {
 }
 
 // Hurdles, gates, coins, and pots stay put so every biome stays readable.
+// Distant scenery weights [hills, skyline, isles]. They ride on the palette
+// so a world blend crossfades the far silhouette with the colours.
+export function farWeights(pal) {
+  const name = (pal && pal.biome) || "garden";
+  if (name === "space") return [0, 0, 1];
+  if (CITY_STYLES[name]) return [0, 1, 0];
+  if (pal && pal.custom) {
+    if ((pal.stars || 0) >= 0.85) return [0.2, 0, 0.8];
+    const props = Array.isArray(pal.props) ? pal.props : [];
+    if (props.some((q) => q && (CITY_ARCH.has(q.kind) || q.kind === "tower"))) return [0.3, 0.7, 0];
+  }
+  return [1, 0, 0];
+}
+
 export function dressPalette(base, biome, mood, spec, sky) {
+  return markFar(dressPaletteRaw(base, biome, mood, spec, sky));
+}
+
+function markFar(pal) {
+  if (pal) pal.far = farWeights(pal);
+  return pal;
+}
+
+function dressPaletteRaw(base, biome, mood, spec, sky) {
   const custom = !!(spec && spec.recipe === "mix" && spec.id);
   const name = custom ? spec.id : knownName(biome, BIOME_NAMES, "garden");
   const tone = knownName(mood, MOOD_NAMES, "day");
@@ -1391,6 +1414,45 @@ export function pullCam() {
 
 pullCam();
 
+export const FEVER_CAM_BACK = 0.85;
+export const FEVER_CAM_LIFT = 0.16;
+export const FEVER_CAM_FOV = 0.045;
+export const CLEAR_CAM_SIDE = 0.62;
+export const CLEAR_CAM_S = 1.4;
+
+// Pure camera-language step. state is {fever, level, clearT, clearSide}.
+// Returns offsets in metres and radians plus the next state.
+export function cameraLanguage(state, input) {
+  const prev = state || { fever: 0, level: null, clearT: 1, clearSide: 1 };
+  const dt = Math.max(0, Math.min(0.05, Number(input && input.dt) || 0));
+  const reduced = !!(input && input.reduced);
+  const level = Number(input && input.level);
+  let fever = prev.fever || 0;
+  let clearT = Number.isFinite(prev.clearT) ? prev.clearT : 1;
+  let clearSide = prev.clearSide || 1;
+  let seen = prev.level;
+  if (Number.isFinite(level)) {
+    if (seen != null && level > seen && !reduced) {
+      clearT = 0;
+      clearSide = -clearSide;
+    }
+    seen = level;
+  }
+  const wantFever = !reduced && input && input.fever ? 1 : 0;
+  fever = reduced ? 0 : fever + (wantFever - fever) * (1 - Math.exp(-3.4 * dt));
+  if (Math.abs(fever - wantFever) < 0.002) fever = wantFever;
+  if (reduced) clearT = 1;
+  else if (clearT < 1) clearT = Math.min(1, clearT + dt / CLEAR_CAM_S);
+  const swing = clearT < 1 ? Math.sin(Math.PI * clearT) : 0;
+  return {
+    back: fever * FEVER_CAM_BACK,
+    lift: fever * FEVER_CAM_LIFT,
+    fov: fever * FEVER_CAM_FOV,
+    side: swing * CLEAR_CAM_SIDE * clearSide,
+    state: { fever, level: seen, clearT, clearSide },
+  };
+}
+
 export function cameraPose(simLx, simY, simZ, fovy = 0, bend = 0) {
   pullCam();
   const fov = fovy > 0 ? fovy : CAM_FOV;
@@ -1484,6 +1546,7 @@ uniform float uSunAmt;
 uniform float uStars;
 uniform vec3 uNebula;
 uniform float uFlash;
+uniform vec3 uFar;
 out vec4 o;
 void main() {
   vec2 uv = gl_FragCoord.xy / uRes;
@@ -1496,10 +1559,45 @@ void main() {
   float span = max(uFov * uRes.x / max(uRes.y, 1.0), 0.3);
   float x = uv.x - uYaw / span;
   float parallax = uCamZ * 0.004;
-  float h1 = 0.16 + 0.03 * sin(x * 7.0 + parallax);
-  float h2 = 0.10 + 0.022 * sin(x * 15.0 + 1.4 + parallax * 1.7);
-  if (uv.y < h1) c = mix(c, uHill, smoothstep(h1, h1 - 0.08, uv.y));
-  if (uv.y < h2) c = mix(c, uHill2, 0.9);
+  // The ground ends near uv.y 0.30 at the sides, so the old ridges at
+  // 0.10-0.19 sat under the road and never showed. The far layers now
+  // stand on that edge: rolling hills, a stepped skyline, or floating
+  // isles, weighted by uFar and crossfaded with the palette.
+  float hz = 0.318;
+  float wH = max(uFar.x, 0.0);
+  float wC = max(uFar.y, 0.0);
+  float wS = max(uFar.z, 0.0);
+  float wSum = max(wH + wC + wS, 0.001);
+  float ridge = 0.070 + 0.034 * sin(x * 3.1 + parallax * 0.8)
+    + 0.018 * sin(x * 6.7 + 1.3 + parallax * 1.3)
+    + 0.008 * sin(x * 13.0 + 0.4 + parallax * 2.0);
+  float cell = floor(x * 11.0 + parallax * 1.1);
+  float bh = fract(sin(cell * 91.7 + 17.3) * 43758.5);
+  float skyline = 0.040 + bh * 0.070 + step(0.84, bh) * 0.050;
+  float back = hz + (ridge * wH + skyline * wC + ridge * 0.45 * wS) / wSum;
+  if (uv.y < back) {
+    float shade = smoothstep(back, back - 0.05, uv.y);
+    c = mix(c, uHill, shade * 0.78);
+    // Lit windows on the skyline, only on the face below the roof line.
+    float win = step(0.55, fract(sin(floor(x * 90.0) * 12.9 + floor(uv.y * 140.0) * 78.2) * 43758.5));
+    c += uSunCol * win * (wC / wSum) * step(uv.y, back - 0.008) * 0.16;
+  }
+  float h2 = hz - 0.012 + 0.014 * sin(x * 8.0 + 1.4 + parallax * 1.7);
+  if (uv.y < h2) c = mix(c, uHill2, 0.55);
+  // Floating isles for star worlds: a few flat-bottomed shapes above the rim.
+  if (wS > 0.01) {
+    float ix = x * 2.6 + parallax * 0.35;
+    float ic = floor(ix);
+    float fx = fract(ix) - 0.5;
+    float ih = fract(sin(ic * 57.3 + 4.1) * 24634.6);
+    float iy = 0.40 + ih * 0.16 + 0.012 * sin(uTime * 0.6 + ic * 2.0);
+    float iw = 0.16 + ih * 0.12;
+    float dx = fx / iw;
+    float top = iy + 0.018 * (1.0 - dx * dx) + 0.012 * sin(fx * 40.0 + ic) * (1.0 - dx * dx);
+    float bot = iy - 0.05 * (1.0 - dx * dx) * (1.0 - dx * dx);
+    float isle = step(abs(dx), 1.0) * step(uv.y, top) * step(bot, uv.y) * step(0.25, ih);
+    c = mix(c, mix(uHill2, uNebula, 0.35), isle * (wS / wSum) * 0.85);
+  }
   // Two slow sine sheets. uTime is seconds; no FBM, just a drift.
   float drift = uTime * 0.08;
   float cloudA = sin(x * 5.0 + parallax + drift);
@@ -1507,8 +1605,12 @@ void main() {
   float cloudC = sin(x * 2.3 + drift * 0.45 + uv.y * 3.2);
   float band = smoothstep(0.4, 0.75, uv.y);
   float puff = smoothstep(0.2, 0.9, cloudA) * 0.62 + smoothstep(0.3, 0.92, cloudB) * 0.38;
-  c = mix(c, vec3(1.0, 0.97, 0.92), puff * band * 0.04);
-  c = mix(c, vec3(1.0, 0.98, 0.95), smoothstep(0.5, 0.98, cloudC) * smoothstep(0.62, 0.9, uv.y) * 0.05);
+  // Clouds were a 4% wash and read as flat sky. Day skies get soft banks;
+  // star skies keep the old faint drift so the night stays dark.
+  float cloudAmt = mix(0.26, 0.06, clamp(uStars, 0.0, 1.0));
+  float cloudTint = smoothstep(0.25, 0.85, puff);
+  c = mix(c, mix(vec3(1.0, 0.98, 0.95), uSky1, 0.12), cloudTint * band * cloudAmt);
+  c = mix(c, vec3(1.0, 0.98, 0.95), smoothstep(0.55, 0.98, cloudC) * smoothstep(0.62, 0.9, uv.y) * cloudAmt * 0.6);
   vec2 sun = vec2(x, uv.y) - uSun;
   // UV is 0..1 on both axes, so a circle there is 16:9 wide on screen.
   sun.x *= uRes.x / max(uRes.y, 1.0);
@@ -2045,6 +2147,7 @@ export function layerShaders() {
   return [MESH_FS, MESH_FS_BOX, MESH_FS_BALL, MESH_FS_FAST, MESH_FS_NEAR];
 }
 
+const FAR_HILLS = [1, 0, 0];
 export const SKY_KINDS = ["sun", "moon", "plane"];
 
 // Which sky bodies to draw, and how strong the shader disc is.
@@ -2363,6 +2466,7 @@ export function createRenderer(canvas, hooks) {
       stars: gl.getUniformLocation(prog, "uStars"),
       nebula: gl.getUniformLocation(prog, "uNebula"),
       flash: gl.getUniformLocation(prog, "uFlash"),
+      far: gl.getUniformLocation(prog, "uFar"),
       skyAnim: gl.getUniformLocation(prog, "uSkyAnim"),
     };
   }
@@ -2678,6 +2782,7 @@ export function createRenderer(canvas, hooks) {
   let blendScenery = "";
   let blendProp = "";
   let worldFlash = 0;
+  let camLangState = null;
   // World pose at anchor.s. A jump in arc length moves this anchor instead
   // of rewinding the curve back to the opening heading.
   let anchor = { s: 0, x: 0, z: 0, psi: 0 };
@@ -3520,8 +3625,26 @@ export function createRenderer(canvas, hooks) {
       eye[2] += right.rz * away * nudge;
       eye[1] += nudge * (whooshSide === 0 ? 0.7 : 0.28);
     }
+    // Camera language, picture only. Fever eases the eye back and a little
+    // up so the faster road reads longer. A finished level swings the eye
+    // a short way to one side and back. Reduced motion keeps the base view.
+    const camLang = cameraLanguage(camLangState, {
+      fever: !!st.fever,
+      level: st.level,
+      dt: frameDt,
+      reduced,
+    });
+    camLangState = camLang.state;
+    if (camLang.back !== 0 || camLang.side !== 0) {
+      const right = roadAxes(psi);
+      eye[0] -= Math.sin(psi) * camLang.back;
+      eye[2] -= Math.cos(psi) * camLang.back;
+      eye[0] += right.rx * camLang.side;
+      eye[2] += right.rz * camLang.side;
+      eye[1] += camLang.lift;
+    }
     const portal = st.portal && st.portal.active ? st.portal : null;
-    drawFov = camFov - (hitStop > 0 ? (activeProfile.shake || 0.04) * (hitStop / JUICE.hitStop) * 1.4 : 0)
+    drawFov = camFov + camLang.fov - (hitStop > 0 ? (activeProfile.shake || 0.04) * (hitStop / JUICE.hitStop) * 1.4 : 0)
       + (portal ? (portal.camFovDelta || 0) : 0);
     // Chest height, several metres ahead: a short downward gaze, not a
     // view onto the road. The eye is CAM_BACK behind, and a bend still
@@ -3569,6 +3692,8 @@ export function createRenderer(canvas, hooks) {
       if (locs.rush) gl.uniform1f(locs.rush, rush);
       gl.uniform1f(locs.stars, pal.stars || 0);
       gl.uniform3fv(locs.nebula, pal.nebula || [0, 0, 0]);
+      const far = pal.far || FAR_HILLS;
+      gl.uniform3f(locs.far, far[0], far[1], far[2]);
       const highPic = usePost && activeProfile.tier === "high" && highReady;
       gl.uniform1f(locs.flash, highPic ? 0 : (worldFlash || 0));
       if (locs.skyAnim) gl.uniform1f(locs.skyAnim, usePost && !reduced ? (activeProfile.sky || 0) : 0);
