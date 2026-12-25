@@ -37,4 +37,8 @@ assert.ok(carSecStart > 0 && carSecEnd > carSecStart);
 const carSec = renderSrc.slice(carSecStart, carSecEnd);
 assert.ok(!carSec.includes(", 5);"), "roadside vehicles must not pass kind=5 reward highlight slot");
 
+// 6. MESH_FS binds four-painter uPaint uniform for foreground entity harmony
+assert.ok(renderSrc.includes("uniform vec3 uSoil; uniform float uTime; uniform vec4 uPaint;"), "MESH_FS must declare uPaint");
+assert.ok(renderSrc.includes("if (locs.mpaint) gl.uniform4f(locs.mpaint, paintMix[0], paintMix[1], paintMix[2], paintMix[3]);"), "render pass must bind paintMix to MESH_FS uPaint");
+
 console.log("check-npc ok");

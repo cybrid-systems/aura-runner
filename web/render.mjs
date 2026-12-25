@@ -1982,7 +1982,7 @@ flat in vec3 vCenter; flat in vec3 vHalf; flat in float vShape;
 flat in float vRough; flat in float vEmit; flat in float vYaw;
 flat in float vMetal; flat in float vSheen; flat in float vKind;
 uniform vec3 uEye; uniform vec3 uFog; uniform float uFogAmt;
-uniform vec3 uLight; uniform float uLightAmt; uniform vec3 uSkyAmb; uniform vec3 uSoil; uniform float uTime;
+uniform vec3 uLight; uniform float uLightAmt; uniform vec3 uSkyAmb; uniform vec3 uSoil; uniform float uTime; uniform vec4 uPaint;
 out vec4 o;
 // Cylinder, cone and torus live in the unit box of the instance and are
 // marched in that box, so any part a generated thing names is drawn by
@@ -2085,6 +2085,17 @@ void main() {
   float spec = pow(max(dot(n, normalize(L + viewDir)), 0.0), specPow);
   vec3 specCol = mix(vec3(1.0, 0.96, 0.88), vC, metal);
   col += specCol * spec * mix(0.45, 0.06, rough) * (1.0 + sheen);
+  // Restrained four-painter harmony (<= 12%) so Hero/NPC/Obstacles sit inside the painterly world without losing gameplay hue clarity.
+  {
+    float pSum = max(0.001, uPaint.x + uPaint.y + uPaint.z + uPaint.w);
+    vec4 pw = clamp(uPaint, 0.0, 1.0) / max(1.0, pSum);
+    float vgStroke = 0.5 + 0.5 * sin(vW.x * 3.6 + vW.z * 2.4 + n.y * 2.0);
+    col += vec3(0.98, 0.84, 0.42) * rim * vgStroke * 0.11 * pw.x;
+    float picFacet = (step(0.42, ndl) - 0.5) * 0.10;
+    col *= 1.0 + picFacet * pw.y * (1.0 - vEmit * 0.6);
+    col = mix(col, col * vec3(0.98, 0.93, 0.86), (1.0 - ndl) * 0.12 * pw.z);
+    col *= mix(vec3(0.94, 0.97, 1.04), vec3(1.05, 1.01, 0.94), ndl) * pw.w + (1.0 - pw.w);
+  }
   if (asBox) {
     // A deck is one run of slabs. Darkening local Z put a black lip on
     // every join, and the post sharpen turned that lip into a seam.
@@ -2598,6 +2609,7 @@ export function createRenderer(canvas, hooks) {
       skyAmb: gl.getUniformLocation(prog, "uSkyAmb"),
       soil: gl.getUniformLocation(prog, "uSoil"),
       mtime: gl.getUniformLocation(prog, "uTime"),
+      mpaint: gl.getUniformLocation(prog, "uPaint"),
       pat: gl.getUniformLocation(prog, "uPat"),
       shadowMap: gl.getUniformLocation(prog, "uShadowMap"),
       shadowMat: gl.getUniformLocation(prog, "uShadowMat"),
@@ -5936,6 +5948,7 @@ export function createRenderer(canvas, hooks) {
       gl.uniform3fv(locs.skyAmb, pal.sky);
       gl.uniform3fv(locs.soil, pal.soil);
       gl.uniform1f(locs.mtime, st.time || 0);
+      if (locs.mpaint) gl.uniform4f(locs.mpaint, paintMix[0], paintMix[1], paintMix[2], paintMix[3]);
       if (locs.shadowOn) {
         gl.activeTexture(gl.TEXTURE0);
         gl.bindTexture(gl.TEXTURE_2D, post && post.shadowTex());
