@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { rivalAlertMetrics, rotateLocalOffset } from "../web/render.mjs";
+import fs from "node:fs";
+import { palReactBoost, rivalAlertMetrics, rotateLocalOffset } from "../web/render.mjs";
 
 // 1. Rival lock-on pulse accelerates as rival closes within 18m
 const far = rivalAlertMetrics(28, 0.5, false);
@@ -17,5 +18,23 @@ assert.ok(red.ringEmit > 0.3, "reduced motion keeps threat ring readable");
 // 3. Heading rotation for reversed rival (face = psi + PI)
 const rev = rotateLocalOffset(0, 0.3, Math.PI);
 assert.ok(Math.abs(rev.x) < 1e-6 && Math.abs(rev.z + 0.3) < 1e-6, "PI yaw flips local forward +z to -z");
+
+// 4. Pals pass-by & Fever micro-reaction
+const pFar = palReactBoost(40, 10, false, 0.5, false);
+const pNear = palReactBoost(11, 10, false, 0.5, false);
+const pFever = palReactBoost(40, 10, true, 0.5, false);
+const pRed = palReactBoost(11, 10, true, 0.5, true);
+assert.equal(pFar.hopBoost, 0, "far pal stays calm");
+assert.ok(pNear.lampBoost > 0, "nearby pal flashes headlights / reacts");
+assert.ok(pFever.lampBoost > 0, "fever excites roadside pals");
+assert.equal(pRed.hopBoost, 0, "reduced motion suppresses pal cheer hop");
+
+// 5. Roadside vehicles must never hijack reward highlight slot kind=5
+const renderSrc = fs.readFileSync(new URL("../web/render.mjs", import.meta.url), "utf8");
+const carSecStart = renderSrc.indexOf("function drawCar(");
+const carSecEnd = renderSrc.indexOf("function drawBunny(");
+assert.ok(carSecStart > 0 && carSecEnd > carSecStart);
+const carSec = renderSrc.slice(carSecStart, carSecEnd);
+assert.ok(!carSec.includes(", 5);"), "roadside vehicles must not pass kind=5 reward highlight slot");
 
 console.log("check-npc ok");

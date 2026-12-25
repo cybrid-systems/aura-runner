@@ -776,6 +776,20 @@ export function rivalAlertMetrics(dist, time = 0, reduced = false) {
   };
 }
 
+// Subtle cheer hop & headlight flash when the hero zooms past a roadside pal or during Fever.
+export function palReactBoost(palZ, heroZ, fever = false, time = 0, reduced = false) {
+  const d = Math.abs((Number(palZ) || 0) - (Number(heroZ) || 0));
+  const near = d < 5 ? 1 - d / 5 : 0;
+  const excit = Math.max(near, fever ? 0.65 : 0);
+  if (excit <= 0.01) return { hopBoost: 0, lampBoost: 0 };
+  if (reduced) return { hopBoost: 0, lampBoost: excit * 0.2 };
+  const t = Number(time) || 0;
+  return {
+    hopBoost: Math.abs(Math.sin(t * 10 + (Number(palZ) || 0))) * 0.22 * excit,
+    lampBoost: 0.35 * excit,
+  };
+}
+
 // A biome gate eases sky, fog, and light over 4.5 s. Reduced motion keeps
 // a short crossfade and skips the full-frame flash. New props start in
 // the fog band, 36 m out, and the frontier walks back to the runner.
@@ -3317,65 +3331,81 @@ export function createRenderer(canvas, hooks) {
     part(ox, oy, oz, 0.075, ly, lz, 0.055, 0.055, 0.055, 1, ink, 0.15, 0.04);
   }
 
+  let palLampBoost = 0;
+
   function drawKitten(x, y, z, rgb) {
-    push(x, y + 0.28, z, 0.46, 0.32, 0.58, 1, rgb, 0.35, 0.05);
-    push(x, y + 0.56, z + 0.1, 0.34, 0.3, 0.32, 1, shade(rgb, 1.08), 0.25, 0.08);
-    push(x - 0.11, y + 0.76, z + 0.1, 0.1, 0.16, 0.08, 0, shade(rgb, 0.85), 0.4, 0);
-    push(x + 0.11, y + 0.76, z + 0.1, 0.1, 0.16, 0.08, 0, shade(rgb, 0.85), 0.4, 0);
-    push(x, y + 0.32, z - 0.32, 0.1, 0.1, 0.22, 1, shade(rgb, 0.8), 0.4, 0);
-    eyes(x, y + 0.58, z + 0.22);
+    part(x, y, z, 0, 0.28, 0, 0.44, 0.3, 0.56, 1, rgb, 0.35, 0.05);
+    part(x, y, z, 0, 0.54, 0.14, 0.32, 0.28, 0.3, 1, shade(rgb, 1.08), 0.25, 0.08);
+    part(x, y, z, -0.1, 0.74, 0.14, 0.09, 0.16, 0.09, 4, shade(rgb, 0.85), 0.35, 0.02);
+    part(x, y, z, 0.1, 0.74, 0.14, 0.09, 0.16, 0.09, 4, shade(rgb, 0.85), 0.35, 0.02);
+    part(x, y, z, -0.12, 0.1, 0.16, 0.09, 0.16, 0.1, 3, shade(rgb, 0.82), 0.4, 0);
+    part(x, y, z, 0.12, 0.1, 0.16, 0.09, 0.16, 0.1, 3, shade(rgb, 0.82), 0.4, 0);
+    part(x, y, z, 0, 0.34, -0.34, 0.1, 0.1, 0.24, 3, shade(rgb, 0.8), 0.4, 0);
+    localEyes(x, y, z, 0.57, 0.26);
   }
 
   const CAR_LOOKS = ["car", "van", "racer", "taxi", "wagon"];
 
   function axles(x, y, z, front, back, wide) {
-    const wheel = [0.16, 0.14, 0.14];
-    const w = wide || 0.28;
-    push(x - w, y + 0.12, z + front, 0.22, 0.22, 0.22, 1, wheel, 0.55, 0);
-    push(x + w, y + 0.12, z + front, 0.22, 0.22, 0.22, 1, wheel, 0.55, 0);
-    push(x - w, y + 0.12, z + back, 0.22, 0.22, 0.22, 1, wheel, 0.55, 0);
-    push(x + w, y + 0.12, z + back, 0.22, 0.22, 0.22, 1, wheel, 0.55, 0);
+    const tire = [0.16, 0.15, 0.16];
+    const hub = [0.76, 0.78, 0.82];
+    const w = wide || 0.3;
+    for (const wz of [front, back]) {
+      for (const side of [-1, 1]) {
+        part(x, y, z, side * w, 0.13, wz, 0.14, 0.24, 0.24, 3, tire, 0.6, 0);
+        part(x, y, z, side * (w + 0.045), 0.13, wz, 0.06, 0.12, 0.12, 3, hub, 0.3, 0.04, 0.45);
+      }
+    }
   }
 
-  function lamps(x, y, z) {
-    push(x - 0.16, y, z, 0.08, 0.08, 0.06, 1, [1, 0.95, 0.7], 0.2, 0.85);
-    push(x + 0.16, y, z, 0.08, 0.08, 0.06, 1, [1, 0.95, 0.7], 0.2, 0.85);
+  function lamps(x, y, z, ly, frontZ, backZ) {
+    const headEmit = 0.68 + palLampBoost;
+    part(x, y, z, -0.18, ly, frontZ, 0.09, 0.08, 0.06, 1, [1, 0.95, 0.76], 0.2, headEmit);
+    part(x, y, z, 0.18, ly, frontZ, 0.09, 0.08, 0.06, 1, [1, 0.95, 0.76], 0.2, headEmit);
+    part(x, y, z, -0.18, ly, backZ, 0.09, 0.07, 0.05, 0, [0.88, 0.18, 0.16], 0.25, 0.38 + palLampBoost * 0.4);
+    part(x, y, z, 0.18, ly, backZ, 0.09, 0.07, 0.05, 0, [0.88, 0.18, 0.16], 0.25, 0.38 + palLampBoost * 0.4);
   }
 
   function drawCar(x, y, z, rgb) {
-    push(x, y + 0.28, z, 0.72, 0.28, 1.05, 0, rgb, 0.32, 0.06, spin, 0.62, 0.5, 5);
-    push(x, y + 0.5, z - 0.02, 0.48, 0.26, 0.48, 0, shade(rgb, 1.12), 0.22, 0.1, spin, 0.28, 0.35, 5);
-    axles(x, y, z, 0.32, -0.32);
-    lamps(x, y + 0.3, z + 0.54);
+    const glass = [0.72, 0.84, 0.94];
+    const bumper = [0.3, 0.3, 0.34];
+    part(x, y, z, 0, 0.28, 0, 0.72, 0.26, 1.06, 0, rgb, 0.36, 0.04, 0.45, 0.35, 0);
+    part(x, y, z, 0, 0.5, -0.04, 0.52, 0.24, 0.52, 0, shade(rgb, 1.08), 0.26, 0.06, 0.25, 0.25, 0);
+    part(x, y, z, 0, 0.5, 0.21, 0.46, 0.18, 0.06, 0, glass, 0.14, 0.12, 0.2, 0.4, 0);
+    part(x, y, z, 0, 0.18, 0.54, 0.68, 0.08, 0.08, 0, bumper, 0.48, 0.02);
+    axles(x, y, z, 0.32, -0.32, 0.33);
+    lamps(x, y, z, 0.29, 0.54, -0.54);
   }
 
   function drawVan(x, y, z, rgb) {
-    const glass = [0.78, 0.9, 0.98];
-    push(x, y + 0.42, z, 0.78, 0.52, 1.2, 0, rgb, 0.34, 0.05, spin, 0.58, 0.46, 5);
-    push(x, y + 0.58, z + 0.12, 0.62, 0.28, 0.46, 0, glass, 0.15, 0.12);
-    axles(x, y, z, 0.38, -0.38, 0.32);
-    lamps(x, y + 0.28, z + 0.62);
+    const glass = [0.74, 0.86, 0.96];
+    part(x, y, z, 0, 0.42, 0, 0.78, 0.5, 1.2, 0, rgb, 0.38, 0.04, 0.42, 0.32, 0);
+    part(x, y, z, 0, 0.56, 0.34, 0.64, 0.24, 0.42, 0, glass, 0.14, 0.12, 0.18, 0.35, 0);
+    axles(x, y, z, 0.38, -0.38, 0.36);
+    lamps(x, y, z, 0.28, 0.61, -0.61);
   }
 
   function drawRacer(x, y, z, rgb) {
-    push(x, y + 0.2, z, 0.66, 0.16, 1.4, 0, rgb, 0.28, 0.08, spin, 0.7, 0.55, 5);
-    push(x, y + 0.34, z - 0.05, 0.36, 0.16, 0.42, 0, shade(rgb, 1.08), 0.2, 0.1);
-    push(x, y + 0.36, z - 0.58, 0.5, 0.08, 0.12, 0, shade(rgb, 0.75), 0.3, 0.05);
-    axles(x, y, z, 0.42, -0.42);
-    lamps(x, y + 0.2, z + 0.7);
+    const glass = [0.68, 0.82, 0.95];
+    part(x, y, z, 0, 0.2, 0, 0.68, 0.16, 1.38, 0, rgb, 0.3, 0.06, 0.58, 0.42, 0);
+    part(x, y, z, 0, 0.33, -0.04, 0.38, 0.16, 0.44, 0, glass, 0.16, 0.12);
+    part(x, y, z, 0, 0.36, -0.58, 0.56, 0.07, 0.12, 0, shade(rgb, 0.72), 0.32, 0.04);
+    axles(x, y, z, 0.42, -0.42, 0.33);
+    lamps(x, y, z, 0.2, 0.7, -0.7);
   }
 
   function drawTaxi(x, y, z, rgb) {
     drawCar(x, y, z, rgb);
-    push(x, y + 0.7, z, 0.22, 0.1, 0.16, 0, [0.98, 0.9, 0.35], 0.25, 0.45);
+    part(x, y, z, 0, 0.67, -0.02, 0.22, 0.09, 0.14, 0, [0.98, 0.9, 0.35], 0.25, 0.42);
   }
 
   function drawWagon(x, y, z, rgb) {
-    push(x, y + 0.32, z + 0.08, 0.8, 0.36, 0.9, 1, rgb, 0.32, 0.06, spin, 0.55, 0.42, 5);
-    push(x, y + 0.34, z - 0.48, 0.62, 0.32, 0.4, 0, shade(rgb, 0.86), 0.34, 0.04);
-    push(x, y + 0.52, z + 0.1, 0.5, 0.22, 0.4, 0, shade(rgb, 1.1), 0.2, 0.08);
-    axles(x, y, z, 0.28, -0.46, 0.3);
-    lamps(x, y + 0.32, z + 0.52);
+    const glass = [0.74, 0.86, 0.96];
+    part(x, y, z, 0, 0.3, 0.08, 0.78, 0.32, 0.92, 0, rgb, 0.36, 0.04, 0.42, 0.3, 0);
+    part(x, y, z, 0, 0.32, -0.46, 0.64, 0.3, 0.38, 0, shade(rgb, 0.86), 0.36, 0.04);
+    part(x, y, z, 0, 0.52, 0.08, 0.52, 0.22, 0.46, 0, glass, 0.18, 0.1);
+    axles(x, y, z, 0.28, -0.46, 0.35);
+    lamps(x, y, z, 0.3, 0.55, -0.66);
   }
 
   // A car keeps its colour and steps through the fleet. Reduced motion
@@ -3389,12 +3419,17 @@ export function createRenderer(canvas, hooks) {
   }
 
   function drawBunny(x, y, z, rgb) {
-    push(x, y + 0.3, z, 0.42, 0.36, 0.48, 1, rgb, 0.3, 0.55);
-    push(x, y + 0.58, z + 0.08, 0.32, 0.28, 0.3, 1, shade(rgb, 1.05), 0.25, 0.4);
-    push(x - 0.08, y + 0.86, z + 0.06, 0.08, 0.28, 0.08, 0, shade(rgb, 0.9), 0.35, 0);
-    push(x + 0.08, y + 0.86, z + 0.06, 0.08, 0.28, 0.08, 0, shade(rgb, 0.9), 0.35, 0);
-    push(x, y + 0.34, z - 0.26, 0.12, 0.12, 0.12, 1, [0.98, 0.96, 0.92], 0.3, 0.1);
-    eyes(x, y + 0.6, z + 0.2);
+    const inner = mix3(rgb, [1, 0.78, 0.82], 0.55);
+    part(x, y, z, 0, 0.3, 0, 0.4, 0.34, 0.48, 1, rgb, 0.32, 0.16);
+    part(x, y, z, 0, 0.56, 0.1, 0.3, 0.26, 0.28, 1, shade(rgb, 1.06), 0.28, 0.16);
+    part(x, y, z, -0.08, 0.82, 0.07, 0.09, 0.28, 0.09, 4, shade(rgb, 0.92), 0.34, 0.04);
+    part(x, y, z, 0.08, 0.82, 0.07, 0.09, 0.28, 0.09, 4, shade(rgb, 0.92), 0.34, 0.04);
+    part(x, y, z, -0.08, 0.8, 0.1, 0.045, 0.16, 0.045, 4, inner, 0.3, 0.06);
+    part(x, y, z, 0.08, 0.8, 0.1, 0.045, 0.16, 0.045, 4, inner, 0.3, 0.06);
+    part(x, y, z, -0.12, 0.1, 0.14, 0.1, 0.12, 0.16, 1, shade(rgb, 0.88), 0.36, 0.04);
+    part(x, y, z, 0.12, 0.1, 0.14, 0.1, 0.12, 0.16, 1, shade(rgb, 0.88), 0.36, 0.04);
+    part(x, y, z, 0, 0.32, -0.28, 0.14, 0.14, 0.14, 1, [0.98, 0.96, 0.92], 0.3, 0.1);
+    localEyes(x, y, z, 0.59, 0.22);
   }
 
   function drawBird(x, y, z, rgb, t, reduced) {
@@ -3586,10 +3621,15 @@ export function createRenderer(canvas, hooks) {
       spin = at.psi;
       const plan = pal.plan || pal.kind;
       const look = carLook(plan, t, i, reduced);
-      const blob = CAR_LOOKS.includes(look) ? 0.62 : 0.38;
-      if (Math.abs(lat) <= DECK + 1.2) contactShadow(at.x, at.z, at.psi, hop, blob);
+      const isCar = CAR_LOOKS.includes(look);
+      const react = palReactBoost(z, pz, !!st.fever, t, reduced);
+      const showHop = isCar ? hop * 0.25 : hop + react.hopBoost;
+      const blob = isCar ? 0.62 : 0.38;
+      if (Math.abs(lat) <= DECK + 1.2) contactShadow(at.x, at.z, at.psi, showHop, blob);
       looks.push(look);
-      drawBody(look, at.x, hop, at.z, palRgb(pal), t, reduced);
+      palLampBoost = react.lampBoost;
+      drawBody(look, at.x, showHop, at.z, palRgb(pal), t, reduced);
+      palLampBoost = 0;
       spin = 0;
     }
     // Names the body each friend is wearing, so a probe can see a car change.
