@@ -761,6 +761,21 @@ export function dressedMotionTransform({ time = 0, speed = 8, air = false, slidi
   };
 }
 
+// Rival lock-on telegraph ring and approach-accelerated stride metrics.
+export function rivalAlertMetrics(dist, time = 0, reduced = false) {
+  const d = Number(dist);
+  const t = Number(time) || 0;
+  const near = Number.isFinite(d) && d > -1 && d < 18 ? Math.max(0, 1 - d / 18) : 0;
+  const freq = 5 + near * 11;
+  const wave = reduced ? 0.5 : 0.5 + 0.5 * Math.sin(t * freq);
+  return {
+    near,
+    ringScale: 0.84 + wave * (0.12 + near * 0.2),
+    ringEmit: 0.26 + wave * 0.24 + near * 0.34,
+    strideAmp: reduced ? 0 : 0.04 + near * 0.045,
+  };
+}
+
 // A biome gate eases sky, fog, and light over 4.5 s. Reduced motion keeps
 // a short crossfade and skips the full-frame flash. New props start in
 // the fog band, 36 m out, and the frontier walks back to the runner.
@@ -3383,13 +3398,14 @@ export function createRenderer(canvas, hooks) {
   }
 
   function drawBird(x, y, z, rgb, t, reduced) {
-    const flap = reduced ? 0.12 : 0.12 + Math.abs(Math.sin(t * 9)) * 0.16;
-    push(x, y + 0.42, z, 0.32, 0.26, 0.4, 1, rgb, 0.3, 0.08);
-    push(x, y + 0.58, z + 0.16, 0.2, 0.18, 0.2, 1, shade(rgb, 1.05), 0.25, 0.1);
-    push(x, y + 0.56, z + 0.28, 0.1, 0.08, 0.14, 0, [0.95, 0.62, 0.28], 0.3, 0.05);
-    push(x - 0.22, y + 0.46 + flap, z, 0.28, 0.06, 0.18, 0, shade(rgb, 0.85), 0.35, 0.05);
-    push(x + 0.22, y + 0.46 + flap, z, 0.28, 0.06, 0.18, 0, shade(rgb, 0.85), 0.35, 0.05);
-    eyes(x, y + 0.62, z + 0.22);
+    const flap = reduced ? 0.1 : 0.06 + Math.sin((t || 0) * 11) * 0.14;
+    part(x, y, z, 0, 0.44, 0, 0.32, 0.25, 0.44, 1, rgb, 0.3, 0.08);
+    part(x, y, z, 0, 0.6, 0.17, 0.21, 0.19, 0.21, 1, shade(rgb, 1.06), 0.25, 0.1);
+    part(x, y, z, 0, 0.57, 0.3, 0.09, 0.08, 0.16, 4, [0.98, 0.64, 0.24], 0.28, 0.08);
+    part(x, y, z, -0.24, 0.48 + flap, -0.02, 0.32, 0.06, 0.2, 0, shade(rgb, 0.86), 0.32, 0.06);
+    part(x, y, z, 0.24, 0.48 + flap, -0.02, 0.32, 0.06, 0.2, 0, shade(rgb, 0.86), 0.32, 0.06);
+    part(x, y, z, 0, 0.42, -0.28, 0.16, 0.06, 0.2, 0, shade(rgb, 0.78), 0.35, 0.04);
+    localEyes(x, y, z, 0.63, 0.24);
   }
 
   function drawButterfly(x, y, z, rgb, t, reduced) {
@@ -3425,15 +3441,22 @@ export function createRenderer(canvas, hooks) {
     eyes(x, y + 0.54, z + 0.34);
   }
 
-  function drawFox(x, y, z, rgb) {
+  function drawFox(x, y, z, rgb, t, reduced) {
     const chest = [0.98, 0.94, 0.88];
-    push(x, y + 0.3, z, 0.34, 0.26, 0.56, 1, rgb, 0.32, 0.06);
-    push(x, y + 0.32, z + 0.06, 0.2, 0.14, 0.22, 1, chest, 0.3, 0.05);
-    push(x, y + 0.54, z + 0.2, 0.26, 0.22, 0.26, 1, rgb, 0.28, 0.08);
-    push(x - 0.08, y + 0.76, z + 0.18, 0.08, 0.18, 0.06, 0, shade(rgb, 0.8), 0.35, 0);
-    push(x + 0.08, y + 0.76, z + 0.18, 0.08, 0.18, 0.06, 0, shade(rgb, 0.8), 0.35, 0);
-    push(x, y + 0.4, z - 0.42, 0.24, 0.22, 0.3, 1, shade(rgb, 1.08), 0.3, 0.05);
-    eyes(x, y + 0.58, z + 0.3);
+    const stride = reduced ? 0 : Math.sin((t || 0) * 12) * 0.09;
+    const wag = reduced ? 0 : Math.sin((t || 0) * 9) * 0.08;
+    part(x, y, z, 0, 0.32, 0, 0.34, 0.26, 0.58, 1, rgb, 0.32, 0.06);
+    part(x, y, z, 0, 0.32, 0.12, 0.22, 0.16, 0.22, 1, chest, 0.3, 0.06);
+    part(x, y, z, 0, 0.54, 0.22, 0.26, 0.22, 0.28, 1, rgb, 0.28, 0.08);
+    part(x, y, z, 0, 0.5, 0.36, 0.12, 0.1, 0.14, 4, chest, 0.3, 0.06);
+    part(x, y, z, -0.09, 0.74, 0.18, 0.09, 0.2, 0.09, 4, shade(rgb, 0.82), 0.35, 0.04);
+    part(x, y, z, 0.09, 0.74, 0.18, 0.09, 0.2, 0.09, 4, shade(rgb, 0.82), 0.35, 0.04);
+    part(x, y, z, -0.11, 0.12, 0.16 + stride, 0.08, 0.22, 0.08, 3, shade(rgb, 0.72), 0.4, 0.02);
+    part(x, y, z, 0.11, 0.12, 0.16 - stride, 0.08, 0.22, 0.08, 3, shade(rgb, 0.72), 0.4, 0.02);
+    part(x, y, z, -0.11, 0.12, -0.16 - stride, 0.08, 0.22, 0.08, 3, shade(rgb, 0.72), 0.4, 0.02);
+    part(x, y, z, 0.11, 0.12, -0.16 + stride, 0.08, 0.22, 0.08, 3, shade(rgb, 0.72), 0.4, 0.02);
+    part(x, y, z, wag, 0.42, -0.44, 0.22, 0.2, 0.34, 1, chest, 0.28, 0.12);
+    localEyes(x, y, z, 0.58, 0.32);
   }
 
   function drawTurtle(x, y, z, rgb) {
@@ -3445,12 +3468,14 @@ export function createRenderer(canvas, hooks) {
   }
 
   function drawBee(x, y, z, rgb, t, reduced) {
-    const wing = reduced ? 0.16 : 0.1 + Math.abs(Math.sin((t || 0) * 14)) * 0.1;
-    push(x, y + 0.4, z, 0.26, 0.22, 0.38, 1, rgb, 0.3, 0.12);
-    push(x, y + 0.4, z, 0.28, 0.08, 0.1, 0, [0.22, 0.16, 0.12], 0.4, 0.05);
-    push(x - 0.16, y + 0.54, z, wing, 0.06, 0.18, 0, [0.86, 0.93, 1], 0.15, 0.3);
-    push(x + 0.16, y + 0.54, z, wing, 0.06, 0.18, 0, [0.86, 0.93, 1], 0.15, 0.3);
-    eyes(x, y + 0.46, z + 0.16);
+    const flap = reduced ? 0 : Math.sin((t || 0) * 24) * 0.08;
+    const wing = reduced ? 0.18 : 0.16 + Math.abs(Math.sin((t || 0) * 20)) * 0.08;
+    part(x, y, z, 0, 0.42, 0, 0.28, 0.24, 0.42, 1, rgb, 0.28, 0.14);
+    part(x, y, z, 0, 0.42, 0.02, 0.3, 0.24, 0.1, 5, [0.18, 0.14, 0.12], 0.4, 0.05);
+    part(x, y, z, 0, 0.4, -0.25, 0.08, 0.08, 0.14, 4, [0.22, 0.16, 0.12], 0.35, 0.06);
+    part(x, y, z, -0.18, 0.56 + flap, 0, wing, 0.05, 0.2, 0, [0.86, 0.94, 1], 0.15, 0.35);
+    part(x, y, z, 0.18, 0.56 + flap, 0, wing, 0.05, 0.2, 0, [0.86, 0.94, 1], 0.15, 0.35);
+    localEyes(x, y, z, 0.46, 0.19);
   }
 
   function drawPenguin(x, y, z, rgb) {
@@ -3523,7 +3548,7 @@ export function createRenderer(canvas, hooks) {
     else if (plan === "frog") drawFrog(x, y, z, rgb);
     else if (plan === "duck") drawDuck(x, y, z, rgb);
     else if (plan === "puppy") drawPuppy(x, y, z, rgb);
-    else if (plan === "fox") drawFox(x, y, z, rgb);
+    else if (plan === "fox") drawFox(x, y, z, rgb, t, reduced);
     else if (plan === "turtle") drawTurtle(x, y, z, rgb);
     else if (plan === "bee") drawBee(x, y, z, rgb, t, reduced);
     else if (plan === "penguin") drawPenguin(x, y, z, rgb);
@@ -5023,26 +5048,39 @@ export function createRenderer(canvas, hooks) {
       const face = here.psi + Math.PI;
       const lat = laneX(lane);
       const plan = rivalPlan(look);
+      const t = st.time || 0;
+      const dist = q[1] - pz;
+      const ra = rivalAlertMetrics(dist, t, reduced);
       const toX = -Math.sin(here.psi);
       const toZ = -Math.cos(here.psi);
       const at = (ahead, y) => [here.x + toX * ahead, y, here.z + toZ * ahead];
       paintLane(q, lat, [1, 0.38, 0.22], 22);
-      contactShadow(here.x, here.z, here.psi, 0, 0.4);
+      contactShadow(here.x, here.z, here.psi, plan === "fox" ? 0 : 0.28, 0.48);
       const tint = rivalTint(plan);
-      push(here.x, 0.11, here.z, 0.86, 0.035, 0.86, 2, tint, 0.25, reduced ? 0.2 : 0.42, face);
+      // Ground lock-on pulse torus ring that accelerates as the rival closes in.
+      push(here.x, 0.09, here.z, ra.ringScale, 0.09, ra.ringScale, 5, tint, 0.2, ra.ringEmit, face);
       if (!reduced) {
         for (let i = 1; i <= 3; i++) {
-          const bead = at(-0.38 * i, 0.48 + Math.sin((st.time || 0) * 7 + i) * 0.06);
-          const s = 0.18 - i * 0.035;
-          push(bead[0], bead[1], bead[2], s, s, s, 1, tint, 0.18, 0.45 + (3 - i) * 0.12, face);
+          const bead = at(-0.38 * i, 0.46 + Math.sin(t * 9 + i) * 0.06);
+          const s = 0.16 - i * 0.032;
+          push(bead[0], bead[1], bead[2], s, s, s, 2, tint, 0.18, 0.45 + (3 - i) * 0.12 + ra.near * 0.15, face);
         }
       }
       spin = face;
-      const bob = reduced ? 0 : Math.sin((st.time || 0) * 8) * 0.04;
-      drawBody(plan, here.x, bob, here.z, tint, st.time || 0, reduced);
+      const bob = reduced ? (plan === "fox" ? 0 : 0.18)
+        : plan === "fox" ? Math.abs(Math.sin(t * 12)) * (0.06 + ra.strideAmp)
+        : plan === "bird" ? 0.24 + Math.sin(t * 11) * 0.1
+        : 0.2 + Math.sin(t * 18) * 0.06;
+      const pulseS = reduced ? 0 : Math.sin(t * 12) * ra.strideAmp;
+      bodySx = 1 - pulseS * 0.5;
+      bodySy = 1 + pulseS;
+      bodySz = 1 + Math.abs(pulseS) * 0.8;
+      drawBody(plan, here.x, bob, here.z, tint, t, reduced);
+      bodySx = 1; bodySy = 1; bodySz = 1;
       spin = 0;
-      const mark = at(0.1, 1.05 + bob);
-      push(mark[0], mark[1], mark[2], 0.16, 0.08, 0.08, 0, [0.9, 0.18, 0.14], 0.3, 0.55, face);
+      // Overhead threat diamond beacon for instant silhouette separation from Poppers.
+      const mark = at(0.06, 1.08 + bob);
+      push(mark[0], mark[1], mark[2], 0.16, 0.18, 0.16, 2, [1, 0.24, 0.18], 0.2, 0.65 + ra.near * 0.3, face);
       if (q.flare) {
         const kind = q.flare;
         q.flare = "";
