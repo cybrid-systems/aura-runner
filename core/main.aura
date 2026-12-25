@@ -2238,6 +2238,8 @@
                 (archive-visit-local! lv form))))))))))
 
 ; evo:trial on the tick, holding the chat token the way a garden phrase does.
+(define biome-note-mark "world")
+
 (define (consider-edsl! text say enter? banner?)
   (load-slow!)
   (let* ((found (edsl-check-cached text))
@@ -2268,7 +2270,7 @@
                 (if ok (edsl-banner (hash-ref found "label")) ""))))
     (if (trial-later? trial)
       (begin
-        (set! edsl-later (list text say enter? banner?))
+        (set! edsl-later (list text say enter? banner? biome-note-mark))
         #t)
       (if (trial-busy? trial)
       ; The chat token belongs to a POST already in flight. A place the
@@ -2283,7 +2285,7 @@
           (if banner?
             (raise-banner! "venue" cue 0)
             #f)
-          (note! "KEEP" "fair" "biome" cue "world")
+          (note! "KEEP" "fair" "biome" cue biome-note-mark)
           #t)
         #f)
       (begin
@@ -2304,7 +2306,7 @@
               (if (and enter? banner?)
                 (raise-banner! "venue" cue 0)
                 #f)
-              (note! "KEEP" "fair" "biome" (if enter? cue "") "world"))
+              (note! "KEEP" "fair" "biome" (if enter? cue "") biome-note-mark))
             (note! "ROLLBACK" "trial" "biome" (world-stay))))
         (if (not (and enter? ok)) (release-slot!) #f)
         ok)))))
@@ -3135,7 +3137,9 @@
   ; it. Reset drops that install. Release only when this fiber still has
   ; the token; release-slot! sends one even if the token was already free.
   (if (or land-job
-          (and (string? dream-open) (string=? dream-open "seal-commit")))
+          (and (string? dream-open) (string=? dream-open "seal-commit"))
+          ; #210: a confirmed law holds the chat token until law-apply-safe!.
+          (and (= law-phase 4) (hash? law-safe)))
     (if slot-mine (release-slot!) #f)
     #f)
   (set! land-job #f)
@@ -4559,6 +4563,8 @@
 
 (define (law-reset!)
   (let ((had-laws (and (pair? law-active) (not (null? law-active)))))
+  ; #210: dropping a confirmed law also drops the chat token it holds.
+  (if (and (= law-phase 4) (hash? law-safe) slot-mine) (release-slot!) #f)
   (set! law-phase 0)
   (set! law-quiet 0)
   (set! law-wait-id "")
@@ -4995,6 +5001,11 @@
                 (raise-banner! "laws" cue 0)
                 (note-soon! "KEEP" "fair" "laws" cue "laws" ""))
         (law-send-active! c)
+        ; #210: law-confirm! keeps the chat token from its trial until this
+        ; install, the way a quiet keep does until land-job. Without this
+        ; release the token stayed taken for the rest of the run, and every
+        ; later chat POST (a router wish included) waited in call-llm!.
+        (if slot-mine (release-slot!) #f)
         #t)
       (begin (set! law-safe-wait (+ law-safe-wait 0.05)) #f))))
 
@@ -7244,6 +7255,8 @@
 ; frame per spin and, once the reply was late, filled the arena.
 (define llm-waiters (hash))
 (define llm-pending (list))
+; Latest proxy ask id per slot, so a route watchdog can wake the biome waiter (#210).
+(define llm-slot-ask (vector "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" ""))
 ; Shared across fibers so workers see client disconnect even across fiber
 ; overlays without relying on top-level set! propagation (#199).
 (define conn-state (hash "live" #t))
@@ -7411,6 +7424,12 @@
         (if (channel:try-recv ch) (drain) #f))
       #f)
     (hash-set! llm-waiters id ch)
+    (if (and (number? slot) (>= slot 0))
+      (begin
+        (if (< slot (vector-length llm-slot-ask))
+          (vector-set! llm-slot-ask slot id)
+          #f))
+      #f)
     (set! llm-pending (cons (list id (+ (now-ms) (* timeout-s 1000.0))) llm-pending))
     (let ((msg (hash "op" "llm-ask" "id" id
                      "model" model
@@ -8260,7 +8279,9 @@
     (if (string? preset)
       (let* ((chk (edsl-check preset))
              (ph (if (and (hash? chk) (hash-ref chk "ok" #f)) (hash-ref chk "physics" #f) #f)))
+        (set! biome-note-mark "portal")
         (consider-edsl! preset (edsl-say target lang) #t #t)
+        (set! biome-note-mark "world")
         ; 应用异世界差异化物理法则（或返回主世界时恢复基线物理）
         (if (hash? ph)
           ; 预设的异世界物理已由 edsl-check 限定在可达范围内。这里不再
@@ -8492,6 +8513,47 @@
 (define wr-queued #f)
 (define wr-queued-text "")
 (define wr-queued-raw "")
+(define wr-queued-at 0.0)
+(define wr-route-timeout-ms 20000.0)
+
+; Wake the biome worker if it is parked on a bridge proxy reply.
+; Direct http-post cannot be interrupted; the late reply is still dropped
+; because edsl-accept is cleared.
+(define (wr-release-flight!)
+  (let ((id (if (> (vector-length llm-slot-ask) 3) (vector-ref llm-slot-ask 3) "")))
+    (if (and (string? id) (> (string-length id) 0) (hash-ref llm-waiters id #f))
+      (begin
+        (if (hash-ref llm-replies id #f)
+          #f
+          (hash-set! llm-replies id (hash "ok" #f "error" "timeout" "content" "")))
+        (proxy-wake! id)
+        (vector-set! llm-slot-ask 3 ""))
+      #f)))
+
+(define (wr-drop-route!)
+  (set! wr-pending #f)
+  (set! edsl-busy #f)
+  (set! edsl-accept -1)
+  (set! edsl-theme-now "")
+  (wr-release-flight!))
+
+; Known place words use the local preset before the LLM router (#210).
+(define (wish-local-place! text)
+  (load-slow!)
+  ; Cities, their aliases and mishearings, and the city-tour phrases.
+  ; Theme worlds (火山, 糖果世界, ...) keep their old route, so the
+  ; existing offline and mock checks see the same behaviour.
+  (let ((name (edsl-steer text biome-now)))
+    (if (and (string? name) (edsl-member? edsl-world-tour name) (string? (edsl-preset name)))
+      (let ((preset (edsl-preset name)))
+        (if wr-pending (wr-drop-route!) #f)
+        (set! wr-queued #f)
+        (set! wr-queued-at 0.0)
+        (set! biome-note-mark "wish")
+        (consider-edsl! preset (edsl-say name wish-locale) #t #t)
+        (set! biome-note-mark "world")
+        #t)
+      #f)))
 
 (define (wish-shown-text)
   (let* ((pub (if (hash? thing-live) (hash-ref thing-live "public" #f) #f))
@@ -8773,6 +8835,7 @@
            (note! "ROLLBACK" "busy" "biome" (world-stay) "world")
            (archive-offer! #t)))
         ((wish-edsl-dispatch! c raw text) #t)
+        ((wish-local-place! text) #t)
         ((and llm-on)
          (if (wr-try! text raw)
            #t
@@ -8780,6 +8843,7 @@
              (set! wr-queued #t)
              (set! wr-queued-text text)
              (set! wr-queued-raw raw)
+             (set! wr-queued-at (exact->inexact (monotonic-ms)))
              (note! "SAY" "think" "wish"
                     (if (string=? wish-locale "zh") "听到了，正在想想怎么变…" "Got it, thinking about how to change…")
                     "" "wish")
@@ -8841,12 +8905,19 @@
             #f))
         #f)
       (if (and wr-pending (> wr-sent-at 0.0)
-               (> (- (exact->inexact (monotonic-ms)) wr-sent-at) 20000.0))
+               (> (- (exact->inexact (monotonic-ms)) wr-sent-at) wr-route-timeout-ms))
         (begin
-          (set! wr-pending #f)
-          (set! edsl-busy #f)
-          (set! edsl-accept -1)
-          (set! edsl-theme-now "")
+          (wr-drop-route!)
+          (wish-note! "ROLLBACK" "timeout")
+          (flush-notes! c))
+        #f)
+      (if (and wr-queued (> wr-queued-at 0.0)
+               (> (- (exact->inexact (monotonic-ms)) wr-queued-at) wr-route-timeout-ms))
+        (begin
+          (set! wr-queued #f)
+          (set! wr-queued-at 0.0)
+          (set! wr-queued-text "")
+          (set! wr-queued-raw "")
           (wish-note! "ROLLBACK" "timeout")
           (flush-notes! c))
         #f)
@@ -8854,6 +8925,7 @@
                (not (llm-posting?)))
         (let ((qt wr-queued-text) (qr wr-queued-raw))
           (set! wr-queued #f)
+          (set! wr-queued-at 0.0)
           (wr-ask! qt qr))
         #f)
       (sync-llm-busy!)
@@ -9182,7 +9254,9 @@
   (set! hold-form "")
   (set! dream-form "")
   (if (or land-job
-          (and (string? dream-open) (string=? dream-open "seal-commit")))
+          (and (string? dream-open) (string=? dream-open "seal-commit"))
+          ; #210: a confirmed law holds the chat token until law-apply-safe!.
+          (and (= law-phase 4) (hash? law-safe)))
     (if slot-mine (release-slot!) #f)
     #f)
   (set! land-job #f)
@@ -9750,7 +9824,11 @@
     ((pair? edsl-later)
      (let ((args edsl-later))
        (set! edsl-later #f)
+       (set! biome-note-mark (if (and (> (length args) 4) (string? (list-ref args 4)))
+                               (list-ref args 4)
+                               "world"))
        (consider-edsl! (list-ref args 0) (list-ref args 1) (list-ref args 2) (list-ref args 3))
+       (set! biome-note-mark "world")
        #t))
     ((and (string? dress-later) (> (string-length dress-later) 0))
      (let ((form dress-later))
@@ -11307,19 +11385,43 @@
     #f))
 
 (define idle-turn #f)
+; #209: the prefix of idle-step! and the scene-queue branch were never
+; closed by idle-trace!, so a long call there landed in GAP busy_ms and
+; max_phase named some other, already timed slice (archive). When a trace
+; is on, each prefix call is its own phase. With tracing off these are
+; no-ops, so the idle window keeps zero clock calls (#181).
+(define (idle-part-begin! name)
+  (if trace-any
+    (begin (idle-mark!) (set! idle-phase name))
+    #f))
+(define (idle-part-next! name)
+  (if trace-any (idle-span! name) #f))
+(define (idle-part-end!)
+  (if trace-any (idle-trace!) #f))
+
 (define (idle-step!)
   ; Tick effects ride the gap after the state send. They used to sit in
   ; one-step and shared the pump's frame with the physics.
   (set! idle-kind "idle")
+  (idle-part-begin! "idle-param")
   (param-drain!)
+  (idle-part-next! "idle-publish-later")
   (flush-publish-later!)
+  (idle-part-next! "idle-hold-seal")
   (maybe-hold-seal!)
+  (idle-part-next! "idle-cards")
   (maybe-cards!)
+  (idle-part-next! "idle-law")
   (law-apply-safe! conn)
+  (idle-part-next! "idle-pace")
   (advance-pace!)
+  (idle-part-next! "idle-pals-raw")
   (pals-raw-step!)
+  (idle-part-next! "idle-gate-text")
   (gate-text-step!)
+  (idle-part-next! "idle-edsl")
   (if (pair? edsl-queue) (edsl-step!) #f)
+  (idle-part-next! "idle-expire")
   (gate-expire! (monotonic-ms))
   (roster-expire! (monotonic-ms))
   (dream-expire! (monotonic-ms))
@@ -11328,13 +11430,21 @@
   (pals-tell-expire! (monotonic-ms))
   (dream-walk-expire! (monotonic-ms))
   (archive-visit-expire! (monotonic-ms))
+  (idle-part-next! "idle-effects")
   (flush-tick-effects!)
+  (idle-part-next! "idle-archive")
   (archive-flush!)
+  (idle-part-next! "idle-pain")
   (try (pain-idle!) (catch (e) #f))
+  (idle-part-next! "idle-motif")
   (try (motif-idle!) (catch (e) #f))
+  (idle-part-next! "idle-duel")
   (try (duel-idle!) (catch (e) #f))
+  (idle-part-next! "idle-explore")
   (try (explore-idle!) (catch (e) #f))
+  (idle-part-next! "idle-late-notes")
   (flush-late-notes!)
+  (idle-part-end!)
   ; One unit per idle window at the page's 50 ms cadence. A gate
   ; follow-up and an evolution step used to be able to stack in the
   ; same gap; alternating keeps one window to one slice. A slice that
@@ -11358,6 +11468,8 @@
           (set! idle-phase "scene")
           (let ((t0 idle-t0))
             (scene-step!)
+            ; #209: this branch marked the slice but never closed it.
+            (idle-trace!)
             (evo-note-from! t0)))
         (if staged-chunk
           (begin
