@@ -1,0 +1,74 @@
+; Painter amounts are biome EDSL clauses. A legal paint clause round-trips
+; into the published spec. An illegal amount or an unknown painter is
+; refused. A PSO knob and the ant style-mix operator can each produce a
+; different paint mix that evo:trial keeps.
+(require "std/evo-core" all:)
+(require "lib/edsl")
+
+(define (must name ok)
+  (display name)
+  (display " ")
+  (display (if ok 1 0))
+  (newline)
+  (if ok #t (error (string-append "paint: " name))))
+
+(define (with-paint base extra)
+  (string-append (substring base 0 (- (string-length base) 1)) extra ")"))
+
+(define painted
+  (with-paint edsl-garden " (paint (vangogh 0.20) (picasso 0.90) (leonardo 0.50) (raphael 0.70))"))
+(define checked (edsl-check painted))
+(define again (edsl-check (hash-ref checked "form" "")))
+(must "round-trip-ok" (and (hash-ref checked "ok" #f) (hash-ref again "ok" #f)))
+(must "round-trip-paint"
+      (let ((a (hash-ref checked "paint" (list)))
+            (b (hash-ref again "paint" (list))))
+        (and (pair? a) (pair? b)
+             (< (abs (- (car a) 0.20)) 0.001)
+             (< (abs (- (car (cdr a)) 0.90)) 0.001)
+             (< (abs (- (car (cdr (cdr a))) 0.50)) 0.001)
+             (< (abs (- (car (cdr (cdr (cdr a)))) 0.70)) 0.001)
+             (< (abs (- (car a) (car b))) 0.001)
+             (< (abs (- (car (cdr a)) (car (cdr b)))) 0.001))))
+(must "published"
+      (let ((p (hash-ref (edsl-pub checked) "paint" (list))))
+        (and (pair? p) (< (abs (- (car p) 0.20)) 0.001))))
+(must "default-mix"
+      (let ((p (hash-ref (edsl-check edsl-garden) "paint" (list))))
+        (and (pair? p) (= (car p) 1.0) (= (car (cdr (cdr (cdr p)))) 1.0))))
+
+(define high (edsl-check (with-paint edsl-garden " (paint (vangogh 1.20) (picasso 0.90) (leonardo 0.50) (raphael 0.70))")))
+(define low (edsl-check (with-paint edsl-garden " (paint (vangogh -0.10) (picasso 0.90) (leonardo 0.50) (raphael 0.70))")))
+(define unknown (edsl-check (with-paint edsl-garden " (paint (monet 0.20) (picasso 0.90) (leonardo 0.50) (raphael 0.70))")))
+(must "refuse-high" (and (not (hash-ref high "ok" #t)) (string=? (hash-ref high "why" "") "paint")))
+(must "refuse-low" (and (not (hash-ref low "ok" #t)) (string=? (hash-ref low "why" "") "paint")))
+(must "refuse-unknown" (and (not (hash-ref unknown "ok" #t)) (string=? (hash-ref unknown "why" "") "paint")))
+(must "refuse-high-gate" (string=? (hash-ref (edsl-gate (with-paint edsl-garden " (paint (vangogh 1.4))")) "verdict" "") "ROLLBACK"))
+
+(define garden (edsl-check edsl-garden))
+(define pso (edsl-knob garden "evo-paint" (list -0.8 0.7 -0.6 0.5 0.0 0.0 0.0)))
+(define pso-chk (edsl-check pso))
+(define pso-gate (edsl-gate pso))
+(must "pso-diff"
+      (let ((p (hash-ref pso-chk "paint" (list))))
+        (and (hash-ref pso-chk "ok" #f)
+             (pair? p)
+             (or (> (abs (- (car p) 1.0)) 0.02)
+                 (> (abs (- (car (cdr p)) 1.0)) 0.02)
+                 (> (abs (- (car (cdr (cdr p))) 1.0)) 0.02)
+                 (> (abs (- (car (cdr (cdr (cdr p)))) 1.0)) 0.02)))))
+(must "pso-keep" (string=? (hash-ref pso-gate "verdict" "") "KEEP"))
+
+(define ant (edsl-apply-op garden garden "evo-style" "style-mix" 4))
+(define ant-chk (edsl-check ant))
+(define ant-gate (edsl-gate ant))
+(must "ant-op-listed" (edsl-member? edsl-ant-ops "style-mix"))
+(must "ant-diff"
+      (let ((p (hash-ref ant-chk "paint" (list))))
+        (and (hash-ref ant-chk "ok" #f)
+             (pair? p)
+             (or (> (abs (- (car p) 1.0)) 0.02)
+                 (> (abs (- (car (cdr p)) 1.0)) 0.02)
+                 (> (abs (- (car (cdr (cdr p))) 1.0)) 0.02)
+                 (> (abs (- (car (cdr (cdr (cdr p)))) 1.0)) 0.02)))))
+(must "ant-keep" (string=? (hash-ref ant-gate "verdict" "") "KEEP"))

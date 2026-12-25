@@ -182,7 +182,8 @@
                weather
                amt
                (hash-ref found "props")
-               "mix")))
+               "mix"
+               (edsl-paint-of found))))
 
 (define (mix-checked form)
   (let ((got (if (string? form) (edsl-check form) #f)))
@@ -280,7 +281,8 @@
                weather
                amt
                (hash-ref found "props")
-               "mix")))
+               "mix"
+               (edsl-paint-of found))))
 
 (define (mix-form-of-id found id mood weather)
   (let ((full (mix-checked (mix-paint-id found id mood weather

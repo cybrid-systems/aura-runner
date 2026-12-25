@@ -1537,6 +1537,17 @@ const SKY_VS = `#version 300 es
 layout(location=0) in vec2 a;
 void main() { gl_Position = vec4(a, 0.0, 1.0); }`;
 
+let paintMix = [1, 1, 1, 1];
+export function setPaintMix(next) {
+  if (!Array.isArray(next) || next.length < 4) return paintMix.slice();
+  for (let i = 0; i < 4; i++) {
+    const n = Number(next[i]);
+    paintMix[i] = Number.isFinite(n) ? Math.max(0, Math.min(1, n)) : paintMix[i];
+  }
+  return paintMix.slice();
+}
+export function paintMixNow() { return paintMix.slice(); }
+
 const SKY_FS = `#version 300 es
 precision highp float;
 uniform vec3 uSky0; uniform vec3 uSky1; uniform vec3 uHill; uniform vec3 uHill2;
@@ -1547,6 +1558,7 @@ uniform float uStars;
 uniform vec3 uNebula;
 uniform float uFlash;
 uniform vec3 uFar;
+uniform vec4 uPaint;
 out vec4 o;
 void main() {
   vec2 uv = gl_FragCoord.xy / uRes;
@@ -1568,22 +1580,71 @@ void main() {
   float wC = max(uFar.y, 0.0);
   float wS = max(uFar.z, 0.0);
   float wSum = max(wH + wC + wS, 0.001);
-  float ridge = 0.070 + 0.034 * sin(x * 3.1 + parallax * 0.8)
-    + 0.018 * sin(x * 6.7 + 1.3 + parallax * 1.3)
-    + 0.008 * sin(x * 13.0 + 0.4 + parallax * 2.0);
+  // Garden and coast ridges were only a ~30 px, softly faded band where the
+  // side ground ends, and uHill sits close to the sky, so they read as haze.
+  // The hill layers now rise well into the sky with a crisp crest, a deeper
+  // body colour, and a nearer, darker ridge in front.
+  // Valleys stay above the side ground (which reaches about uv 0.40 at the
+  // screen edges), so the range reads across the whole width, not only at peaks.
+  float ridge = 0.300 + 0.095 * abs(sin(x * 1.7 + parallax * 0.8))
+    + 0.038 * abs(sin(x * 3.9 + 1.3 + parallax * 1.3))
+    + 0.012 * sin(x * 8.0 + 0.4 + parallax * 2.0);
   float cell = floor(x * 11.0 + parallax * 1.1);
   float bh = fract(sin(cell * 91.7 + 17.3) * 43758.5);
   float skyline = 0.040 + bh * 0.070 + step(0.84, bh) * 0.050;
   float back = hz + (ridge * wH + skyline * wC + ridge * 0.45 * wS) / wSum;
+  float hillW = wH / wSum;
   if (uv.y < back) {
-    float shade = smoothstep(back, back - 0.05, uv.y);
-    c = mix(c, uHill, shade * 0.78);
+    float shade = mix(smoothstep(back, back - 0.05, uv.y), smoothstep(back, back - 0.006, uv.y), hillW);
+    // Deeper than uHill: pull toward uHill2 and a touch darker, so the crest
+    // separates from the blue sky without touching the foreground.
+    vec3 hillCol = mix(uHill, mix(mix(uHill2, uHill, 0.18) * 0.62, uSky0, 0.10), hillW);
+    float amt = mix(shade * 0.78, 0.62 + 0.30 * shade, hillW);
+    // Leonardo: sfumato inside the far body. The crest stays crisp and
+    // separated; only the lower body takes a soft aerial veil, and that
+    // veil stays closer to the hill than to the sky so the range does
+    // not wash back into haze.
+    float body = clamp((back - uv.y) / 0.11, 0.0, 1.0);
+    vec3 aerial = mix(hillCol, mix(uSky0, hillCol, 0.62), 0.28);
+    hillCol = mix(hillCol, aerial, smoothstep(0.35, 1.0, body) * 0.38 * hillW * clamp(uPaint.z, 0.0, 1.0));
+    // Leonardo: soft depth inside the far body. The lower mass settles
+    // into a deeper, slightly cooler tone, while the crest keeps its edge.
+    // The shift stays on the hill colour, not toward the sky, so the range
+    // does not wash back into haze.
+    float settle = smoothstep(0.18, 0.92, body);
+    vec3 deepBody = hillCol * vec3(0.78, 0.84, 0.90);
+    hillCol = mix(hillCol, deepBody, settle * 0.62 * hillW * clamp(uPaint.z, 0.0, 1.0));
+    c = mix(c, hillCol, amt);
+    // Picasso: triangular facets on the distant hills and skyline.
+    // Flat planes with a darker seam, still one readable silhouette.
+    float facetW = max(hillW, wC / wSum);
+    if (facetW > 0.02) {
+      float px = x * 7.4 + parallax * 0.7;
+      float py = uv.y * 15.0;
+      float ix = floor(px);
+      float iy = floor(py);
+      float fx = fract(px);
+      float fy = fract(py);
+      float tri = ix * 2.7 + iy * 6.1 + step(1.0, fx + fy) * 2.3;
+      float facet = fract(sin(tri * 78.3 + 4.7) * 43758.5);
+      float seam = min(min(fx, 1.0 - fx), min(min(fy, 1.0 - fy), abs(fx + fy - 1.0)));
+      float plane = 0.80 + 0.38 * facet;
+      plane *= mix(0.90, 1.0, smoothstep(0.012, 0.055, seam));
+      c *= mix(1.0, plane, facetW * 0.9 * clamp(uPaint.y, 0.0, 1.0));
+    }
     // Lit windows on the skyline, only on the face below the roof line.
     float win = step(0.55, fract(sin(floor(x * 90.0) * 12.9 + floor(uv.y * 140.0) * 78.2) * 43758.5));
     c += uSunCol * win * (wC / wSum) * step(uv.y, back - 0.008) * 0.16;
   }
   float h2 = hz - 0.012 + 0.014 * sin(x * 8.0 + 1.4 + parallax * 1.7);
   if (uv.y < h2) c = mix(c, uHill2, 0.55);
+  // Near ridge for hill worlds: lower, darker, rolling the other way.
+  float nearRidge = hz + 0.230 + 0.034 * sin(x * 3.7 + 2.2 - parallax * 1.1)
+    + 0.012 * sin(x * 8.3 + 0.6 - parallax * 1.9);
+  if (hillW > 0.001 && uv.y < nearRidge) {
+    float ns = smoothstep(nearRidge, nearRidge - 0.006, uv.y);
+    c = mix(c, mix(uHill2, uHill, 0.15) * 0.62, ns * hillW * 0.96);
+  }
   // Floating isles for star worlds: a few flat-bottomed shapes above the rim.
   if (wS > 0.01) {
     float ix = x * 2.6 + parallax * 0.35;
@@ -1603,13 +1664,23 @@ void main() {
   float cloudA = sin(x * 5.0 + parallax + drift);
   float cloudB = sin(x * 10.5 - drift * 1.5 + 1.4);
   float cloudC = sin(x * 2.3 + drift * 0.45 + uv.y * 3.2);
-  float band = smoothstep(0.4, 0.75, uv.y);
+  // Day clouds start just above the far hills and form distinct soft banks
+  // with a slightly shaded underside, so the sky is not a flat wash.
+  // Clouds are painted after the far layers, and a bank that reaches down
+  // onto the hills bleaches them to white. Keep clouds above the silhouette.
+  float band = smoothstep(0.46, 0.62, uv.y) * (1.0 - smoothstep(0.93, 1.02, uv.y));
+  band *= smoothstep(back + 0.004, back + 0.030, uv.y);
   float puff = smoothstep(0.2, 0.9, cloudA) * 0.62 + smoothstep(0.3, 0.92, cloudB) * 0.38;
+  float puff2 = smoothstep(0.1, 0.8, sin(x * 3.1 - drift * 0.7 + 2.1)) * 0.55
+    + smoothstep(0.2, 0.9, sin(x * 7.3 + drift * 1.1 + uv.y * 5.0)) * 0.45;
   // Clouds were a 4% wash and read as flat sky. Day skies get soft banks;
   // star skies keep the old faint drift so the night stays dark.
-  float cloudAmt = mix(0.26, 0.06, clamp(uStars, 0.0, 1.0));
-  float cloudTint = smoothstep(0.25, 0.85, puff);
-  c = mix(c, mix(vec3(1.0, 0.98, 0.95), uSky1, 0.12), cloudTint * band * cloudAmt);
+  float cloudAmt = mix(0.62, 0.06, clamp(uStars, 0.0, 1.0));
+  float cloudTint = smoothstep(0.42, 0.78, puff * 0.6 + puff2 * 0.4);
+  float under = smoothstep(0.42, 0.62, puff * 0.6 + puff2 * 0.4) - cloudTint;
+  vec3 cloudCol = mix(vec3(1.0, 0.99, 0.97), uSky1, 0.08);
+  c = mix(c, cloudCol, cloudTint * band * cloudAmt);
+  c = mix(c, mix(uSky1, uSky0, 0.5), under * band * cloudAmt * 0.35);
   c = mix(c, vec3(1.0, 0.98, 0.95), smoothstep(0.55, 0.98, cloudC) * smoothstep(0.62, 0.9, uv.y) * cloudAmt * 0.6);
   vec2 sun = vec2(x, uv.y) - uSun;
   // UV is 0..1 on both axes, so a circle there is 16:9 wide on screen.
@@ -1636,6 +1707,66 @@ void main() {
     float sweep = smoothstep(0.16, 0.0, abs(uv.y - mix(0.78, 0.34, uFlash)));
     c += vec3(1.0, 0.98, 0.92) * uFlash * (0.38 + sweep * 0.85);
   }
+  // Painters, drawn in the sky and on the far distance. Gameplay stays
+  // readable: strokes stay above the far silhouette, and the hill crest
+  // keeps its contrast.
+  float daySky = 1.0 - clamp(uStars, 0.0, 1.0);
+  float aboveFar = smoothstep(back + 0.010, back + 0.048, uv.y);
+  float aspect = uRes.x / max(uRes.y, 1.0);
+  // Van Gogh: swirling directional strokes. Thin curved dashes follow
+  // the tangent of two vortices, plus a slower current across the sky.
+  // Ultramarine and chrome yellow, kept above the far silhouette.
+  vec2 vA = vec2((x - 0.34) * aspect, (uv.y - 0.74) * 1.35);
+  float rA = length(vA);
+  float aA = atan(vA.y, vA.x);
+  float spiralA = rA * 7.5 + aA * 0.55;
+  float bandA = abs(fract(spiralA) - 0.5);
+  float alongA = aA * max(rA, 0.08) * 5.5;
+  float dashA = abs(fract(alongA + floor(spiralA) * 0.37) - 0.5);
+  float strokeA = smoothstep(0.22, 0.06, bandA) * smoothstep(0.34, 0.16, dashA) * smoothstep(0.04, 0.12, rA);
+  float goldA = step(0.62, fract(sin(floor(spiralA) * 12.7 + floor(alongA) * 3.1) * 43758.5));
+  vec2 vB = vec2((x - 1.28) * aspect, (uv.y - 0.68) * 1.3);
+  float rB = length(vB);
+  float aB = atan(vB.y, vB.x);
+  float spiralB = rB * 7.0 - aB * 0.5;
+  float bandB = abs(fract(spiralB) - 0.5);
+  float alongB = aB * max(rB, 0.08) * 5.0;
+  float dashB = abs(fract(alongB + floor(spiralB) * 0.41) - 0.5);
+  float strokeB = smoothstep(0.22, 0.06, bandB) * smoothstep(0.34, 0.16, dashB) * smoothstep(0.05, 0.14, rB);
+  float goldB = step(0.58, fract(sin(floor(spiralB) * 9.3 + floor(alongB) * 2.7) * 23421.6));
+  float strokeC = 0.0;
+  float goldC = 0.0;
+  float vg = aboveFar * smoothstep(0.40, 0.54, uv.y) * (1.0 - smoothstep(0.97, 1.06, uv.y));
+  float blueStroke = strokeA * (1.0 - goldA) + strokeB * (1.0 - goldB) + strokeC * (1.0 - goldC) * 0.75;
+  float goldStroke = strokeA * goldA + strokeB * goldB + strokeC * goldC * 0.8;
+  vec3 vgBlue = vec3(0.07, 0.22, 0.64);
+  vec3 vgGold = vec3(1.0, 0.84, 0.18);
+  c = mix(c, vgBlue, clamp(blueStroke, 0.0, 1.0) * vg * 0.72 * clamp(uPaint.x, 0.0, 1.0));
+  c = mix(c, vgGold, clamp(goldStroke, 0.0, 1.0) * vg * mix(0.55, 0.78, daySky) * clamp(uPaint.x, 0.0, 1.0));
+
+  // Raphael: balanced warm light. Gold gathers toward the sun side and
+  // a cooler calm sits opposite, with a soft warm rim on the far crest.
+  float sunSide = clamp(0.5 + (uSun.x - x) * 0.55, 0.0, 1.0);
+  vec3 warmLight = vec3(1.0, 0.90, 0.68);
+  vec3 coolLight = vec3(0.80, 0.88, 1.0);
+  vec3 balanced = c * mix(coolLight, warmLight, sunSide);
+  c = mix(c, balanced, aboveFar * daySky * 0.28 * clamp(uPaint.w, 0.0, 1.0));
+  // A calm warm glow around the sun, balanced by the cooler opposite sky.
+  vec2 sunP = vec2((x - uSun.x) * aspect, uv.y - uSun.y);
+  float sunGlow = smoothstep(0.62, 0.08, length(sunP));
+  c = mix(c, mix(c, vec3(1.0, 0.86, 0.52), 0.34), sunGlow * aboveFar * daySky * 0.55 * clamp(uPaint.w, 0.0, 1.0));
+  float crestLit = (1.0 - smoothstep(0.0, 0.016, abs(uv.y - back))) * step(uv.y, back + 0.004);
+  c = mix(c, mix(c, warmLight, 0.42), crestLit * daySky * 0.55 * clamp(uPaint.w, 0.0, 1.0));
+  // Raphael: harmonious light across the far range. Sun-facing distance
+  // warms, the opposite distance cools, as a hue shift that keeps the
+  // hill darker than the sky.
+  float hillBand = step(uv.y, back - 0.002) * smoothstep(back - 0.18, back - 0.012, uv.y);
+  float luma = dot(c, vec3(0.30, 0.59, 0.11));
+  vec3 warmHue = vec3(luma * 1.18, luma * 1.02, luma * 0.62);
+  vec3 coolHue = vec3(luma * 0.72, luma * 0.92, luma * 1.22);
+  vec3 harmony = mix(coolHue, warmHue, sunSide);
+  c = mix(c, harmony, hillBand * daySky * 0.88 * max(hillW, wC / wSum) * clamp(uPaint.w, 0.0, 1.0));
+
   // Highlight shoulder only. Below 0.9 the sky is unchanged, so the blue
   // stays blue; the sun core rolls toward white instead of clipping flat.
   vec3 over = max(c - vec3(0.9), vec3(0.0));
@@ -2467,6 +2598,7 @@ export function createRenderer(canvas, hooks) {
       nebula: gl.getUniformLocation(prog, "uNebula"),
       flash: gl.getUniformLocation(prog, "uFlash"),
       far: gl.getUniformLocation(prog, "uFar"),
+      paint: gl.getUniformLocation(prog, "uPaint"),
       skyAnim: gl.getUniformLocation(prog, "uSkyAnim"),
     };
   }
@@ -3694,6 +3826,7 @@ export function createRenderer(canvas, hooks) {
       gl.uniform3fv(locs.nebula, pal.nebula || [0, 0, 0]);
       const far = pal.far || FAR_HILLS;
       gl.uniform3f(locs.far, far[0], far[1], far[2]);
+      if (locs.paint) gl.uniform4f(locs.paint, paintMix[0], paintMix[1], paintMix[2], paintMix[3]);
       const highPic = usePost && activeProfile.tier === "high" && highReady;
       gl.uniform1f(locs.flash, highPic ? 0 : (worldFlash || 0));
       if (locs.skyAnim) gl.uniform1f(locs.skyAnim, usePost && !reduced ? (activeProfile.sky || 0) : 0);

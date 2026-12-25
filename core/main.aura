@@ -1206,7 +1206,7 @@
         "fog" fog-now
         "biome" (snap-biome)
         "mood" (snap-mood)
-        "spec" edsl-spec))
+        "spec" edsl-spec "paint" (edsl-live-paint)))
 
 (define (note-row! kind why arm cue mark ask margin tracked added)
   (if tracked (set! world-tree (hash-ref added "tree" world-tree)) #f)
@@ -1498,6 +1498,17 @@
 (define chal-coins 0)
 (define chal-done #f)
 (define biome-now "garden")
+
+; Painter amounts from the live biome form. A missing form, or a form
+; without (paint ...), keeps the visible default mix.
+(define (edsl-live-paint)
+  (if (and (string? edsl-form) (> (string-length edsl-form) 0))
+    (let ((found (edsl-check-cached edsl-form)))
+      (if (and (hash? found) (hash-ref found "ok" #f))
+        (edsl-paint-of found)
+        (list 1.0 1.0 1.0 1.0)))
+    (list 1.0 1.0 1.0 1.0)))
+
 (define edsl-form "")
 (define edsl-spec #f)
 (define edsl-pool #f)
@@ -3287,7 +3298,7 @@
         "props" props "proto" (proto-table props) "sun-hide" sun-hide "shown" shown
         "level" level-n "goal" level-x1 "level0" level-x0
         "phase" wave-phase
-        "mult" run-mult "biome" biome-now "mood" mood-now "spec" edsl-spec
+        "mult" run-mult "biome" biome-now "mood" mood-now "spec" edsl-spec "paint" (edsl-live-paint)
         "grade" grade-now
         "dress" dress-now
         "skybody" sky-body-now "sunuv" (list sun-x-now sun-y-now)
@@ -3358,7 +3369,7 @@
         "thing" (if (hash? thing-live) (hash-ref thing-live "public" #f) #f)
         "deck" deck-ids
         "props" props "proto" (proto-table props) "sun-hide" sun-hide "shown" shown
-        "mult" run-mult "biome" biome-now "mood" mood-now "spec" edsl-spec
+        "mult" run-mult "biome" biome-now "mood" mood-now "spec" edsl-spec "paint" (edsl-live-paint)
         "skybody" sky-body-now "sunuv" (list sun-x-now sun-y-now)
         "propshift" sky-shift
         "banner-id" banner-id "banner-kind" banner-kind
@@ -3504,7 +3515,7 @@
         "watchdogs" llm-watchdogs
         "stall" (if stall-waiting #t #f)
         "props" props "proto" (proto-table props) "sun-hide" sun-hide "shown" shown
-        "mult" run-mult "biome" biome-now "mood" mood-now "spec" edsl-spec
+        "mult" run-mult "biome" biome-now "mood" mood-now "spec" edsl-spec "paint" (edsl-live-paint)
         "skybody" sky-body-now "sunuv" (list sun-x-now sun-y-now)
         "propshift" sky-shift
         "banner-id" banner-id "banner-kind" banner-kind

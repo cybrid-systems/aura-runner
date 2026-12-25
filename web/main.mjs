@@ -12,7 +12,7 @@ import { COMBO_HEART, HEART_IFRAME, HEARTS_MAX, heartsBlank, heartsHit, heartsRe
 import { raceGate, raceRead } from "./race.mjs";
 import { GRADE_CITY, activeGrade, forceGrade, setActiveGrade } from "./grade.mjs";
 import { activeDress, setActiveDress } from "./dress.mjs";
-import { acceptSpec, createRenderer, takeVenue } from "./render.mjs";
+import { acceptSpec, createRenderer, setPaintMix, takeVenue } from "./render.mjs";
 import { createFallback } from "./fallback.mjs";
 import { readQualityMode, writeQualityMode } from "./quality.mjs";
 import { createInput } from "./input.mjs";
@@ -1413,7 +1413,14 @@ function showEvo(text) {
   bannerUntil = performance.now() + 1700;
 }
 
+function applyPaint(msg) {
+  if (!msg || !Array.isArray(msg.paint) || msg.paint.length < 4) return;
+  const next = setPaintMix(msg.paint);
+  window.__lumen = Object.assign(window.__lumen || {}, { paint: next });
+}
+
 function applyVenue(msg) {
+  applyPaint(msg);
   if (typeof msg.mult === "number") runMult = clampMult(msg.mult);
   const venue = takeVenue({ name: biomeName, spec: biomeSpec }, msg);
   biomeName = venue.name;

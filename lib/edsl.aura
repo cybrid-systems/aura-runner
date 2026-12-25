@@ -283,7 +283,8 @@
       (string=? s "ground") (string=? s "surface") (string=? s "light")
       (string=? s "mood") (string=? s "particles") (string=? s "props")
       (string=? s "recipe") (string=? s "hero")
-      (string=? s "physics") (string=? s "otherworld")))
+      (string=? s "physics") (string=? s "otherworld")
+      (string=? s "paint")))
 
 (define (edsl-heads-ok? form)
   (let loop ((xs (cdr (cdr form))))
@@ -812,6 +813,66 @@
                      (hash "ok" #f "why" "otherworld"))))
                 (else (hash "ok" #f "why" "otherworld"))))))))))
 
+
+(define edsl-paint-names (list "vangogh" "picasso" "leonardo" "raphael"))
+(define edsl-paint-default (list 1.0 1.0 1.0 1.0))
+
+(define (edsl-paint-of found)
+  (let ((p (if (hash? found) (hash-ref found "paint" #f) #f)))
+    (if (and (pair? p) (>= (length p) 4)) p edsl-paint-default)))
+
+(define (edsl-count-clause form name)
+  (let loop ((xs (if (and (pair? form) (pair? (cdr form))) (cdr (cdr form)) (list))) (n 0))
+    (if (or (not (pair? xs)) (null? xs))
+      n
+      (let ((sp (car xs)))
+        (loop (cdr xs)
+              (if (and (pair? sp) (string? (car sp)) (string=? (car sp) name)) (+ n 1) n))))))
+
+; (paint (vangogh A) (picasso B) (leonardo C) (raphael D))
+; Missing paint keeps the visible default mix. A present clause may omit
+; a painter, which keeps that painter's default. An unknown painter, a
+; repeated painter, a repeated paint clause, or an amount outside 0..1
+; refuses the biome the same way any other bad clause does.
+(define (edsl-paint-parse form)
+  (if (> (edsl-count-clause form "paint") 1)
+    (hash "ok" #f "why" "paint")
+    (let ((sp (edsl-clause form "paint")))
+      (if (not sp)
+        (hash "ok" #t "paint" edsl-paint-default "present" #f)
+        (let loop ((xs (cdr sp)) (vals edsl-paint-default) (seen (list)))
+          (if (or (not (pair? xs)) (null? xs))
+            (hash "ok" #t "paint" vals "present" #t)
+            (let ((cl (car xs)))
+              (if (or (not (pair? cl)) (not (string? (car cl)))
+                      (not (edsl-member? edsl-paint-names (car cl)))
+                      (edsl-member? seen (car cl)))
+                (hash "ok" #f "why" "paint")
+                (let ((nums (edsl-nums cl 1)))
+                  (if (or (not nums) (not (edsl-in? (car nums) 0.0 1.0)))
+                    (hash "ok" #f "why" "paint")
+                    (let ((name (car cl))
+                          (v (car nums)))
+                      (loop (cdr xs)
+                            (list (if (string=? name "vangogh") v (car vals))
+                                  (if (string=? name "picasso") v (car (cdr vals)))
+                                  (if (string=? name "leonardo") v (car (cdr (cdr vals))))
+                                  (if (string=? name "raphael") v (car (cdr (cdr (cdr vals))))))
+                            (cons name seen)))))))))))))
+
+(define (edsl-paint-text paint)
+  (string-append " (paint (vangogh " (edsl-2 (edsl-ref paint 0 1.0))
+                 ") (picasso " (edsl-2 (edsl-ref paint 1 1.0))
+                 ") (leonardo " (edsl-2 (edsl-ref paint 2 1.0))
+                 ") (raphael " (edsl-2 (edsl-ref paint 3 1.0)) "))"))
+
+(define (edsl-attach-paint text paint)
+  (if (or (not (string? text)) (< (string-length text) 2) (not (string-suffix? text ")")))
+    text
+    (string-append (substring text 0 (- (string-length text) 1))
+                   (edsl-paint-text paint)
+                   ")")))
+
 (define (edsl-check-raw text)
   (if (or (not (string? text)) (= (string-length text) 0))
     (edsl-refuse "empty")
@@ -842,7 +903,8 @@
                       (label (edsl-clause form "label"))
                       (hero-cl (edsl-clause form "hero"))
                       (phys-cl (edsl-clause form "physics"))
-                      (ow-cl (edsl-clause form "otherworld")))
+                      (ow-cl (edsl-clause form "otherworld"))
+                      (paint-cl (edsl-paint-parse form)))
                   (if (or (not sky) (not fog) (not body) (not road) (not curb)
                           (not ground) (not surface) (not light) (not mood)
                           (not parts) (not props))
@@ -897,6 +959,7 @@
                         ((and hr (not (hash-ref hr "ok" #f))) (edsl-refuse (hash-ref hr "why" "hero")))
                         ((and ph (not (hash-ref ph "ok" #f))) (edsl-refuse (hash-ref ph "why" "physics")))
                         ((and ow (not (hash-ref ow "ok" #f))) (edsl-refuse (hash-ref ow "why" "otherworld")))
+                        ((not (hash-ref paint-cl "ok" #f)) (edsl-refuse (hash-ref paint-cl "why" "paint")))
                         (else
                          (let ((base (hash "ok" #t "why" "fair" "id" id
                                            "label" (if (and (string? lb) (edsl-id? lb)) (edsl-title lb) (edsl-title id))
@@ -908,6 +971,8 @@
                                            "light" (car lv) "mood" (car md)
                                            "particles" pk "pamt" (car pn)
                                            "props" pr
+                                           "paint" (hash-ref paint-cl "paint" edsl-paint-default)
+                                           "paint-present" (hash-ref paint-cl "present" #f)
                                            "cost" (edsl-cost pr (car pn))
                                            "violations" (hash "budget" 0.0 "geometry" 0.0
                                                               "reachable" 0.0 "safe" 0.0))))
@@ -1008,7 +1073,8 @@
           "particles" (hash-ref found "particles")
           "particleAmt" (hash-ref found "pamt")
           "props" (hash-ref found "props")
-          "form" (hash-ref found "form" "")))
+          "form" (hash-ref found "form" "")
+          "paint" (edsl-paint-of found)))
           (h (hash-ref found "hero" #f))
           (ph (hash-ref found "physics" #f))
           (ow (hash-ref found "otherworld" #f)))
@@ -1315,7 +1381,7 @@
                              (edsl-2 (hash-ref row "density")) " "
                              (edsl-2 (hash-ref row "scale")) ")"))))))
 
-(define (edsl-emit id sky fog body road curb ground surface light mood particles pamt props recipe)
+(define (edsl-emit id sky fog body road curb ground surface light mood particles pamt props recipe . paint)
   (string-append
     "(biome " id
     " (label " id ")"
@@ -1333,7 +1399,11 @@
     " (mood " (edsl-2 mood) ")"
     " (particles " particles " " (edsl-2 pamt) ")"
     " (props" (edsl-join-props props) ")"
-    " (recipe " recipe "))"))
+    " (recipe " recipe ")"
+    (if (and (pair? paint) (pair? (car paint)))
+      (edsl-paint-text (car paint))
+      "")
+    ")"))
 
 (define (edsl-clamp n lo hi)
   (max lo (min hi n)))
@@ -1434,7 +1504,7 @@
             (loop (cdr xs) acc)))))))
 
 (define (edsl-copy-full found id sky fog body road curb ground surface light mood particles pamt props)
-  (edsl-emit id sky fog body road curb ground surface light mood particles pamt props "mix"))
+  (edsl-emit id sky fog body road curb ground surface light mood particles pamt props "mix" (edsl-paint-of found)))
 
 ; Gradient backoff: try full mutation (1.0), then scale back toward the valid
 ; parent (0.6 -> 0.3) so bold mutations that brush contrast/budget limits still
@@ -1498,13 +1568,14 @@
                particles
                pamt
                props
-               "mix")))
+               "mix"
+               (edsl-paint-of found))))
 
 (define EDSL-PSO-DIM 7)
 (define edsl-ant-ops
-  (list "sky" "fog" "palette" "body-mood" "props-mix" "surface" "particles"))
+  (list "sky" "fog" "palette" "body-mood" "props-mix" "surface" "particles" "style-mix"))
 
-(define (edsl-knob found id ind)
+(define (edsl-knob-base found id ind)
   (let ((k0 (edsl-k ind 0))
         (k1 (edsl-k ind 1))
         (k2 (edsl-k ind 2))
@@ -1545,6 +1616,30 @@
       (hash-ref found "particles")
       (edsl-clamp (+ (hash-ref found "pamt") (* k2 0.12)) 0.0 0.55)
       (hash-ref found "props"))))
+
+(define (edsl-pso-paint found ind)
+  (let ((paint (edsl-paint-of found)))
+    (list (edsl-clamp (+ (edsl-ref paint 0 1.0) (* (edsl-k ind 0) 0.55)) 0.0 1.0)
+          (edsl-clamp (+ (edsl-ref paint 1 1.0) (* (edsl-k ind 1) 0.55)) 0.0 1.0)
+          (edsl-clamp (+ (edsl-ref paint 2 1.0) (* (edsl-k ind 2) 0.55)) 0.0 1.0)
+          (edsl-clamp (+ (edsl-ref paint 3 1.0) (* (edsl-k ind 3) 0.55)) 0.0 1.0))))
+
+(define (edsl-strip-paint text)
+  (if (not (string? text))
+    text
+    (let ((at (string-index text " (paint " 0)))
+      (if (< at 0)
+        text
+        (string-append (substring text 0 at) ")")))))
+
+(define (edsl-set-paint text paint)
+  (edsl-attach-paint (edsl-strip-paint text) paint))
+
+(define (edsl-knob found id ind)
+  (let ((text (edsl-knob-base found id ind)))
+    (if (string? text)
+      (edsl-set-paint text (edsl-pso-paint found ind))
+      text)))
 
 (define (edsl-apply-op found other id op seed)
   (let* ((sky (hash-ref found "sky"))
@@ -1610,6 +1705,15 @@
          (edsl-backoff found id sky fog body road curb new-ground (edsl-next-surface surface seed) light mood particles pamt props)))
       ((string=? op "props")
        (edsl-backoff found id sky fog body road curb ground surface light mood particles pamt o-props))
+      ((string=? op "style-mix")
+       (let* ((kept (edsl-backoff found id sky fog body road curb ground surface light mood particles pamt props))
+              (mixed (list (edsl-clamp (+ 0.18 (* (modulo sid 5) 0.16)) 0.0 1.0)
+                           (edsl-clamp (+ 0.22 (* (modulo (+ sid 2) 4) 0.18)) 0.0 1.0)
+                           (edsl-clamp (- 1.0 (* (modulo (+ sid 1) 3) 0.22)) 0.0 1.0)
+                           (edsl-clamp (+ 0.35 (* (modulo (+ sid 3) 4) 0.15)) 0.0 1.0))))
+         (if (string? kept)
+           (edsl-set-paint kept mixed)
+           kept)))
       (else
        (edsl-backoff found id sky fog body road curb ground surface light mood particles pamt props)))))
 
@@ -1768,7 +1872,8 @@
                             (edsl-next-part (hash-ref a "particles") seed)
                             (hash-ref a "pamt")
                             (hash-ref b "props")
-                            "mix"))
+                            "mix"
+                            (edsl-paint-of a)))
                    (checked (edsl-check mixed))
                    (base (if (and (hash? checked) (hash-ref checked "ok" #f)) checked a))
                    (seen (edsl-seen pool))
@@ -1876,7 +1981,8 @@
                        (hash-ref a "light") (hash-ref b "mood")
                        (edsl-next-part (hash-ref a "particles") seed)
                        (hash-ref a "pamt") (hash-ref b "props")
-                       "mix"))
+                       "mix"
+                       (edsl-paint-of a)))
               (checked (edsl-check mixed))
               (base (if (and (hash? checked) (hash-ref checked "ok" #f))
                       checked a)))
@@ -2072,7 +2178,8 @@
                particles
                pamt
                props
-               "mix")))
+               "mix"
+               (edsl-paint-of found))))
 
 ; Colour only. The id, the surface, and the particles stay so the
 ; preview is the same place, a little warmer or cooler.
@@ -2103,7 +2210,8 @@
                  kind
                  amt
                  (hash-ref found "props")
-                 (hash-ref found "recipe")))))
+                 (hash-ref found "recipe")
+                 (edsl-paint-of found)))))
 
 ; A place the sentence already names. The string is the world, not an id.
 ; Rain keeps that place and only changes the weather.
@@ -2160,7 +2268,8 @@
                                      (if (string=? part "none") "sparkles" part))
                                    (hash-ref found "pamt")
                                    (hash-ref found "props")
-                                   "mix")))
+                                   "mix"
+                                   (edsl-paint-of found))))
               (if (edsl-checked same) same base))))))))
 
 ; A named place comes back unchanged. Anything else is a legal world
