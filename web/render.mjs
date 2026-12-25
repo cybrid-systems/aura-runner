@@ -1613,7 +1613,12 @@ void main() {
     // does not wash back into haze.
     float settle = smoothstep(0.18, 0.92, body);
     vec3 deepBody = hillCol * vec3(0.78, 0.84, 0.90);
-    hillCol = mix(hillCol, deepBody, settle * 0.62 * hillW * clamp(uPaint.z, 0.0, 1.0));
+    hillCol = mix(hillCol, deepBody, settle * 0.78 * hillW * clamp(uPaint.z, 0.0, 1.0));
+    // Sfumato: the middle of the far body eases between the crest and the
+    // deeper base, so the value change is gradual rather than a hard band.
+    float sfumato = smoothstep(0.08, 0.70, body) * (1.0 - smoothstep(0.72, 1.0, body) * 0.15);
+    vec3 softMid = mix(hillCol, hillCol * vec3(0.90, 0.94, 0.98), 0.45);
+    hillCol = mix(hillCol, softMid, sfumato * 0.35 * hillW * clamp(uPaint.z, 0.0, 1.0));
     c = mix(c, hillCol, amt);
     // Picasso: triangular facets on the distant hills and skyline.
     // Flat planes with a darker seam, still one readable silhouette.
@@ -1638,6 +1643,19 @@ void main() {
   }
   float h2 = hz - 0.012 + 0.014 * sin(x * 8.0 + 1.4 + parallax * 1.7);
   if (uv.y < h2) c = mix(c, uHill2, 0.55);
+  // Leonardo atmospheric perspective: a farther, softer range sits just
+  // behind the crest. Its top edge dissolves, and its colour is cooler and
+  // a little lighter than the near hills, but still darker than the sky.
+  float leo = clamp(uPaint.z, 0.0, 1.0) * hillW;
+  float farLayer = back + 0.052 + 0.024 * abs(sin(x * 2.05 + 0.6 + parallax * 0.4))
+    + 0.010 * sin(x * 4.6 + 1.7);
+  if (leo > 0.001 && uv.y >= back - 0.002 && uv.y < farLayer) {
+    float softTop = smoothstep(farLayer, farLayer - 0.028, uv.y);
+    float softBase = smoothstep(back - 0.002, back + 0.008, uv.y);
+    vec3 farCol = mix(uHill, uSky1, 0.16) * 0.70;
+    farCol = mix(farCol, vec3(0.36, 0.50, 0.62), 0.30);
+    c = mix(c, farCol, softTop * softBase * 0.88 * leo);
+  }
   // Near ridge for hill worlds: lower, darker, rolling the other way.
   float nearRidge = hz + 0.230 + 0.034 * sin(x * 3.7 + 2.2 - parallax * 1.1)
     + 0.012 * sin(x * 8.3 + 0.6 - parallax * 1.9);
@@ -1746,11 +1764,17 @@ void main() {
 
   // Raphael: balanced warm light. Gold gathers toward the sun side and
   // a cooler calm sits opposite, with a soft warm rim on the far crest.
-  float sunSide = clamp(0.5 + (uSun.x - x) * 0.55, 0.0, 1.0);
+  float sunSide = clamp(0.5 + (uSun.x - x) * 1.35, 0.0, 1.0);
   vec3 warmLight = vec3(1.0, 0.90, 0.68);
   vec3 coolLight = vec3(0.80, 0.88, 1.0);
   vec3 balanced = c * mix(coolLight, warmLight, sunSide);
-  c = mix(c, balanced, aboveFar * daySky * 0.28 * clamp(uPaint.w, 0.0, 1.0));
+  c = mix(c, balanced, aboveFar * daySky * 0.42 * clamp(uPaint.w, 0.0, 1.0));
+  // Raphael: a visible warm-cool balance across the sky. The sun side
+  // gathers gold, the opposite side settles into cooler blue, and the
+  // transition stays gradual so the composition stays balanced.
+  vec3 warmSky = mix(c, vec3(1.0, 0.80, 0.42), 0.34);
+  vec3 coolSky = mix(c, vec3(0.30, 0.48, 0.86), 0.30);
+  c = mix(c, mix(coolSky, warmSky, sunSide), aboveFar * daySky * 0.62 * clamp(uPaint.w, 0.0, 1.0));
   // A calm warm glow around the sun, balanced by the cooler opposite sky.
   vec2 sunP = vec2((x - uSun.x) * aspect, uv.y - uSun.y);
   float sunGlow = smoothstep(0.62, 0.08, length(sunP));
@@ -1762,10 +1786,10 @@ void main() {
   // hill darker than the sky.
   float hillBand = step(uv.y, back - 0.002) * smoothstep(back - 0.18, back - 0.012, uv.y);
   float luma = dot(c, vec3(0.30, 0.59, 0.11));
-  vec3 warmHue = vec3(luma * 1.18, luma * 1.02, luma * 0.62);
-  vec3 coolHue = vec3(luma * 0.72, luma * 0.92, luma * 1.22);
+  vec3 warmHue = mix(c, vec3(luma * 1.35, luma * 1.05, luma * 0.48), 0.72);
+  vec3 coolHue = mix(c, vec3(luma * 0.62, luma * 0.88, luma * 1.38), 0.72);
   vec3 harmony = mix(coolHue, warmHue, sunSide);
-  c = mix(c, harmony, hillBand * daySky * 0.88 * max(hillW, wC / wSum) * clamp(uPaint.w, 0.0, 1.0));
+  c = mix(c, harmony, hillBand * daySky * 0.95 * max(hillW, wC / wSum) * clamp(uPaint.w, 0.0, 1.0));
 
   // Highlight shoulder only. Below 0.9 the sky is unchanged, so the blue
   // stays blue; the sun core rolls toward white instead of clipping flat.
