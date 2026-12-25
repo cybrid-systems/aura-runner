@@ -665,6 +665,40 @@ export function gateBarDepth(w) {
   return Math.max(0.22, depth * 0.35);
 }
 
+// Smooth approach telegraph (0..0.38) within 0..14 m ahead of the hero.
+export function obstacleTelegraph(dist, reduced = false) {
+  const d = Number(dist);
+  if (!Number.isFinite(d) || d < -0.5 || d > 14) return 0;
+  const near = d <= 0 ? 0.55 : d < 4 ? 0.55 + (d / 4) * 0.45 : Math.max(0, 1 - (d - 4) / 10);
+  const s = near * near * (3 - 2 * near);
+  return (reduced ? 0.22 : 0.38) * s;
+}
+
+// Wide hurdles span the full deck and need continuous contact shadows across lanes.
+export function hurdleShadowOffsets(wide, lat0) {
+  return wide ? [-1.85, 0, 1.85] : [Number(lat0) || 0];
+}
+
+// Top jump-cue trim sits flush with the physical collision height hh.
+export function hurdleTopLineY(hh) {
+  const h = Math.max(0.14, Number(hh) || 0.14);
+  const thick = Math.min(0.09, h * 0.26);
+  return { y: h - thick * 0.5, thick };
+}
+
+// Slide-gate clearance metrics aligned 1:1 with physical bottom height.
+export function gateClearanceMetrics(bottom, sc = 1) {
+  const b = Math.max(0.2, (Number(bottom) || 0.8) * (Number(sc) || 1));
+  const trimH = 0.065 * (Number(sc) || 1);
+  return {
+    bottomY: b,
+    trimY: b + trimH * 0.5,
+    trimH,
+    baseH: 0.14 * (Number(sc) || 1),
+    laneW: 3.9 * (Number(sc) || 1),
+  };
+}
+
 // A biome gate eases sky, fog, and light over 4.5 s. Reduced motion keeps
 // a short crossfade and skips the full-frame flash. New props start in
 // the fog band, 36 m out, and the frontier walks back to the runner.
@@ -4645,56 +4679,71 @@ export function createRenderer(canvas, hooks) {
 
     function drawHurdle(q, zc, lane, sc, glow) {
       const look = variedLook(q, 3);
-      const shadowAt = onRoad(zc, lane < 0 ? 0 : laneX(lane));
-      contactShadow(shadowAt.x, shadowAt.z, shadowAt.psi, 0, lane < 0 ? 1.1 : 0.55);
       const hh = q[3] * sc;
       const wide = lane < 0;
       const lat0 = wide ? 0 : laneX(lane);
+      const shOffs = hurdleShadowOffsets(wide, lat0);
+      for (let i = 0; i < shOffs.length; i++) {
+        const sAt = onRoad(zc, shOffs[i]);
+        contactShadow(sAt.x, sAt.z, sAt.psi, 0, wide ? 0.78 : 0.58);
+      }
       const bar = onRoad(zc, lat0);
       const span = (wide ? 5.15 : 1.28) * (wide ? 1 : sc);
       const thick = Math.max(0.45, q[2]);
+      const alert = obstacleTelegraph(zc - pz, reduced);
+      const topCue = hurdleTopLineY(hh);
+      const cueGlow = glow + alert;
+      // Grounded support feet for jump-readability (prevents floating bar look).
+      const footOff = wide ? span * 0.44 : span * 0.38;
+      for (const side of [-1, 1]) {
+        const ft = onRoad(zc, lat0 + side * footOff);
+        push(ft.x, 0.06 * sc, ft.z, 0.22 * sc, 0.12 * sc, Math.max(0.32, thick * 0.75) * sc, 0, [0.32, 0.26, 0.22], 0.55, 0.04, ft.psi);
+      }
       if (look === 1) {
-        const bodyH = Math.max(0.16, hh * 0.78);
-        const cy = hh * 0.42;
-        push(bar.x, cy, bar.z, span * 0.9, bodyH, thick * 0.7, 0, [0.58, 0.38, 0.22], 0.55, 0.06, bar.psi);
-        const cap = Math.min(0.42, bodyH * 1.08);
+        // Grounded timber hurdle with end-supports and flush top jump strip.
+        const bodyH = Math.max(0.16, hh - topCue.thick);
+        const cy = bodyH * 0.5 + 0.04 * sc;
+        push(bar.x, cy, bar.z, span * 0.92, bodyH, thick * 0.62, 0, [0.58, 0.38, 0.22], 0.55, 0.08 + alert * 0.35, bar.psi);
+        const cap = Math.min(0.34, bodyH * 0.95);
         for (const side of [-1, 1]) {
-          const tip = onRoad(zc, lat0 + side * span * 0.46);
-          push(tip.x, cy, tip.z, cap, cap, cap, 1, [0.74, 0.52, 0.32], 0.4, 0.05, tip.psi);
+          const tip = onRoad(zc, lat0 + side * span * 0.45);
+          push(tip.x, hh * 0.5, tip.z, cap * 0.68, hh, cap * 0.72, 3, [0.46, 0.3, 0.18], 0.5, 0.05, tip.psi);
         }
+        push(bar.x, topCue.y, bar.z, span * 0.94, topCue.thick, thick * 0.68, 0, pal.hurdleTop, 0.26, 0.34 + cueGlow, bar.psi);
       } else if (look === 2) {
         const posts = wide ? [-2.15, -1.05, 0, 1.05, 2.15] : [lat0 - 0.42, lat0, lat0 + 0.42];
         const rail = wide ? span * 0.92 : span * 0.86;
         const railT = Math.max(0.06, hh * 0.16);
-        push(bar.x, hh * 0.72, bar.z, rail, railT, 0.1, 0, pal.hurdle, 0.35, 0.2 + glow, bar.psi);
-        push(bar.x, Math.max(0.08, hh * 0.28), bar.z, rail, railT, 0.1, 0, pal.hurdleTop, 0.35, 0.12, bar.psi);
+        push(bar.x, topCue.y, bar.z, rail, topCue.thick, 0.14, 0, pal.hurdleTop, 0.25, 0.32 + cueGlow, bar.psi);
+        push(bar.x, Math.max(0.12, hh * 0.46), bar.z, rail, railT, 0.11, 0, pal.hurdle, 0.35, 0.22 + alert * 0.5, bar.psi);
         for (let i = 0; i < posts.length; i++) {
           const post = onRoad(zc, posts[i]);
-          push(post.x, hh * 0.5, post.z, 0.12, Math.max(0.16, hh), 0.12, 0, [0.96, 0.94, 0.88], 0.45, 0.08, post.psi);
+          push(post.x, hh * 0.5, post.z, 0.12, Math.max(0.16, hh), 0.12, 3, [0.96, 0.94, 0.88], 0.45, 0.08, post.psi);
         }
       } else if (look === 3) {
-        const hedgeH = Math.max(0.14, hh * 0.62);
-        push(bar.x, hedgeH * 0.5, bar.z, span * 0.9, hedgeH, thick * 0.8, 0, pal.leaf, 0.6, 0.06, bar.psi);
+        const hedgeH = Math.max(0.14, hh - topCue.thick * 0.7);
+        push(bar.x, hedgeH * 0.5, bar.z, span * 0.9, hedgeH, thick * 0.76, 0, pal.leaf, 0.58, 0.06 + alert * 0.3, bar.psi);
         const blooms = wide ? [-1.7, -0.85, 0, 0.85, 1.7] : [lat0 - 0.32, lat0, lat0 + 0.32];
-        const bulb = Math.max(0.12, Math.min(0.2, hh * 0.38));
+        const bulb = Math.max(0.11, Math.min(0.17, hh * 0.32));
         for (let i = 0; i < blooms.length; i++) {
           const flower = onRoad(zc, blooms[i]);
-          const fy = Math.min(hedgeH + bulb * 0.2, Math.max(bulb * 0.5, hh - bulb * 0.45));
-          push(flower.x, fy, flower.z, bulb, bulb, bulb, 1, i % 2 ? pal.flower : pal.flower2, 0.3, 0.35, flower.psi);
+          const fy = Math.min(hh - bulb * 0.5, Math.max(bulb * 0.5, hedgeH));
+          push(flower.x, fy, flower.z, bulb, bulb, bulb, 1, i % 2 ? pal.flower : pal.flower2, 0.28, 0.38 + alert * 0.5, flower.psi);
         }
+        push(bar.x, topCue.y, bar.z, span * 0.86, topCue.thick * 0.75, 0.12, 0, pal.hurdleTop, 0.28, 0.28 + cueGlow, bar.psi);
       } else if (look === 4) {
         const spots = wide ? [-1.8, 0, 1.8] : [lat0];
-        const drumH = Math.max(0.16, hh * 0.8);
-        const drumW = Math.min(0.46, Math.max(0.26, drumH * 0.72));
+        const drumH = Math.max(0.16, hh - topCue.thick * 0.5);
+        const drumW = Math.min(0.46, Math.max(0.28, drumH * 0.72));
         for (let i = 0; i < spots.length; i++) {
           const drum = onRoad(zc, spots[i]);
-          push(drum.x, drumH * 0.5, drum.z, drumW, drumH, drumW, 0, [0.86, 0.22, 0.32], 0.4, 0.1, drum.psi);
-          push(drum.x, drumH * 0.92, drum.z, drumW * 1.12, 0.07, drumW * 1.12, 0, [1, 0.86, 0.32], 0.3, 0.25, drum.psi);
+          push(drum.x, drumH * 0.5, drum.z, drumW, drumH, drumW, 3, [0.86, 0.22, 0.32], 0.38, 0.12 + alert * 0.4, drum.psi);
+          push(drum.x, topCue.y, drum.z, drumW * 1.14, topCue.thick, drumW * 1.14, 3, [1, 0.86, 0.32], 0.25, 0.34 + cueGlow, drum.psi);
         }
       } else {
-        push(bar.x, hh * 0.42, bar.z, (wide ? span : 1.22 * sc) * 1.14, hh * 1.18, thick * sc * 1.1, 0, [1, 0.98, 0.9], 0.2, 0.92, bar.psi);
-        push(bar.x, hh * 0.42, bar.z, wide ? span : 1.22 * sc, hh, thick * sc, 0, pal.hurdle, 0.4, 0.42 + glow, bar.psi);
-        push(bar.x, hh * 0.92, bar.z, (wide ? span * 0.98 : 1.28 * sc), Math.max(0.12, hh * 0.22), thick * 0.9 * sc, 0, pal.hurdleTop, 0.35, 0.28 + glow, bar.psi);
+        const coreH = Math.max(0.14, hh - topCue.thick);
+        push(bar.x, coreH * 0.5, bar.z, wide ? span : 1.22 * sc, coreH, thick * sc * 0.88, 0, pal.hurdle, 0.38, 0.42 + cueGlow, bar.psi);
+        push(bar.x, topCue.y, bar.z, (wide ? span * 0.98 : 1.28 * sc), topCue.thick, thick * 0.92 * sc, 0, pal.hurdleTop, 0.24, 0.48 + cueGlow, bar.psi);
       }
     }
 
@@ -4741,23 +4790,35 @@ export function createRenderer(canvas, hooks) {
       const gate = onRoad(zc, 0);
       const postL = onRoad(zc, -2.35);
       const postR = onRoad(zc, 2.35);
+      const clr = gateClearanceMetrics(bottom, sc);
       const gy = (bottom + barH * 0.5) * sc + (1 - sc) * 0.2;
       const solid = gateBarDepth(q[2]);
       const span = 5.2 * sc;
+      const alert = obstacleTelegraph(zc - pz, reduced);
+      const cueGlow = glow + alert;
       const postRgb = look === 2 ? pal.trunk : look === 1 ? [1, 0.82, 0.38] : look === 4 ? [0.95, 0.55, 0.62] : pal.gate;
-      contactShadow(gate.x, gate.z, gate.psi, 0, 0.7);
-      if (!nearCamera(postL.x, bottom * 0.5 * sc, postL.z)) {
-        push(postL.x, bottom * 0.5 * sc, postL.z, 0.28, bottom * sc, 0.28, 0, postRgb, 0.4, 0.12, postL.psi);
-        push(postR.x, bottom * 0.5 * sc, postR.z, 0.28, bottom * sc, 0.28, 0, postRgb, 0.4, 0.12, postR.psi);
+      // Grounded shadows at both posts plus subtle slide-under clearance lane cue.
+      contactShadow(postL.x, postL.z, postL.psi, 0, 0.42);
+      contactShadow(postR.x, postR.z, postR.psi, 0, 0.42);
+      const savedLift = deckLift;
+      deckLift = 0;
+      push(gate.x, roadHeight(zc, pieces) + 0.04, gate.z, clr.laneW, 0.018, 0.55, 0, [0.98, 0.92, 0.72], 0.3, 0.26 + alert * 0.55, gate.psi, 0, roadGrade(zc, pieces));
+      deckLift = savedLift;
+      if (!nearCamera(postL.x, clr.bottomY * 0.5, postL.z)) {
+        const postH = clr.bottomY + barH * sc * 0.5;
+        push(postL.x, postH * 0.5, postL.z, 0.26, postH, 0.26, 3, postRgb, 0.38, 0.14 + alert * 0.2, postL.psi);
+        push(postR.x, postH * 0.5, postR.z, 0.26, postH, 0.26, 3, postRgb, 0.38, 0.14 + alert * 0.2, postR.psi);
+        push(postL.x, clr.baseH * 0.5, postL.z, 0.42, clr.baseH, 0.42, 3, [0.32, 0.26, 0.22], 0.5, 0.05, postL.psi);
+        push(postR.x, clr.baseH * 0.5, postR.z, 0.42, clr.baseH, 0.42, 3, [0.32, 0.26, 0.22], 0.5, 0.05, postR.psi);
       }
       if (barBlocksHero(pz - zc)) return;
       if (look === 1) {
-        gateBar(gate.x, gy, gate.z, span, barH * sc * 0.62, solid * 0.85, [1, 0.55, 0.72], 0.25, 0.35 + glow, gate.psi);
-        gateBar(gate.x, gy, gate.z, span, Math.max(0.05, barH * sc * 0.2), solid * 0.55, [1, 0.82, 0.38], 0.2, 0.45, gate.psi);
+        gateBar(gate.x, gy, gate.z, span, barH * sc * 0.62, solid * 0.85, [1, 0.55, 0.72], 0.25, 0.35 + cueGlow, gate.psi);
+        gateBar(gate.x, gy, gate.z, span, Math.max(0.05, barH * sc * 0.2), solid * 0.55, [1, 0.82, 0.38], 0.2, 0.45 + alert * 0.4, gate.psi);
         const bow = 0.3 * sc;
         if (!nearCamera(gate.x, gy, gate.z)) push(gate.x, gy + barH * sc * 0.28, gate.z, bow, bow, bow, 1, [1, 0.42, 0.58], 0.22, 0.4, gate.psi);
       } else if (look === 2) {
-        gateBar(gate.x, gy, gate.z, span, barH * sc, solid, pal.leaf, 0.45, 0.12 + glow, gate.psi);
+        gateBar(gate.x, gy, gate.z, span, barH * sc, solid, pal.leaf, 0.45, 0.14 + cueGlow, gate.psi);
         const leaves = [-1.6, -0.8, 0, 0.8, 1.6];
         const bulb = 0.18 * sc;
         for (let i = 0; i < leaves.length; i++) {
@@ -4765,7 +4826,7 @@ export function createRenderer(canvas, hooks) {
           push(leaf.x, gy + barH * sc * 0.22, leaf.z, bulb, bulb, bulb, 1, i % 2 ? pal.leaf2 : pal.leaf, 0.4, 0.1, leaf.psi);
         }
       } else if (look === 3) {
-        gateBar(gate.x, gy, gate.z, span, Math.max(0.05, barH * sc * 0.22), solid * 0.7, [0.42, 0.32, 0.2], 0.4, 0.08, gate.psi);
+        gateBar(gate.x, gy, gate.z, span, Math.max(0.05, barH * sc * 0.22), solid * 0.7, [0.42, 0.32, 0.2], 0.4, 0.08 + alert * 0.2, gate.psi);
         const bulbs = [-1.8, -0.9, 0, 0.9, 1.8];
         const bulb = 0.18 * sc;
         for (let i = 0; i < bulbs.length; i++) {
@@ -4775,13 +4836,13 @@ export function createRenderer(canvas, hooks) {
       } else if (look === 4) {
         const a = onRoad(zc - 0.04, 0);
         const b = onRoad(zc + 0.05, 0);
-        gateBar(a.x, gy, a.z, span * 0.98, barH * sc * 0.7, solid * 0.72, [0.95, 0.42, 0.55], 0.3, 0.22 + glow, a.psi);
-        gateBar(b.x, gy, b.z, span, barH * sc * 0.42, solid * 0.55, [0.98, 0.82, 0.55], 0.28, 0.18, b.psi);
+        gateBar(a.x, gy, a.z, span * 0.98, barH * sc * 0.7, solid * 0.72, [0.95, 0.42, 0.55], 0.3, 0.22 + cueGlow, a.psi);
+        gateBar(b.x, gy, b.z, span, barH * sc * 0.42, solid * 0.55, [0.98, 0.82, 0.55], 0.28, 0.18 + alert * 0.3, b.psi);
       } else {
-        const thick = Math.max(0.45, q[2]);
-        gateBar(gate.x, gy, gate.z, 5.45 * sc, barH * sc * 1.45, Math.max(0.28, thick * 0.5), [1, 0.97, 0.86], 0.18, 0.95, gate.psi);
-        gateBar(gate.x, gy, gate.z, span, barH * sc, solid, pal.gate, 0.28, 0.78 + glow, gate.psi);
+        gateBar(gate.x, gy, gate.z, span, barH * sc, solid, pal.gate, 0.28, 0.72 + cueGlow, gate.psi);
       }
+      // Flush lower clearance warning edge aligned 1:1 with physical slide-under bottom.
+      gateBar(gate.x, clr.trimY, gate.z, span * 0.98, clr.trimH, solid * 1.04, [1, 0.93, 0.62], 0.2, 0.58 + cueGlow, gate.psi);
     }
 
     // Pale quads along one lane, sampled so a bend stays under the stripe.
