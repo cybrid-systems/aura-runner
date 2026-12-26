@@ -686,6 +686,17 @@ export function buildHeroPose(input = {}) {
   if (sliding) { cL.knee = Math.min(cL.knee, KNEE_MAX); cR.knee = Math.min(cR.knee, KNEE_MAX); }
   pose.leanFwd = clampN(leanFwd, -0.6, 0.6);
 
+  // 落地缓冲：手臂随屈膝下沉再回摆，像真实落地时的平衡反应。
+  if (land > 0.001 && !air && !sliding) {
+    aL = { ...aL, shoulder: aL.shoulder - 0.42 * land, elbow: clampN(aL.elbow + 0.2 * land, 0, ELBOW_MAX) };
+    aR = { ...aR, shoulder: aR.shoulder - 0.42 * land, elbow: clampN(aR.elbow + 0.2 * land, 0, ELBOW_MAX) };
+  }
+  // 滑铲结束回弹：起身时双臂向前上方带一下，重心跟上。
+  if (slideRebound > 0.01 && !air && !sliding && !reduced) {
+    aL = { ...aL, shoulder: aL.shoulder + 0.38 * slideRebound };
+    aR = { ...aR, shoulder: aR.shoulder + 0.38 * slideRebound };
+  }
+
   // 骨盆横滚 / 胸廓-骨盆反相扭转
   const sw = reduced ? 0 : Math.sin(phase);
   if (!air && !sliding && !reduced) {
@@ -698,9 +709,24 @@ export function buildHeroPose(input = {}) {
   }
 
   // ---- 骨盆为根 ----
-  const pelvis = V(0, 0, 0);
-  const hipL = V(-HIP_HALF, -0.03, 0);
-  const hipR = V(HIP_HALF, -0.03, 0);
+  // 重心转移：支撑腿一侧骨盆略升高并向该侧移动，摆动腿一侧下沉（Trendelenburg 反相）。
+  let shiftX = 0;
+  let shiftY = 0;
+  if (!air && !sliding && !reduced) {
+    const stanceL = cL.stance ? 1 : 0;
+    const stanceR = cR.stance ? 1 : 0;
+    const side = stanceR - stanceL; // +1 右腿支撑
+    const load = 0.7 + 0.3 * speedK;
+    shiftX = side * 0.045 * load;
+    shiftY = 0;
+    pose.stanceSide = side;
+  }
+  // 变道：重心先向目标侧移动，身体再跟上（预备动作）。
+  if (!sliding && !reduced) shiftX += clampN(leanLat * 0.05, -0.02, 0.02);
+  const pelvis = V(shiftX, shiftY, 0);
+  pose.weightShift = shiftX;
+  const hipL = V(-HIP_HALF + shiftX, -0.03 + shiftY, 0);
+  const hipR = V(HIP_HALF + shiftX, -0.03 + shiftY, 0);
   const orient = (p) => {
     let q = yawV(p, pose.pelvisYaw);
     q = rollV(q, pose.pelvisRoll + bank * 0.35);

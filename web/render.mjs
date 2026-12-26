@@ -1803,7 +1803,10 @@ void main() {
     }
     // Lit windows on the skyline, only on the face below the roof line.
     float win = step(0.55, fract(sin(floor(x * 90.0) * 12.9 + floor(uv.y * 140.0) * 78.2) * 43758.5));
-    c += uSunCol * win * (wC / wSum) * step(uv.y, back - 0.008) * 0.16;
+    // Skyline windows twinkle on staggered clocks, so the far city is awake.
+    float winId = floor(x * 90.0) * 0.73 + floor(uv.y * 140.0) * 1.91;
+    float twinkle = 0.72 + 0.28 * sin(uTime * 0.9 + winId) * sin(uTime * 0.37 + winId * 0.41);
+    c += uSunCol * win * (wC / wSum) * step(uv.y, back - 0.008) * 0.16 * twinkle;
   }
   float h2 = hz - 0.012 + 0.014 * sin(x * 8.0 + 1.4 + parallax * 1.7);
   if (uv.y < h2) c = mix(c, uHill2, 0.55);
@@ -1971,6 +1974,8 @@ layout(location=4) in vec4 iColor;
 layout(location=5) in vec4 iYaw;
 uniform mat4 uProj;
 uniform mat4 uView;
+uniform float uLiveT;
+uniform vec3 uLiveHero;
 out vec3 vN;
 out vec3 vW;
 out vec3 vC;
@@ -1994,6 +1999,38 @@ void main() {
   float grade = 0.0;
   if (iPos.w < 0.5 && iSize.y < 0.2 && iSize.x > 1.15 && abs(iYaw.z) < 0.22) grade = iYaw.z;
   local.y += local.z * grade;
+  // Live scenery: a metal value above 1.5 tags a decorative part with a
+  // motion mode (2 sway, 3 bob, 4 breathe, 5 flutter). The tag is decoded
+  // here and metal 0 goes on, so lighting is unchanged. Only roadside
+  // decoration is tagged; obstacles, pickups and the road never are.
+  float liveMode = iYaw.y > 1.5 ? iYaw.y - 2.0 : -1.0;
+  float liveMetal = iYaw.y > 1.5 ? 0.0 : iYaw.y;
+  if (liveMode > -0.5 && uLiveT > 0.0) {
+    float ph = iPos.x * 0.73 + iPos.z * 0.41;
+    float dist = length(iPos.xz - uLiveHero.xz);
+    float react = 1.0 - smoothstep(1.6, 6.5, dist);
+    float up = clamp(aPos.y + 0.5, 0.0, 1.0);
+    if (liveMode < 0.5) {
+      // Plants bend from the root: the base stays planted, the crown sways.
+      float gust = sin(uLiveT * 1.35 + ph) * 0.62 + sin(uLiveT * 2.7 + ph * 1.9) * 0.26;
+      float bend = up * up * iSize.y;
+      local.x += gust * (0.13 + 0.12 * react) * bend;
+      local.z += cos(uLiveT * 1.05 + ph * 1.3) * 0.06 * bend;
+    } else if (liveMode < 1.5) {
+      float bob = sin(uLiveT * 1.5 + ph) * 0.16 + sin(uLiveT * 2.3 + ph * 0.7) * 0.05;
+      local.y += bob * max(iSize.y, 0.3);
+      local.y += react * sin(uLiveT * 7.0 + ph) * 0.05;
+    } else if (liveMode < 2.5) {
+      float br = sin(uLiveT * 2.1 + ph) * 0.05 + react * abs(sin(uLiveT * 6.0 + ph)) * 0.06;
+      local.x *= 1.0 + br;
+      local.z *= 1.0 + br;
+      local.y *= 1.0 + br * 0.6;
+    } else {
+      float fl = sin(uLiveT * 3.1 + ph + aPos.x * 2.0);
+      local.x += fl * 0.06 * iSize.x * up;
+      local.y += cos(uLiveT * 2.2 + ph) * 0.05 * iSize.y;
+    }
+  }
   vec3 spun = vec3(c * local.x + s * local.z, local.y, -s * local.x + c * local.z);
   vec3 world = spun + iPos.xyz;
   vec3 nrm = vec3(aNrm.x, aNrm.y, aNrm.z - aNrm.y * grade);
@@ -2007,7 +2044,7 @@ void main() {
   vRough = iSize.w;
   vEmit = iColor.a;
   vYaw = iYaw.x;
-  vMetal = iYaw.y;
+  vMetal = liveMetal;
   vSheen = grade != 0.0 ? 0.0 : iYaw.z;
   vKind = iYaw.w;
   gl_Position = uProj * uView * vec4(world, 1.0);
@@ -2197,7 +2234,7 @@ flat in vec3 vCenter; flat in vec3 vHalf; flat in float vShape;
 flat in float vRough; flat in float vEmit; flat in float vYaw;
 flat in float vMetal; flat in float vSheen; flat in float vKind;
 uniform vec3 uEye; uniform vec3 uFog; uniform float uFogAmt;
-uniform vec3 uLight; uniform float uLightAmt; uniform vec3 uSkyAmb; uniform vec3 uSoil; uniform float uTime;
+uniform vec3 uLight; uniform float uLightAmt; uniform vec3 uSkyAmb; uniform vec3 uSoil; uniform float uTime; uniform vec4 uPaint; uniform float uLiveT;
 out vec4 o;
 vec3 softKnee(vec3 c) {
   vec3 over = max(c - vec3(0.9), vec3(0.0));
@@ -2235,6 +2272,23 @@ void main() {
   }
   if (!deck) col *= 0.76 + 0.24 * smoothstep(0.0, 0.16, edge);
   if (vHalf.y < 0.12 && vHalf.x < 1.2) col *= 1.0 - 0.22 * smoothstep(0.32, 0.48, abs(vL.x));
+  // Four-painter harmony on boxes (buildings, walls, props), same restrained
+  // budget as MESH_FS. The road deck keeps its plain look for readability.
+  if (!deck && uPaint.x + uPaint.y + uPaint.z + uPaint.w > 0.001) {
+    float pSum = max(0.001, uPaint.x + uPaint.y + uPaint.z + uPaint.w);
+    vec4 pw = clamp(uPaint, 0.0, 1.0) / max(1.0, pSum);
+    float vgA = sin(vW.x * 5.2 + vW.y * 7.4 + vW.z * 2.1);
+    float vgB = sin(vW.z * 6.1 - vW.y * 4.3 + vW.x * 1.7 + 1.3);
+    float stroke = vgA * 0.6 + vgB * 0.4;
+    col *= 1.0 + stroke * 0.07 * pw.x;
+    col = mix(col, col * vec3(1.08, 1.0, 0.82) + vec3(0.03, 0.02, 0.0), max(stroke, 0.0) * 0.22 * pw.x);
+    col = mix(col, col * vec3(0.86, 0.92, 1.1), max(-stroke, 0.0) * 0.18 * pw.x);
+    float picFacet = (step(0.42, ndl) - 0.5) * 0.16 + (step(0.5, abs(n.x)) - 0.5) * 0.06;
+    col *= 1.0 + picFacet * pw.y * (1.0 - vEmit * 0.6);
+    col = mix(col, col * vec3(0.98, 0.93, 0.86), (1.0 - ndl) * 0.14 * pw.z);
+    col = mix(col, mix(col, uFog, 0.18), smoothstep(14.0, 34.0, length(vCenter - uEye)) * 0.6 * pw.z);
+    col *= mix(vec3(0.94, 0.97, 1.04), vec3(1.05, 1.01, 0.94), ndl) * pw.w + (1.0 - pw.w);
+  }
   if (vHalf.y < 0.1 && vHalf.x > 0.7 && rough > 0.4 && rough < 0.7 && vKind < 0.5) {
     float side = abs(vL.x);
     if (side > 0.39) {
@@ -2287,12 +2341,22 @@ in vec3 vN; in vec3 vW; in vec3 vC; in vec3 vL;
 flat in vec3 vCenter; flat in vec3 vHalf; flat in float vShape;
 flat in float vRough; flat in float vEmit; flat in float vYaw;
 flat in float vMetal; flat in float vSheen; flat in float vKind;
-uniform vec3 uEye; uniform vec3 uFog; uniform float uFogAmt;
+uniform vec3 uEye; uniform vec3 uFog; uniform float uFogAmt; uniform vec4 uPaint;
 out vec4 o;
 void main() {
   float nd = clamp(vN.y * 0.45 + 0.55, 0.22, 1.0);
   vec3 col = vC * (0.72 + 0.36 * nd);
   col *= mix(vec3(0.86, 0.93, 1.04), vec3(1.06, 0.98, 0.86), nd);
+  if (!(vHalf.y < 0.12 && vHalf.x > 0.7) && uPaint.x + uPaint.y + uPaint.z + uPaint.w > 0.001) {
+    float pSum = max(0.001, uPaint.x + uPaint.y + uPaint.z + uPaint.w);
+    vec4 pw = clamp(uPaint, 0.0, 1.0) / max(1.0, pSum);
+    float stroke = sin(vW.x * 5.2 + vW.y * 7.4 + vW.z * 2.1);
+    col *= 1.0 + stroke * 0.06 * pw.x;
+    col = mix(col, col * vec3(1.07, 1.0, 0.84), max(stroke, 0.0) * 0.18 * pw.x);
+    col *= 1.0 + (step(0.5, nd) - 0.5) * 0.12 * pw.y;
+    col = mix(col, col * vec3(0.98, 0.93, 0.86), (1.0 - nd) * 0.14 * pw.z);
+    col *= mix(vec3(0.94, 0.97, 1.04), vec3(1.05, 1.01, 0.94), nd) * pw.w + (1.0 - pw.w);
+  }
   {
     float readD = length(vCenter - uEye);
     bool readDeck = vHalf.y < 0.12 && vHalf.x > 0.7;
@@ -2380,7 +2444,10 @@ const MESH_FS_BOX_PAT = boxPat(`if (vKind > 5.5 && vKind < 6.5) {
     float band = 1.0 - smoothstep(0.03, 0.11, row);
     float warm = step(0.5, fract(floor(vL.y * 6.0) * 0.37 + vCenter.x));
     vec3 glow = mix(vec3(0.42, 0.74, 1.0), vec3(1.0, 0.7, 0.3), warm);
-    col += glow * face * max(pane, band * 0.45) * 0.72;
+    // Each window breathes on its own clock, so a facade reads as lived in.
+    float wid = floor(vL.y * 6.0) * 3.1 + floor(vL.x * 3.0 + vL.z * 3.0) * 1.7 + vCenter.x * 0.37 + vCenter.z * 0.53;
+    float flick = 1.0 + (sin(uLiveT * 1.3 + wid * 2.3) * 0.16 + sin(uLiveT * 0.47 + wid * 5.1) * 0.1) * step(0.001, uLiveT);
+    col += glow * face * max(pane, band * 0.45) * 0.72 * flick;
   } else if (vKind < 3.5) col *= 0.94 + 0.1 * fract(vL.y * 12.0);
   else if (vKind < 4.5) col *= 0.97 + 0.06 * fract(vL.x * 17.0 + vL.z * 11.0);
   else col += vec3(1.0, 0.97, 0.86) * (1.0 - step(0.07, abs(vL.y + 0.04))) * (0.18 + clamp(vSheen, 0.0, 1.0) * 0.22);`);
@@ -2393,7 +2460,7 @@ flat in vec3 vCenter; flat in vec3 vHalf; flat in float vShape;
 flat in float vRough; flat in float vEmit; flat in float vYaw;
 flat in float vMetal; flat in float vSheen; flat in float vKind;
 uniform vec3 uEye; uniform vec3 uFog; uniform float uFogAmt;
-uniform vec3 uLight; uniform float uLightAmt; uniform vec3 uSkyAmb; uniform vec3 uSoil; uniform float uTime;
+uniform vec3 uLight; uniform float uLightAmt; uniform vec3 uSkyAmb; uniform vec3 uSoil; uniform float uTime; uniform vec4 uPaint;
 out vec4 o;
 vec3 softKnee(vec3 c) {
   vec3 over = max(c - vec3(0.9), vec3(0.0));
@@ -2432,6 +2499,20 @@ void main() {
   float specPow = mix(48.0, 12.0, rough);
   float spec = pow(max(dot(n, normalize(L + viewDir)), 0.0), specPow);
   col += mix(vec3(1.0, 0.96, 0.88), vC, metal) * spec * mix(0.45, 0.06, rough) * (1.0 + sheen);
+  // Four-painter harmony on spheres and gems (canopies, animals, pearls), rewards excluded.
+  if (!(vKind > 4.5 && vKind < 5.5) && uPaint.x + uPaint.y + uPaint.z + uPaint.w > 0.001) {
+    float pSum = max(0.001, uPaint.x + uPaint.y + uPaint.z + uPaint.w);
+    vec4 pw = clamp(uPaint, 0.0, 1.0) / max(1.0, pSum);
+    float stroke = sin(vW.x * 5.2 + vW.y * 7.4 + vW.z * 2.1) * 0.6 + sin(vW.z * 6.1 - vW.y * 4.3 + vW.x * 1.7 + 1.3) * 0.4;
+    col *= 1.0 + stroke * 0.07 * pw.x;
+    col = mix(col, col * vec3(1.08, 1.0, 0.82) + vec3(0.03, 0.02, 0.0), max(stroke, 0.0) * 0.22 * pw.x);
+    col = mix(col, col * vec3(0.86, 0.92, 1.1), max(-stroke, 0.0) * 0.18 * pw.x);
+    float picFacet = (step(0.42, ndl) - 0.5) * 0.16;
+    col *= 1.0 + picFacet * pw.y * (1.0 - vEmit * 0.6);
+    col = mix(col, col * vec3(0.98, 0.93, 0.86), (1.0 - ndl) * 0.14 * pw.z);
+    col = mix(col, mix(col, uFog, 0.18), smoothstep(14.0, 34.0, length(vCenter - uEye)) * 0.6 * pw.z);
+    col *= mix(vec3(0.94, 0.97, 1.04), vec3(1.05, 1.01, 0.94), ndl) * pw.w + (1.0 - pw.w);
+  }
   float under = smoothstep(-0.15, -0.48, vL.y);
   col *= 1.0 - 0.32 * under * (1.0 - vEmit);
   // Coins are the only kind-5 gems. Leaves stay on kind 0 and skip this.
@@ -2648,6 +2729,8 @@ export function createRenderer(canvas, hooks) {
       soil: gl.getUniformLocation(prog, "uSoil"),
       mtime: gl.getUniformLocation(prog, "uTime"),
       mpaint: gl.getUniformLocation(prog, "uPaint"),
+      liveT: gl.getUniformLocation(prog, "uLiveT"),
+      liveHero: gl.getUniformLocation(prog, "uLiveHero"),
       pat: gl.getUniformLocation(prog, "uPat"),
       shadowMap: gl.getUniformLocation(prog, "uShadowMap"),
       shadowMat: gl.getUniformLocation(prog, "uShadowMat"),
@@ -3224,9 +3307,12 @@ export function createRenderer(canvas, hooks) {
   let deckLift = 0;
   // Default yaw for a group (the runner, a companion). Explicit yaw wins.
   let spin = 0;
+  // liveTag > 0 marks the next pushes as live scenery (see MESH_VS).
+  let liveTag = 0;
   function push(x, y, z, sx, sy, sz, shape, rgb, rough = 0.62, emit = 0, yaw = spin, metal = 0, sheen = 0, kind = 0) {
     if (n >= MAX) return;
     const o = n * STRIDE;
+    if (liveTag > 0) metal = 1 + liveTag;
     data[o] = x; data[o + 1] = y + deckLift; data[o + 2] = z; data[o + 3] = shape;
     data[o + 4] = sx; data[o + 5] = sy; data[o + 6] = sz; data[o + 7] = rough;
     data[o + 8] = rgb[0]; data[o + 9] = rgb[1]; data[o + 10] = rgb[2]; data[o + 11] = emit;
@@ -3623,6 +3709,14 @@ export function createRenderer(canvas, hooks) {
   }
 
   function drawBody(plan, x, y, z, rgb, t, reduced) {
+    // Roadside friends and rivals breathe (animals) or idle-bob (vehicles).
+    const savedLive = liveTag;
+    liveTag = CAR_LOOKS.includes(plan) ? 2 : 3;
+    drawBodyStill(plan, x, y, z, rgb, t, reduced);
+    liveTag = savedLive;
+  }
+
+  function drawBodyStill(plan, x, y, z, rgb, t, reduced) {
     if (plan === "kitten") drawKitten(x, y, z, rgb);
     else if (plan === "car") drawCar(x, y, z, rgb);
     else if (plan === "van") drawVan(x, y, z, rgb);
@@ -3759,6 +3853,7 @@ export function createRenderer(canvas, hooks) {
   }
 
   function frame(st) {
+    liveTag = 0;
     const t0 = performance.now();
     frameDraws = 0;
     frameInstances = 0;
@@ -4146,6 +4241,7 @@ export function createRenderer(canvas, hooks) {
     // Five roadside shapes, picked from the arc so the row does not repeat
     // one lollipop. Scale, offset and side stay stable as the camera moves.
     function drawTree(along, lat, kind, scale, near, sway, tintK = 1) {
+      const savedLive = liveTag;
       const at = onRoad(along, lat);
       const savedLift = deckLift;
       deckLift = roadHeight(along, pieces);
@@ -4156,28 +4252,40 @@ export function createRenderer(canvas, hooks) {
       const wood = near ? 3 : 0;
       const top = [at.x + swayX, at.z + swayZ];
       if (usePost || Math.abs(lat) <= 3.05) contactShadow(at.x, at.z, at.psi, 0, 0.55 * scale);
+      liveTag = 1;
       if (kind === 1) {
+        liveTag = 0;
         push(at.x, 0.72 * scale, at.z, 0.11 * scale, 1.45 * scale, 0.11 * scale, 0, trunk, 0.8, 0, at.psi, 0, 0, wood);
+        liveTag = 1;
         push(top[0], 1.62 * scale, top[1], 0.38 * scale, 1.2 * scale, 0.38 * scale, 1, leaf, 0.7, 0.02, at.psi);
       } else if (kind === 2) {
         const pine = mul(leaf, 0.82);
+        liveTag = 0;
         push(at.x, 0.32 * scale, at.z, 0.12 * scale, 0.64 * scale, 0.12 * scale, 0, trunk, 0.78, 0, at.psi, 0, 0, wood);
+        liveTag = 1;
         push(at.x + swayX * 0.25, 0.82 * scale, at.z + swayZ * 0.25, 0.92 * scale, 0.5 * scale, 0.92 * scale, 1, pine, 0.72, 0.02, at.psi);
         push(at.x + swayX * 0.55, 1.28 * scale, at.z + swayZ * 0.55, 0.66 * scale, 0.46 * scale, 0.66 * scale, 1, leaf, 0.7, 0.03, at.psi);
         push(top[0], 1.68 * scale, top[1], 0.34 * scale, 0.4 * scale, 0.34 * scale, 1, mix3(leaf, [0.72, 0.84, 0.58], 0.4), 0.68, 0.04, at.psi);
       } else if (kind === 3) {
+        liveTag = 0;
         push(at.x, 0.46 * scale, at.z, 0.22 * scale, 0.92 * scale, 0.22 * scale, 0, trunk, 0.82, 0, at.psi, 0, 0, wood);
+        liveTag = 1;
         push(top[0], 1.12 * scale, top[1], 1.28 * scale, 0.52 * scale, 1.15 * scale, 1, leaf, 0.7, 0.02, at.psi);
         push(at.x + swayX * 0.4, 1.5 * scale, at.z + swayZ * 0.4, 0.78 * scale, 0.46 * scale, 0.78 * scale, 1, pal.leaf2, 0.68, 0.03, at.psi);
       } else if (kind === 4) {
+        liveTag = 0;
         push(at.x, 0.38 * scale, at.z, 0.11 * scale, 0.76 * scale, 0.11 * scale, 0, trunk, 0.78, 0, at.psi, 0, 0, wood);
+        liveTag = 1;
         push(top[0], 1.12 * scale, top[1], 0.9 * scale, 0.66 * scale, 0.9 * scale, 1, pal.flower, 0.42, 0.08, at.psi);
         push(top[0] + 0.18 * scale, 1.32 * scale, top[1], 0.42 * scale, 0.36 * scale, 0.42 * scale, 1, pal.flower2, 0.38, 0.12, at.psi);
       } else {
+        liveTag = 0;
         push(at.x, 0.4 * scale, at.z, 0.15 * scale, 0.8 * scale, 0.15 * scale, 0, trunk, 0.8, 0, at.psi, 0, 0, wood);
+        liveTag = 1;
         push(top[0], 1.12 * scale, top[1], 0.98 * scale, 0.88 * scale, 0.98 * scale, near ? 1 : 0, leaf, 0.72, 0.02, at.psi);
         if (near) push(top[0] + 0.16, 1.22 * scale, top[1], 0.11, 0.11, 0.11, 1, [0.95, 0.34, 0.3], 0.32, 0.16, at.psi);
       }
+      liveTag = savedLive;
       deckLift = savedLift;
     }
     function drawCityMark(at, kind, scale, pal) {
@@ -4190,6 +4298,8 @@ export function createRenderer(canvas, hooks) {
       const psi = at.psi;
       const x = at.x;
       const z = at.z;
+      const savedLive = liveTag;
+      if (kind === "bamboo" || kind === "palm" || kind === "willow" || kind === "cypress" || kind === "sakura") liveTag = 1;
       if (kind === "pagoda") {
         push(x, 0.55 * s, z, 1.05 * s, 1.1 * s, 1.05 * s, 0, red, 0.48, 0.04, psi);
         push(x, 1.15 * s, z, 1.55 * s, 0.1 * s, 1.55 * s, 0, roof, 0.4, 0.06, psi);
@@ -4198,14 +4308,18 @@ export function createRenderer(canvas, hooks) {
         push(x, 2.65 * s, z, 0.5 * s, 0.72 * s, 0.5 * s, 0, red, 0.44, 0.06, psi);
         push(x, 3.05 * s, z, 0.8 * s, 0.08 * s, 0.8 * s, 0, roof, 0.38, 0.1, psi);
         push(x, 3.4 * s, z, 0.07 * s, 0.55 * s, 0.07 * s, 0, gold, 0.25, 0.5, psi);
+        liveTag = 2;
         push(x + 0.55 * s, 0.9 * s, z, 0.12 * s, 0.18 * s, 0.12 * s, 1, [0.95, 0.22, 0.14], 0.2, 0.9, psi);
+        liveTag = 0;
       } else if (kind === "palace-gate") {
         push(x - 0.7 * s, 1.05 * s, z, 0.28 * s, 2.1 * s, 0.28 * s, 0, red, 0.45, 0.04, psi);
         push(x + 0.7 * s, 1.05 * s, z, 0.28 * s, 2.1 * s, 0.28 * s, 0, red, 0.45, 0.04, psi);
         push(x, 2.2 * s, z, 1.8 * s, 0.22 * s, 0.4 * s, 0, gold, 0.35, 0.16, psi);
         push(x, 2.45 * s, z, 2.1 * s, 0.14 * s, 0.62 * s, 0, roof, 0.4, 0.05, psi);
         push(x - 0.95 * s, 2.58 * s, z, 0.22 * s, 0.16 * s, 0.22 * s, 0, gold, 0.3, 0.3, psi);
+        liveTag = 2;
         push(x, 1.4 * s, z, 0.12 * s, 0.16 * s, 0.12 * s, 1, [0.95, 0.22, 0.14], 0.2, 0.9, psi);
+        liveTag = 0;
       } else if (kind === "pearl-tower") {
         const glow = [0.55, 0.9, 1];
         push(x, 1.8 * s, z, 0.32 * s, 3.6 * s, 0.32 * s, 0, [0.15, 0.22, 0.4], 0.32, 0.12, psi);
@@ -4300,6 +4414,7 @@ export function createRenderer(canvas, hooks) {
         push(x + 0.22 * s, 1.4 * s, z, 0.34 * s, 0.28 * s, 0.34 * s, 1, [1, 0.8, 0.86], 0.28, 0.12, psi);
         push(x - 0.18 * s, 1.0 * s, z, 0.3 * s, 0.26 * s, 0.3 * s, 1, pink, 0.28, 0.1, psi);
       }
+      liveTag = savedLive;
     }
     // One oversized natural silhouette every eighteen chunks. A tree,
     // boulder, crystal, coral, or mushroom becomes the local hero shot;
@@ -4372,11 +4487,15 @@ export function createRenderer(canvas, hooks) {
         push(x - 0.55 * s, 1.15 * s, z, 0.22 * s, 2.3 * s, 0.22 * s, 0, wall, 0.4, glow * 0.3, psi);
         push(x + 0.55 * s, 1.15 * s, z, 0.22 * s, 2.3 * s, 0.22 * s, 0, wall, 0.4, glow * 0.3, psi);
         push(x, 2.15 * s, z, 1.45 * s, 0.12 * s, 0.16 * s, 0, roof, 0.35, glow * 0.5, psi);
+        liveTag = 2;
         push(x, 2.45 * s, z, 0.12 * s, 0.12 * s, 0.12 * s, 1, trim, 0.2, Math.max(glow, 0.45), psi);
+        liveTag = 0;
       } else if (face === "lantern") {
         push(x, 1.15 * s, z, 0.42 * s, 2.3 * s, 0.42 * s, 0, wall, 0.38, glow * 0.35, psi, 0, 0, 6);
+        liveTag = 2;
         push(x, 2.15 * s, z, 0.7 * s, 0.16 * s, 0.16 * s, 0, trim, 0.25, Math.max(0.55, glow), psi);
         push(x, 2.55 * s, z, 0.28 * s, 0.28 * s, 0.28 * s, 1, trim, 0.18, Math.max(0.7, glow), psi);
+        liveTag = 0;
       } else if (face === "wall") {
         push(x, 0.7 * s, z, 2.1 * s, 1.4 * s, 0.42 * s, 0, wall, 0.55, 0.02, psi);
         push(x - 0.7 * s, 1.5 * s, z, 0.28 * s, 0.28 * s, 0.42 * s, 0, roof, 0.5, 0.03, psi);
@@ -4436,6 +4555,18 @@ export function createRenderer(canvas, hooks) {
         const rare = style.mark && laneHash(cz * 0.07 + side * 8.2) > 0.84;
         if (rare) drawCityMark(at, style.mark, Math.min(1.25, scale + 0.15), pal);
         else drawFace(at, face, scale, look);
+        // A pennant on a short pole above every other building, fluttering in
+        // the wind (vertex mode 5). Decoration only, outside the lanes.
+        if (!rare && n < MAX - 12 && laneHash(cz * 0.23 + side * 5.7) > 0.35) {
+          const top = (face === "step" ? 3.3 : face === "lantern" ? 2.4 : face === "pier" ? 2.3 : face === "eave" ? 2.45 : 2.1) * scale;
+          const pole = onRoad(cz, lat - side * 0.2);
+          push(pole.x, top + 0.28 * scale, pole.z, 0.035, 0.62 * scale, 0.035, 0, style.roof, 0.4, 0.05, at.psi);
+          const flagAt = onRoad(cz, lat - side * (0.2 + 0.2 * scale));
+          const savedLive = liveTag;
+          liveTag = 4;
+          push(flagAt.x, top + 0.46 * scale, flagAt.z, 0.36 * scale, 0.2 * scale, 0.025, 0, style.trim, 0.35, 0.22, at.psi);
+          liveTag = savedLive;
+        }
       }
     }
     function tierParticleAmt(raw) {
@@ -4524,38 +4655,50 @@ export function createRenderer(canvas, hooks) {
             const h = 1.9 * scale;
             const dark = tint(pal.leaf, jitterK * 0.86);
             push(at.x, 0.3 * scale, at.z, 0.13 * scale, 0.6 * scale, 0.13 * scale, 2, body, 0.55, 0, at.psi);
+            liveTag = 1;
             push(at.x, 0.88 * scale, at.z, 0.9 * scale, 0.56 * scale, 0.9 * scale, 3, dark, 0.62, 0.02, at.psi);
             push(at.x + sway * 0.2, 1.38 * scale, at.z, 0.7 * scale, 0.52 * scale, 0.7 * scale, 3, tint(pal.leaf2, jitterK * 0.92), 0.6, 0.02, at.psi);
             push(at.x + sway * 0.35, h - 0.08 * scale, at.z, 0.46 * scale, 0.48 * scale, 0.46 * scale, 3, tint(pal.leaf, jitterK), 0.58, 0.03, at.psi);
+            liveTag = 0;
           } else if (prop.kind === "bush") {
+            liveTag = 1;
             push(at.x, 0.18 * scale, at.z, 0.6 * scale, 0.4 * scale, 0.52 * scale, 1, tint(pal.leaf, jitterK * 0.9), 0.72, 0.01, at.psi);
             push(at.x + 0.22 * scale, 0.3 * scale, at.z + 0.08 * scale, 0.38 * scale, 0.36 * scale, 0.36 * scale, 1, tint(pal.leaf, jitterK), 0.68, 0.02, at.psi);
             push(at.x - 0.2 * scale, 0.26 * scale, at.z - 0.06 * scale, 0.32 * scale, 0.3 * scale, 0.32 * scale, 1, tint(pal.leaf2, jitterK), 0.66, 0.02, at.psi);
+            liveTag = 0;
           } else if (prop.kind === "fern") {
+            liveTag = 1;
             const frond = tint(pal.leaf, jitterK);
             push(at.x, 0.12 * scale, at.z, 0.16 * scale, 0.24 * scale, 0.16 * scale, 1, body, 0.7, 0.01, at.psi);
             push(at.x, 0.62 * scale, at.z, 0.08 * scale, 1.0 * scale, 0.08 * scale, 2, frond, 0.58, 0.02, at.psi);
             push(at.x - 0.28 * scale, 0.5 * scale, at.z, 0.06 * scale, 0.7 * scale, 0.06 * scale, 3, tint(pal.leaf2, jitterK), 0.6, 0.02, at.psi - 0.5);
             push(at.x + 0.28 * scale, 0.5 * scale, at.z, 0.06 * scale, 0.7 * scale, 0.06 * scale, 3, tint(pal.leaf2, jitterK), 0.6, 0.02, at.psi + 0.5);
             push(at.x, 0.42 * scale, at.z + 0.26 * scale, 0.06 * scale, 0.6 * scale, 0.06 * scale, 3, frond, 0.62, 0.02, at.psi);
+            liveTag = 0;
           } else if (prop.kind === "mushroom") {
+            liveTag = 3;
             const cap = tint(pal.flower, jitterK);
             push(at.x, 0.28 * scale, at.z, 0.16 * scale, 0.56 * scale, 0.16 * scale, 2, [0.94, 0.88, 0.76], 0.6, 0.02, at.psi);
             push(at.x, 0.62 * scale, at.z, 0.66 * scale, 0.3 * scale, 0.66 * scale, 1, cap, 0.42, 0.12, at.psi);
             push(at.x - 0.18 * scale, 0.7 * scale, at.z + 0.08 * scale, 0.12 * scale, 0.1 * scale, 0.12 * scale, 1, [1, 0.96, 0.86], 0.3, 0.28, at.psi);
             push(at.x + 0.16 * scale, 0.68 * scale, at.z - 0.1 * scale, 0.1 * scale, 0.09 * scale, 0.1 * scale, 1, [1, 0.96, 0.86], 0.3, 0.28, at.psi);
+            liveTag = 0;
           } else if (prop.kind === "cactus") {
+            liveTag = 1;
             const green = tint([0.22, 0.56, 0.3], jitterK);
             push(at.x, 0.65 * scale, at.z, 0.22 * scale, 1.3 * scale, 0.22 * scale, 2, green, 0.58, 0.02, at.psi);
             push(at.x - 0.3 * scale, 0.82 * scale, at.z, 0.13 * scale, 0.5 * scale, 0.13 * scale, 2, green, 0.58, 0.02, at.psi);
             push(at.x + 0.3 * scale, 0.95 * scale, at.z, 0.13 * scale, 0.55 * scale, 0.13 * scale, 2, green, 0.58, 0.02, at.psi);
             push(at.x, 1.34 * scale, at.z, 0.13 * scale, 0.13 * scale, 0.13 * scale, 1, tint(pal.flower2, jitterK), 0.3, 0.4, at.psi);
+            liveTag = 0;
           } else if (prop.kind === "reed") {
+            liveTag = 1;
             const stem = tint(pal.leaf, jitterK);
             push(at.x - 0.16 * scale, 0.65 * scale, at.z, 0.045 * scale, 1.3 * scale, 0.045 * scale, 2, stem, 0.55, 0.02, at.psi);
             push(at.x, 0.8 * scale, at.z, 0.045 * scale, 1.6 * scale, 0.045 * scale, 2, tint(pal.leaf2, jitterK), 0.55, 0.02, at.psi);
             push(at.x + 0.17 * scale, 0.62 * scale, at.z, 0.045 * scale, 1.24 * scale, 0.045 * scale, 2, stem, 0.55, 0.02, at.psi);
             push(at.x + 0.02 * scale, 1.52 * scale, at.z, 0.09 * scale, 0.28 * scale, 0.09 * scale, 3, tint(pal.flower2, jitterK), 0.45, 0.05, at.psi);
+            liveTag = 0;
           } else if (prop.kind === "tower") {
             const h = 2.1 * scale;
             push(at.x, h * 0.42, at.z, 0.55 * scale, h * 0.84, 0.46 * scale, 0, body, 0.45, 0.04, at.psi, 0.15, 0.05, 0);
@@ -4571,27 +4714,34 @@ export function createRenderer(canvas, hooks) {
             push(right.x, h * 0.45, right.z, 0.16 * scale, h * 0.9, 0.16 * scale, 0, body, 0.4, 0.05, right.psi);
             push(mid.x, h * 0.92, mid.z, span, 0.16 * scale, 0.18 * scale, 0, glow, 0.25, 0.55, mid.psi);
           } else if (prop.kind === "crystal") {
+            liveTag = 2;
             const h = 1.6 * scale;
             const ice = mix3(pal.sky, [0.8, 0.95, 1], 0.45);
             push(at.x, h * 0.45, at.z, 0.28 * scale, h, 0.28 * scale, 2, ice, 0.15, 0.55, at.psi);
             push(at.x, h * 0.2, at.z, 0.5 * scale, 0.35 * scale, 0.5 * scale, 2, mix3(ice, pal.flower2, 0.3), 0.18, 0.35, at.psi);
+            liveTag = 0;
           } else if (prop.kind === "rock") {
             const rock = mix3(pal.soil, [0.15, 0.08, 0.06], 0.25);
             push(at.x, 0.28 * scale, at.z, 0.85 * scale, 0.48 * scale, 0.7 * scale, 1, rock, 0.75, 0.04, at.psi);
             push(at.x + sway, 0.52 * scale, at.z, 0.48 * scale, 0.36 * scale, 0.42 * scale, 1, mix3(rock, glow, 0.25), 0.6, 0.12, at.psi);
           } else if (prop.kind === "coral") {
+            liveTag = 1;
             const coral = mix3(pal.flower, [1, 0.45, 0.55], 0.4);
             push(at.x, 0.35 * scale, at.z, 0.22 * scale, 0.7 * scale, 0.22 * scale, 0, pal.trunk, 0.6, 0.02, at.psi);
             push(at.x, 0.85 * scale, at.z, 0.55 * scale, 0.55 * scale, 0.55 * scale, 1, coral, 0.35, 0.2, at.psi);
             push(at.x + 0.2 * scale, 1.15 * scale, at.z, 0.32 * scale, 0.32 * scale, 0.32 * scale, 1, pal.flower2, 0.3, 0.35, at.psi);
+            liveTag = 0;
           } else if (prop.kind === "ring") {
+            liveTag = 2;
             const y = 1.55 * scale;
             const ring = mix3(pal.flower2, [1, 1, 1], 0.2);
             push(at.x, y, at.z, 0.95 * scale, 0.08 * scale, 0.95 * scale, 1, ring, 0.2, 0.65, at.psi);
             push(at.x, y, at.z, 0.28 * scale, 0.28 * scale, 0.28 * scale, 1, glow, 0.2, 0.8, at.psi);
+            liveTag = 0;
           } else {
             drawCityMark(at, prop.kind, scale, pal);
           }
+          liveTag = 0;
         }
       }
       const propN = n - propStartN;
@@ -5468,6 +5618,22 @@ export function createRenderer(canvas, hooks) {
       });
     }
 
+    // A small flock crossing the far sky, wings beating on offset clocks.
+    if (!reduced && n < MAX - 16) {
+      const flockT = tTime * 0.9;
+      for (let i = 0; i < 4; i++) {
+        const span = 26;
+        const fx = ((flockT * 1.6 + i * 2.3) % span) - span * 0.5;
+        const at = onRoad(pz + 30 + i * 1.7, fx + 2.5);
+        const fy = 5.6 + Math.sin(flockT * 0.7 + i) * 0.25 + (i % 2) * 0.3;
+        const flap = Math.sin(tTime * 9 + i * 1.3) * 0.12;
+        const ink = mix3(pal.fog || [0.6, 0.6, 0.6], [0.12, 0.1, 0.14], 0.7);
+        push(at.x, fy, at.z, 0.16, 0.08, 0.22, 1, ink, 0.6, 0.02, at.psi);
+        push(at.x - 0.2, fy + 0.04 + flap, at.z, 0.3, 0.025, 0.12, 0, ink, 0.6, 0.02, at.psi + 0.3);
+        push(at.x + 0.2, fy + 0.04 + flap, at.z, 0.3, 0.025, 0.12, 0, ink, 0.6, 0.02, at.psi - 0.3);
+      }
+    }
+
     // Spoken sun, moon and plane sit in the view. The camera looks slightly
     // down, so these heights stay inside the frame instead of above it.
     const skyNow = visibleSky(st.props, st.sunHide);
@@ -5985,6 +6151,12 @@ export function createRenderer(canvas, hooks) {
       gl.useProgram(depthProg);
       gl.uniformMatrix4fv(depthLoc.proj, false, lightProj);
       gl.uniformMatrix4fv(depthLoc.view, false, lightView);
+      if (depthLoc.liveT === undefined) {
+        depthLoc.liveT = gl.getUniformLocation(depthProg, "uLiveT");
+        depthLoc.liveHero = gl.getUniformLocation(depthProg, "uLiveHero");
+      }
+      if (depthLoc.liveT) gl.uniform1f(depthLoc.liveT, st.reduced ? 0 : (st.time || 0));
+      if (depthLoc.liveHero) gl.uniform3f(depthLoc.liveHero, feet ? feet.x : 0, 0, feet ? feet.z : 0);
       gl.drawArraysInstanced(gl.TRIANGLES, 0, 36, castN);
       gl.disable(gl.POLYGON_OFFSET_FILL);
       gl.colorMask(true, true, true, true);
@@ -6014,6 +6186,8 @@ export function createRenderer(canvas, hooks) {
       gl.uniform3fv(locs.soil, pal.soil);
       gl.uniform1f(locs.mtime, st.time || 0);
       if (locs.mpaint) gl.uniform4f(locs.mpaint, paintMix[0], paintMix[1], paintMix[2], paintMix[3]);
+      if (locs.liveT) gl.uniform1f(locs.liveT, st.reduced ? 0 : (st.time || 0));
+      if (locs.liveHero) gl.uniform3f(locs.liveHero, feet ? feet.x : 0, 0, feet ? feet.z : 0);
       if (locs.shadowOn) {
         gl.activeTexture(gl.TEXTURE0);
         gl.bindTexture(gl.TEXTURE_2D, post && post.shadowTex());
