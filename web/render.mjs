@@ -1711,6 +1711,24 @@ export function setPaintMix(next) {
   return paintMix.slice();
 }
 export function paintMixNow() { return paintMix.slice(); }
+export const PAINT_BG_STYLES = ["default", "vangogh", "picasso", "davinci", "raphael"];
+const PAINT_BG_INDEX = { default: 0, "": 0, vangogh: 1, picasso: 2, davinci: 3, raphael: 4 };
+let paintBgName = "";
+let paintBgId = 0;
+let paintBgBlend = 0;
+export function setPaintBg(style) {
+  const s = typeof style === "string" ? style.trim().toLowerCase() : "";
+  const id = PAINT_BG_INDEX[s] ?? 0;
+  const canon = id === 0 ? "" : PAINT_BG_STYLES[id];
+  if (canon !== paintBgName) {
+    paintBgName = canon;
+    paintBgId = id;
+    if (id === 0) paintBgBlend = 0;
+    else paintBgBlend = Math.min(paintBgBlend, 0.15);
+  }
+  return paintBgName;
+}
+export function paintBgNow() { return paintBgName; }
 
 const SKY_FS = `#version 300 es
 precision highp float;
@@ -1723,6 +1741,8 @@ uniform vec3 uNebula;
 uniform float uFlash;
 uniform vec3 uFar;
 uniform vec4 uPaint;
+uniform int uPaintBg;
+uniform float uPaintBgMix;
 out vec4 o;
 void main() {
   vec2 uv = gl_FragCoord.xy / uRes;
@@ -1956,6 +1976,150 @@ void main() {
   vec3 coolHue = mix(c, vec3(luma * 0.62, luma * 0.88, luma * 1.38), 0.72);
   vec3 harmony = mix(coolHue, warmHue, sunSide);
   c = mix(c, harmony, hillBand * daySky * 0.95 * max(hillW, wC / wSum) * clamp(uPaint.w, 0.0, 1.0));
+
+  // ---- Famous Painting Backdrops (Van Gogh / Picasso / Da Vinci / Raphael) ----
+  if (uPaintBg > 0 && uPaintBgMix > 0.001) {
+    vec3 art = c;
+    float pxA = x * aspect;
+    if (uPaintBg == 1) {
+      // Van Gogh: Starry Night — swirling cobalt sky, glowing crescent moon,
+      // concentric halo stars, impasto strokes & dark flaming cypress silhouette.
+      vec3 nightDeep = vec3(0.05, 0.11, 0.29);
+      vec3 nightMid  = vec3(0.11, 0.27, 0.56);
+      vec3 nightCyan = vec3(0.22, 0.48, 0.72);
+      vec3 goldCore  = vec3(1.00, 0.88, 0.42);
+      vec3 goldHalo  = vec3(0.95, 0.74, 0.26);
+      float skyGrad = smoothstep(0.28, 0.92, uv.y);
+      art = mix(nightCyan * 0.85, nightDeep, skyGrad);
+      // Multi-vortex turbulent swirl flow
+      vec2 sp = vec2(x * 3.2 + parallax * 0.35, uv.y * 3.2);
+      float swirl1 = sin(sp.x * 2.4 + cos(sp.y * 3.1 + uTime * 0.35) * 1.8 - uTime * 0.22);
+      float swirl2 = cos(sp.y * 4.2 + sin(sp.x * 2.8 - uTime * 0.28) * 1.6);
+      float vBand = smoothstep(-0.2, 0.85, 0.5 + 0.5 * sin((swirl1 + swirl2) * 3.2));
+      float dash = smoothstep(0.25, 0.85, abs(sin((sp.x * 9.5 + swirl1 * 3.4) * 2.0)));
+      art = mix(art, nightMid, vBand * 0.55);
+      art = mix(art, nightCyan, dash * vBand * 0.38 * smoothstep(0.32, 0.65, uv.y));
+      // Glowing swirling stars with concentric halo rings
+      for (int si = 0; si < 5; si++) {
+        float fi = float(si);
+        vec2 sc = vec2(fract(0.16 + fi * 0.19 - parallax * 0.03), 0.56 + 0.26 * fract(sin(fi * 41.3) * 19.7));
+        vec2 d = vec2((uv.x - sc.x) * aspect, uv.y - sc.y);
+        float r = length(d);
+        float ang = atan(d.y, d.x);
+        float ring = smoothstep(0.11, 0.015, r) * (0.55 + 0.45 * sin(r * 95.0 - uTime * 1.6 + ang * 2.0));
+        float core = smoothstep(0.022, 0.004, r);
+        art = mix(art, goldHalo, ring * 0.58);
+        art = mix(art, goldCore, core * 0.95);
+      }
+      // Iconic golden crescent moon (upper right)
+      vec2 mc = vec2(0.80, 0.78);
+      vec2 md = vec2((uv.x - mc.x) * aspect, uv.y - mc.y);
+      float mr = length(md);
+      float moonHalo = smoothstep(0.18, 0.03, mr) * (0.65 + 0.35 * sin(mr * 60.0 - uTime * 1.2));
+      float moonDisc = smoothstep(0.062, 0.052, mr);
+      float moonCut  = smoothstep(0.054, 0.044, length(md - vec2(0.024, 0.016)));
+      art = mix(art, goldHalo, moonHalo * 0.62);
+      art = mix(art, goldCore, clamp(moonDisc - moonCut * 0.85, 0.0, 1.0));
+      // Moonlit rolling hills & dark cypress spires on far edges
+      float vgHill = 0.33 + 0.055 * sin(x * 3.1 + parallax * 0.7) + 0.025 * cos(x * 7.4);
+      if (uv.y < vgHill) {
+        art = mix(vec3(0.04, 0.08, 0.19), vec3(0.09, 0.17, 0.33), smoothstep(0.24, vgHill, uv.y));
+      }
+      float cyX = abs(uv.x - 0.11);
+      float cyTop = 0.76 - cyX * 5.8 + 0.025 * sin(uv.y * 28.0 + uTime * 0.8);
+      if (uv.y < cyTop && cyX < 0.095) {
+        art = mix(art, vec3(0.03, 0.06, 0.09), smoothstep(0.095, 0.03, cyX) * 0.92);
+      }
+    } else if (uPaintBg == 2) {
+      // Picasso: Cubist Collage — bold multi-perspective angular facets,
+      // vivid cobalt / terracotta / ochre / cream planes with charcoal seams.
+      vec2 cp = vec2(x * 4.8 + parallax * 0.35, uv.y * 4.8);
+      // Skewed triangular facet grid
+      vec2 sk = vec2(cp.x + cp.y * 0.42, cp.y * 1.15 - cp.x * 0.18);
+      vec2 gi = floor(sk);
+      vec2 gf = fract(sk);
+      float diag = step(1.0, gf.x + gf.y);
+      float id = fract(sin(dot(gi + vec2(diag * 1.7, diag * 3.1), vec2(37.1, 91.7))) * 43758.5);
+      vec3 p0 = vec3(0.14, 0.33, 0.64); // cobalt blue
+      vec3 p1 = vec3(0.84, 0.41, 0.22); // terracotta ochre
+      vec3 p2 = vec3(0.95, 0.77, 0.26); // cadmium yellow
+      vec3 p3 = vec3(0.92, 0.87, 0.76); // warm parchment
+      vec3 p4 = vec3(0.24, 0.56, 0.58); // cubist teal
+      vec3 facetCol = id < 0.22 ? p0 : (id < 0.44 ? p1 : (id < 0.66 ? p2 : (id < 0.84 ? p3 : p4)));
+      // Second overlapping geometric plane layer for multi-perspective depth
+      float pTilt = sin(x * 2.7 + uv.y * 3.4 + 0.5);
+      facetCol = mix(facetCol, facetCol * (0.82 + 0.28 * step(0.0, pTilt)), 0.45);
+      float seam = min(min(gf.x, 1.0 - gf.x), min(min(gf.y, 1.0 - gf.y), abs(gf.x + gf.y - 1.0)));
+      float ink = 1.0 - smoothstep(0.012, 0.036, seam);
+      art = mix(facetCol, vec3(0.10, 0.10, 0.12), ink * 0.72);
+      // Angular cubist skyline ridges along the horizon
+      float cRidge = 0.34 + 0.10 * abs(fract(x * 1.8 + parallax * 0.25) - 0.5) * 2.0;
+      if (uv.y < cRidge) {
+        art = mix(art, mix(p0, p1, step(0.5, id)) * 0.65, 0.65);
+      }
+    } else if (uPaintBg == 3) {
+      // Da Vinci: Renaissance Sfumato — warm golden-ochre sky, misty blue-grey
+      // layered Tuscan/Dolomite peaks, and classical stone aqueduct silhouette.
+      vec3 dvTop = vec3(0.45, 0.54, 0.58);
+      vec3 dvMid = vec3(0.76, 0.69, 0.52);
+      vec3 dvHor = vec3(0.89, 0.79, 0.58);
+      art = mix(dvHor, mix(dvMid, dvTop, smoothstep(0.48, 0.95, uv.y)), smoothstep(0.28, 0.72, uv.y));
+      // Soft sfumato chiaroscuro glow
+      float glow = smoothstep(0.75, 0.05, length(vec2((uv.x - 0.52) * aspect, uv.y - 0.66)));
+      art = mix(art, vec3(0.96, 0.87, 0.66), glow * 0.32);
+      // Far atmospheric blue-grey crags (Leonardo aerial perspective)
+      float mFar = 0.44 + 0.13 * abs(sin(x * 2.1 + parallax * 0.25)) + 0.05 * sin(x * 5.3 + 1.1);
+      if (uv.y < mFar) {
+        float sf = smoothstep(mFar, mFar - 0.07, uv.y);
+        art = mix(art, vec3(0.43, 0.51, 0.55), sf * 0.62);
+      }
+      // Mid warm-umber Tuscan hills
+      float mMid = 0.37 + 0.08 * abs(sin(x * 1.5 + 1.9 + parallax * 0.45)) + 0.03 * cos(x * 4.2);
+      if (uv.y < mMid) {
+        float sf2 = smoothstep(mMid, mMid - 0.05, uv.y);
+        art = mix(art, vec3(0.36, 0.33, 0.26), sf2 * 0.76);
+      }
+      // Delicate Renaissance arched bridge silhouette on horizon
+      float brTop = 0.355;
+      float archU = fract(x * 4.5 + parallax * 0.4);
+      float archCut = 0.315 + 0.032 * sqrt(max(0.0, 1.0 - pow((archU - 0.5) * 2.4, 2.0)));
+      if (uv.y < brTop && uv.y > archCut && uv.y > 0.31) {
+        art = mix(art, vec3(0.28, 0.24, 0.19), 0.72);
+      }
+    } else if (uPaintBg == 4) {
+      // Raphael: School of Athens — symmetrical classical perspective arches,
+      // sunlit azure sky through central dome, warm travertine marble & gold light.
+      vec3 raTop = vec3(0.26, 0.52, 0.84);
+      vec3 raHor = vec3(0.95, 0.87, 0.70);
+      art = mix(raHor, raTop, smoothstep(0.30, 0.90, uv.y));
+      // Warm central vanishing radiance
+      vec2 vc = vec2((uv.x - 0.5) * aspect, uv.y - 0.48);
+      float rad = length(vc);
+      art = mix(art, vec3(1.0, 0.93, 0.74), smoothstep(0.55, 0.04, rad) * 0.42);
+      // Symmetrical classical barrel-vault coffered arches framing the sky
+      vec3 marbleLight = vec3(0.91, 0.84, 0.72);
+      vec3 marbleShade = vec3(0.68, 0.58, 0.46);
+      vec3 goldTrim    = vec3(0.94, 0.78, 0.42);
+      float ax = abs(uv.x - 0.5) * aspect;
+      float ay = uv.y - 0.34;
+      float archR = length(vec2(ax, max(ay, 0.0)));
+      // Outer grand arch & inner perspective arch
+      float inOuter = smoothstep(0.52, 0.56, archR) * step(0.31, uv.y);
+      float innerRing = smoothstep(0.028, 0.008, abs(archR - 0.36)) * step(0.34, uv.y);
+      float outerRing = smoothstep(0.022, 0.006, abs(archR - 0.54)) * step(0.34, uv.y);
+      float coffer = 0.5 + 0.5 * sin(atan(max(ay, 0.001), ax) * 16.0) * sin(archR * 36.0);
+      vec3 vaultCol = mix(marbleShade, marbleLight, 0.55 + 0.35 * coffer);
+      art = mix(art, vaultCol, inOuter * 0.68);
+      art = mix(art, goldTrim, clamp(innerRing + outerRing, 0.0, 1.0) * 0.75);
+      // Distant classical colonnade silhouette at horizon
+      float colBar = step(0.31, uv.y) * step(uv.y, 0.39) * step(0.42, abs(uv.x - 0.5) * 2.0);
+      float pillar = step(0.55, fract(uv.x * 26.0));
+      art = mix(art, marbleShade * 0.85, colBar * pillar * 0.58);
+    }
+    // Keep foreground road readability while showing the full painting in sky/horizon
+    float artAmt = clamp(uPaintBgMix, 0.0, 1.0) * mix(0.72, 0.92, smoothstep(0.28, 0.55, uv.y));
+    c = mix(c, art, artAmt);
+  }
 
   // Highlight shoulder only. Below 0.9 the sky is unchanged, so the blue
   // stays blue; the sun core rolls toward white instead of clipping flat.
@@ -2881,6 +3045,8 @@ export function createRenderer(canvas, hooks) {
       flash: gl.getUniformLocation(prog, "uFlash"),
       far: gl.getUniformLocation(prog, "uFar"),
       paint: gl.getUniformLocation(prog, "uPaint"),
+      paintBg: gl.getUniformLocation(prog, "uPaintBg"),
+      paintBgMix: gl.getUniformLocation(prog, "uPaintBgMix"),
       skyAnim: gl.getUniformLocation(prog, "uSkyAnim"),
     };
   }
@@ -4184,6 +4350,10 @@ export function createRenderer(canvas, hooks) {
       const far = pal.far || FAR_HILLS;
       gl.uniform3f(locs.far, far[0], far[1], far[2]);
       if (locs.paint) gl.uniform4f(locs.paint, paintMix[0], paintMix[1], paintMix[2], paintMix[3]);
+    if (paintBgId > 0) paintBgBlend = reduced ? 1 : Math.min(1, paintBgBlend + Math.min(0.06, dt * 2.8));
+    else paintBgBlend = reduced ? 0 : Math.max(0, paintBgBlend - Math.min(0.08, dt * 3.5));
+    if (locs.paintBg) gl.uniform1i(locs.paintBg, paintBgId);
+    if (locs.paintBgMix) gl.uniform1f(locs.paintBgMix, paintBgBlend);
       const highPic = usePost && activeProfile.tier === "high" && highReady;
       gl.uniform1f(locs.flash, highPic ? 0 : (worldFlash || 0));
       if (locs.skyAnim) gl.uniform1f(locs.skyAnim, usePost && !reduced ? (activeProfile.sky || 0) : 0);
@@ -5094,6 +5264,29 @@ export function createRenderer(canvas, hooks) {
           push(drum.x, drumH * 0.5, drum.z, drumW, drumH, drumW, 3, [0.86, 0.22, 0.32], 0.38, 0.12 + alert * 0.4, drum.psi);
           push(drum.x, topCue.y, drum.z, drumW * 1.14, topCue.thick, drumW * 1.14, 3, [1, 0.86, 0.32], 0.25, 0.34 + cueGlow, drum.psi);
         }
+      } else if (look === 5) {
+        // Low neon laser tripwire with metallic emitter posts.
+        const pulse = reduced ? 0.85 : 0.75 + 0.25 * Math.sin((st.time || 0) * 14);
+        const halfS = (wide ? span * 0.46 : 0.56 * sc);
+        for (const side of [-1, 1]) {
+          const post = onRoad(zc, lat0 + side * halfS);
+          push(post.x, hh * 0.52, post.z, 0.18, hh * 1.04, 0.18, 3, [0.18, 0.22, 0.28], 0.25, 0.18, post.psi);
+          push(post.x, topCue.y, post.z, 0.22, 0.12, 0.22, 1, [1.0, 0.18, 0.48], 0.12, 0.95 * pulse, post.psi);
+        }
+        push(bar.x, Math.max(0.14, hh * 0.52), bar.z, halfS * 2, 0.08, 0.08, 0, [1.0, 0.16, 0.52], 0.08, 0.98 * pulse + alert * 0.4, bar.psi);
+        push(bar.x, topCue.y, bar.z, halfS * 2, topCue.thick, 0.10, 0, [0.35, 0.96, 1.0], 0.08, 0.92 + cueGlow, bar.psi);
+      } else if (look === 6) {
+        // Spinning mechanical saw blade(s) on a steel rail.
+        const blades = wide ? [-1.75, 0, 1.75] : [lat0];
+        const r = Math.min(0.46, Math.max(0.28, hh * 0.85));
+        const ang = reduced ? 0 : (st.time || 0) * 10;
+        push(bar.x, 0.08, bar.z, wide ? span * 0.92 : 1.15 * sc, 0.12, 0.18, 0, [0.24, 0.26, 0.30], 0.35, 0.08, bar.psi);
+        for (let i = 0; i < blades.length; i++) {
+          const bAt = onRoad(zc, blades[i]);
+          push(bAt.x, hh * 0.54, bAt.z, r * 1.15, hh * 0.92, 0.12, 1, [0.84, 0.88, 0.94], 0.18, 0.32 + alert * 0.5, bAt.psi + Math.sin(ang + i) * 0.12);
+          push(bAt.x, hh * 0.54, bAt.z, r * 0.42, r * 0.42, 0.18, 1, [0.98, 0.24, 0.22], 0.2, 0.72 + cueGlow, bAt.psi);
+        }
+        push(bar.x, topCue.y, bar.z, wide ? span * 0.9 : 1.18 * sc, topCue.thick, 0.12, 0, [1.0, 0.62, 0.22], 0.2, 0.65 + cueGlow, bar.psi);
       } else {
         const coreH = Math.max(0.14, hh - topCue.thick);
         push(bar.x, coreH * 0.5, bar.z, wide ? span : 1.22 * sc, coreH, thick * sc * 0.88, 0, pal.hurdle, 0.38, 0.42 + cueGlow, bar.psi);
@@ -5192,6 +5385,19 @@ export function createRenderer(canvas, hooks) {
         const b = onRoad(zc + 0.05, 0);
         gateBar(a.x, gy, a.z, span * 0.98, barH * sc * 0.7, solid * 0.72, [0.95, 0.42, 0.55], 0.3, 0.22 + cueGlow, a.psi);
         gateBar(b.x, gy, b.z, span, barH * sc * 0.42, solid * 0.55, [0.98, 0.82, 0.55], 0.28, 0.18 + alert * 0.3, b.psi);
+      } else if (look === 5) {
+        // High twin-pylon laser gate (slide under!).
+        const pulse = reduced ? 0.9 : 0.78 + 0.22 * Math.sin((st.time || 0) * 16);
+        gateBar(gate.x, gy + barH * sc * 0.28, gate.z, span, barH * sc * 0.42, solid * 0.88, [0.16, 0.18, 0.24], 0.3, 0.18, gate.psi);
+        gateBar(gate.x, gy - barH * sc * 0.18, gate.z, span * 0.98, Math.max(0.07, barH * sc * 0.28), solid * 0.42, [1.0, 0.14, 0.38], 0.06, 1.0 * pulse + cueGlow, gate.psi);
+        gateBar(gate.x, gy + barH * sc * 0.08, gate.z, span * 0.96, 0.06, solid * 0.35, [1.0, 0.65, 0.82], 0.06, 0.95 * pulse, gate.psi);
+      } else if (look === 6) {
+        // Swinging pendulum overhead arch (slide under!).
+        gateBar(gate.x, gy + barH * sc * 0.18, gate.z, span, barH * sc * 0.68, solid * 0.86, [0.36, 0.30, 0.24], 0.4, 0.14 + alert * 0.3, gate.psi);
+        const swing = reduced ? 0 : Math.sin((st.time || 0) * 3.6 + zc * 0.3) * 1.45;
+        const pAt = onRoad(zc, swing);
+        push(pAt.x, gy + 0.38, pAt.z, 0.14, 0.78, 0.14, 3, [0.78, 0.64, 0.34], 0.25, 0.28, pAt.psi);
+        push(pAt.x, gy - 0.02, pAt.z, 0.52, 0.22, 0.22, 1, [1.0, 0.48, 0.16], 0.18, 0.78 + cueGlow, pAt.psi);
       } else {
         gateBar(gate.x, gy, gate.z, span, barH * sc, solid, pal.gate, 0.28, 0.72 + cueGlow, gate.psi);
       }
@@ -5413,6 +5619,19 @@ export function createRenderer(canvas, hooks) {
         }
         const bloom = onRoad(zc, lat + 0.05);
         push(bloom.x, 1.5 * sc, bloom.z, 0.2 * sc, 0.2 * sc, 0.2 * sc, 1, pal.flower, 0.28, 0.48 + alert * 0.35, bloom.psi);
+      } else if (look === 5) {
+        // Cracked falling-rock boulder monolith with glowing impact warning ring.
+        push(here.x, 0.10 * sc, here.z, 1.18 * sc, 0.06 * sc, 1.18 * sc, 3, [1.0, 0.46, 0.14], 0.2, 0.72 + cueGlow, yaw);
+        push(here.x, 0.66 * sc, here.z, 0.96 * sc, 1.12 * sc, 0.92 * sc, 1, [0.42, 0.39, 0.37], 0.68, 0.08 + alert * 0.3, yaw);
+        push(here.x, 1.18 * sc, here.z, 0.68 * sc, 0.56 * sc, 0.66 * sc, 1, [0.54, 0.48, 0.44], 0.62, 0.12 + alert * 0.3, yaw);
+        push(here.x, 0.78 * sc, here.z, 1.02 * sc, 0.10 * sc, 0.24 * sc, 0, [1.0, 0.52, 0.16], 0.16, 0.85 + cueGlow, yaw + 0.35);
+      } else if (look === 6) {
+        // Armored yellow-and-charcoal hazard barricade with pulsing red beacon.
+        const pulse = reduced ? 0.85 : 0.65 + 0.35 * Math.sin((st.time || 0) * 12);
+        push(here.x, 0.68 * sc, here.z, 1.02 * sc, 1.24 * sc, 0.78 * sc, 0, [0.18, 0.20, 0.24], 0.38, 0.10 + alert * 0.25, yaw);
+        push(here.x, 0.44 * sc, here.z, 1.06 * sc, 0.18 * sc, 0.82 * sc, 0, [1.0, 0.80, 0.14], 0.24, 0.52 + cueGlow, yaw);
+        push(here.x, 0.92 * sc, here.z, 1.06 * sc, 0.18 * sc, 0.82 * sc, 0, [1.0, 0.80, 0.14], 0.24, 0.52 + cueGlow, yaw);
+        push(here.x, 1.42 * sc, here.z, 0.24 * sc, 0.22 * sc, 0.24 * sc, 1, [1.0, 0.18, 0.22], 0.12, 0.96 * pulse, yaw);
       } else {
         const pot = 0.94 * sc;
         push(here.x, 0.52 * sc, here.z, pot, 0.86 * sc, pot, 3, pal.pot, 0.36, 0.46 + cueGlow, yaw);
@@ -5584,6 +5803,15 @@ export function createRenderer(canvas, hooks) {
           push(here.x, fy, here.z, 0.58 * sc, 0.08 * sc, 0.28 * sc, 0, [0.42, 0.75, 0.32], 0.45, 0.12, yaw);
         } else if (vis === 4) {
           push(here.x, fy, here.z, 0.36 * sc, 0.36 * sc, 0.36 * sc, 1, [1, 0.45, 0.55], 0.25, 0.2, yaw);
+        } else if (vis === 5) {
+          // Approaching cyber patrol drone with glowing red scanner eye.
+          push(here.x, fy, here.z, 0.58 * sc, 0.20 * sc, 0.42 * sc, 0, [0.18, 0.22, 0.30], 0.28, 0.25, yaw);
+          push(here.x, fy, here.z, 0.94 * sc, 0.06 * sc, 0.18 * sc, 0, [0.32, 0.88, 1.0], 0.12, 0.85, yaw);
+          push(here.x, fy + 0.04 * sc, here.z, 0.20 * sc, 0.16 * sc, 0.22 * sc, 1, [1.0, 0.18, 0.28], 0.08, 0.98, yaw);
+        } else if (vis === 6) {
+          // Blazing falling meteor core.
+          push(here.x, fy, here.z, 0.44 * sc, 0.44 * sc, 0.44 * sc, 1, [0.36, 0.24, 0.22], 0.55, 0.35, yaw);
+          push(here.x, fy, here.z, 0.34 * sc, 0.34 * sc, 0.56 * sc, 1, [1.0, 0.46, 0.12], 0.12, 0.95, yaw);
         } else {
           push(here.x, fy, here.z, 0.64 * sc, 0.06 * sc, 0.22 * sc, 0, [0.94, 0.97, 1], 0.3, 0.18, yaw);
           push(here.x, fy, here.z, 0.16 * sc, 0.08 * sc, 0.48 * sc, 0, [0.45, 0.72, 0.95], 0.28, 0.12, yaw);

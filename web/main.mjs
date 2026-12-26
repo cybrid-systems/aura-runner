@@ -12,7 +12,7 @@ import { COMBO_HEART, HEART_IFRAME, HEARTS_MAX, heartsBlank, heartsHit, heartsRe
 import { raceGate, raceRead } from "./race.mjs";
 import { GRADE_CITY, activeGrade, forceGrade, setActiveGrade } from "./grade.mjs";
 import { activeDress, setActiveDress } from "./dress.mjs";
-import { acceptSpec, createRenderer, setPaintMix, takeVenue } from "./render.mjs";
+import { acceptSpec, createRenderer, setPaintBg, setPaintMix, takeVenue } from "./render.mjs";
 import { createFallback } from "./fallback.mjs";
 import { readQualityMode, writeQualityMode } from "./quality.mjs";
 import { createInput } from "./input.mjs";
@@ -986,16 +986,21 @@ function paintHeroPicker() {
   }
 }
 
-function showSaid(text) {
+function showSaid(text, verdict = "") {
   const clean = String(text || "").trim();
   if (!clean || !saidEl) return;
-  if (saidRows[0] === clean) return;
+  if (!verdict && saidRows[0] === clean) return;
   saidRows.unshift(clean);
   if (saidRows.length > 6) saidRows.pop();
-  const line = saidLine(LANG, clean);
+  const line = verdict ? clean : saidLine(LANG, clean);
   const body = document.getElementById("said-body");
   const kicker = document.getElementById("said-kicker");
-  if (kicker) kicker.textContent = "";
+  if (kicker) {
+    if (verdict === "KEEP") kicker.textContent = LANG === "zh" ? "已响应 · " : "Applied · ";
+    else if (verdict === "ROLLBACK") kicker.textContent = LANG === "zh" ? "提示 · " : "Note · ";
+    else if (verdict === "ASK") kicker.textContent = LANG === "zh" ? "收到 · " : "Heard · ";
+    else kicker.textContent = "";
+  }
   if (!line) {
     saidEl.hidden = true;
     if (body) body.textContent = "";
@@ -1004,12 +1009,12 @@ function showSaid(text) {
   }
   if (body) body.textContent = line;
   else saidEl.textContent = line;
-  saidEl.dataset.verdict = "";
+  saidEl.dataset.verdict = verdict || "";
   saidEl.hidden = false;
   clearTimeout(showSaid._t);
   showSaid._t = setTimeout(() => {
     if (document.documentElement.dataset.wish !== "live" && saidEl) saidEl.hidden = true;
-  }, 3200);
+  }, verdict === "KEEP" ? 4600 : 3400);
 }
 
 function showCue(text) {
@@ -1059,8 +1064,14 @@ function remember(msg) {
   // The corner keeps a sentence worth reading. Status ("about to
   // change", "still thinking") stays quiet. A marked note names an
   // internal arm; the picture and the short thing line are the feedback.
-  if (msg.ask) showSaid(cue);
-  else if (!msg.mark) showCue(cue);
+  const isVoiceResp = msg.arm === "wish" || msg.arm === "paint" || msg.arm === "voice";
+  if (msg.ask || isVoiceResp) {
+    const v = msg.kind === "KEEP" ? "KEEP" : (msg.kind === "ROLLBACK" ? "ROLLBACK" : "");
+    showSaid(cue, v);
+    if (msg.kind === "KEEP" && !msg.mark) showCue(cue);
+  } else if (!msg.mark) {
+    showCue(cue);
+  }
 }
 
 // A chunk may carry a generated thing. It is checked here once; a thing
@@ -1413,8 +1424,40 @@ function showEvo(text) {
   bannerUntil = performance.now() + 1700;
 }
 
+const paintBarEl = document.getElementById("paint-bar");
+const diffTierEl = document.getElementById("diff-tier");
+let paintBgNowUi = "";
+let diffTierUi = 1;
+
+function syncPaintBar(style) {
+  const active = style || "default";
+  if (!paintBarEl) return;
+  paintBarEl.querySelectorAll("button[data-paint]").forEach((btn) => {
+    btn.setAttribute("aria-pressed", btn.dataset.paint === active ? "true" : "false");
+  });
+}
+
+function syncDiffBadge(tier, dynamicOn) {
+  if (!diffTierEl) return;
+  const t = Math.max(1, Math.min(8, Math.round(Number(tier) || 1)));
+  diffTierUi = t;
+  diffTierEl.textContent = LANG === "zh"
+    ? (dynamicOn ? `难度 Lv.${t}` : `Lv.${t}`)
+    : `Diff Lv.${t}`;
+}
+
 function applyPaint(msg) {
-  if (!msg || !Array.isArray(msg.paint) || msg.paint.length < 4) return;
+  if (!msg) return;
+  if (typeof msg.paintBg === "string") {
+    paintBgNowUi = setPaintBg(msg.paintBg);
+    syncPaintBar(paintBgNowUi);
+    window.__lumen = Object.assign(window.__lumen || {}, { paintBg: paintBgNowUi });
+  }
+  if (typeof msg.diffTier === "number") {
+    syncDiffBadge(msg.diffTier, msg.diffDynamic !== false);
+    window.__lumen = Object.assign(window.__lumen || {}, { diffTier: msg.diffTier, obstacleBias: msg.obstacleBias || "" });
+  }
+  if (!Array.isArray(msg.paint) || msg.paint.length < 4) return;
   const next = setPaintMix(msg.paint);
   window.__lumen = Object.assign(window.__lumen || {}, { paint: next });
 }
@@ -4325,8 +4368,18 @@ function localizeChrome() {
     pauseBtn.setAttribute("aria-label", isZh ? "暂停" : "Pause");
     pauseBtn.title = isZh ? "暂停 (Esc / P)" : "Pause (Esc / P)";
   }
+  if (paintBarEl && !isZh) {
+    const labels = { default: "Default", vangogh: "Van Gogh", picasso: "Picasso", davinci: "Da Vinci", raphael: "Raphael" };
+    paintBarEl.querySelectorAll("button[data-paint]").forEach((btn) => {
+      const k = btn.dataset.paint;
+      if (labels[k]) btn.textContent = labels[k];
+    });
+  }
   if (wishChips && !isZh) {
     const chips = [
+      ["switch to van gogh starry night background", "Van Gogh"],
+      ["switch to picasso cubism background", "Picasso"],
+      ["increase difficulty and add laser and pendulum obstacles", "Harder+Traps"],
       ["next city", "Next city"],
       ["lighter gravity", "Light gravity"],
       ["next song", "Next song"],
@@ -4416,7 +4469,7 @@ function submitWishText(raw) {
       lang: LANG === "zh" ? "zh-CN" : "en",
       source: "type",
     }));
-    showSaid(text);
+    showSaid(text, "ASK");
   } else {
     showCue(LANG === "zh" ? "当前离线，无法发送许愿" : "Offline — cannot send wish");
   }
@@ -4443,6 +4496,19 @@ if (debugOpenBtn) {
   });
 }
 if (debugCloseBtn) debugCloseBtn.addEventListener("click", () => setDebugOpen(false));
+if (paintBarEl) {
+  paintBarEl.addEventListener("click", (e) => {
+    const btn = e.target && e.target.closest("button[data-paint]");
+    if (!btn) return;
+    const style = btn.dataset.paint || "default";
+    paintBgNowUi = setPaintBg(style);
+    syncPaintBar(paintBgNowUi);
+    if (ws && ws.readyState === 1) {
+      ws.send(JSON.stringify({ op: "paint", style }));
+    }
+    if (canvas) canvas.focus();
+  });
+}
 if (wishFab) {
   wishFab.addEventListener("click", () => {
     setWishOpen(wishPopover ? wishPopover.hidden : true);

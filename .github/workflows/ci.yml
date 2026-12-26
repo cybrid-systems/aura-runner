@@ -143,6 +143,7 @@ jobs:
           node --check scripts/check-vista.mjs
           node --check scripts/check-render-occlusion.mjs
           node --check scripts/check-wish-edsl.mjs
+          node --check scripts/check-paint-intent-e2e.mjs
           node --check scripts/check-otherworld.mjs
           node --check scripts/check-wish-hold-portal.mjs
           node --check scripts/check-stall-coins.mjs
@@ -259,6 +260,8 @@ jobs:
         run: node scripts/check-edsl-e2e.mjs
       - name: Unified Hero/Law/Tune one-sentence EDSL wish loop
         run: node scripts/check-wish-edsl.mjs
+      - name: Famous painting backgrounds, multi-intent voice, rich obstacles & dynamic difficulty
+        run: node scripts/check-paint-intent-e2e.mjs
       - name: Otherworld differentiated physics, return buffs, and world-exclusive tunes
         run: node scripts/check-otherworld.mjs
       - name: Wished world hold, portal save/restore, and explicit unlock

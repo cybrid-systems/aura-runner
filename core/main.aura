@@ -59,6 +59,7 @@
   (require "lib/fork")
   (boot-note! 18 "正在读规则")
   (require "lib/gen")
+(require "lib/wish-intent")
   (require "lib/live")
   (boot-note! 36 "正在铺路")
   ; One line before each module. A cold compile sits inside a single
@@ -1609,15 +1610,24 @@
 (define chal-done #f)
 (define biome-now "garden")
 
-; Painter amounts from the live biome form. A missing form, or a form
-; without (paint ...), keeps the visible default mix.
+(define paint-bg-now "")
+(define diff-tier 1)
+(define diff-offset 0)
+(define diff-dynamic? #t)
+(define obstacle-bias "")
+(define rich-variant 0)
+
+; Painter amounts from the active painting preset or live biome form.
 (define (edsl-live-paint)
-  (if (and (string? edsl-form) (> (string-length edsl-form) 0))
-    (let ((found (edsl-check-cached edsl-form)))
-      (if (and (hash? found) (hash-ref found "ok" #f))
-        (edsl-paint-of found)
-        (list 1.0 1.0 1.0 1.0)))
-    (list 1.0 1.0 1.0 1.0)))
+  (let ((preset-mix (paint-bg-mix paint-bg-now)))
+    (if (pair? preset-mix)
+      preset-mix
+      (if (and (string? edsl-form) (> (string-length edsl-form) 0))
+        (let ((found (edsl-check-cached edsl-form)))
+          (if (and (hash? found) (hash-ref found "ok" #f))
+            (edsl-paint-of found)
+            (list 1.0 1.0 1.0 1.0)))
+        (list 1.0 1.0 1.0 1.0)))))
 
 (define edsl-form "")
 (define edsl-spec #f)
@@ -3141,7 +3151,34 @@
 ; Replace an ordinary chunk with a sudden stretch when the meter allows.
 ; The meter moves one step toward the target, so a rough patch eases
 ; over the next stretches instead of dropping or spiking at once.
+(define (sync-dynamic-diff!)
+  (if (or rewind-quiet (env-on? "LUMEN_SKIP_ARM"))
+    #f
+    (let* ((old-tier diff-tier)
+           (next-tier (dynamic-diff-tier (player-x player) (player-score player) level-n diff-offset diff-dynamic?)))
+      (set! diff-tier next-tier)
+      (if (> next-tier old-tier)
+        (begin
+          (raise-banner! "diff"
+                         (if (string=? wish-locale "zh")
+                           (string-append "难度升级 · Lv." (int-str next-tier))
+                           (string-append "Difficulty Up · Lv." (int-str next-tier)))
+                         0)
+          (set! rules-dirty #t))
+        (if (< next-tier old-tier)
+          (set! rules-dirty #t)
+          #f))
+      (if (and (not speed-lock) (>= next-id 1))
+        (let ((nv (dynamic-speed-for diff-tier (feel-speed (feel-for band)))))
+          (if (> (abs-num (- nv speed-now)) 0.05)
+            (begin
+              (set! speed-now nv)
+              (set! rules-dirty #t))
+            #f))
+        #f))))
+
 (define (maybe-surge ch)
+  (sync-dynamic-diff!)
   (let* ((origin (if (hash? ch) (hash-ref ch "origin" "") ""))
          (ordinary (or (string=? origin "offline") (string=? origin "fallback") (string=? origin "")))
          (phase (surge-phase))
@@ -3150,21 +3187,34 @@
          (cap (cond ((<= band 0) 1) ((<= band 1) 2) (else 3)))
          (target (min cap target0)))
     (set! surge-meter (surge-step surge-meter target))
-    (if (and ordinary (surge-due? next-id surge-meter surge-last phase))
-      (let ((surge (surge-chunk band surge-meter speed-now)))
-        (if (and (hash? surge)
-                 (autopilot-clear? (hash-ref surge "pieces") (rules-hash))
-                 (<= (budget-violation (hash-ref surge "pieces")) 0.0))
+    (if (and ordinary (rich-due? next-id diff-tier obstacle-bias))
+      (let ((rich (rich-obstacle-chunk diff-tier obstacle-bias rich-variant speed-now)))
+        (set! rich-variant (+ rich-variant 1))
+        (if (and (hash? rich)
+                 (autopilot-clear? (hash-ref rich "pieces") (rules-hash))
+                 (<= (budget-violation (hash-ref rich "pieces")) 0.0))
           (begin
             (set! surge-last next-id)
             (set! surge-clean (+ surge-clean 1))
-            surge)
+            rich)
           (begin
             (set! surge-clean (+ surge-clean 1))
             ch)))
-      (begin
-        (set! surge-clean (+ surge-clean 1))
-        ch))))
+      (if (and ordinary (surge-due? next-id surge-meter surge-last phase))
+        (let ((surge (surge-chunk band surge-meter speed-now)))
+          (if (and (hash? surge)
+                   (autopilot-clear? (hash-ref surge "pieces") (rules-hash))
+                   (<= (budget-violation (hash-ref surge "pieces")) 0.0))
+            (begin
+              (set! surge-last next-id)
+              (set! surge-clean (+ surge-clean 1))
+              surge)
+            (begin
+              (set! surge-clean (+ surge-clean 1))
+              ch)))
+        (begin
+          (set! surge-clean (+ surge-clean 1))
+          ch)))))
 
 (define (make-next-chunk)
   (dress-chunk (maybe-surge (make-next-chunk-base))))
@@ -3458,6 +3508,11 @@
   (set! kids-on #f)
   (set! pressure-now 1)
   (surge-reset!)
+  (set! diff-tier 1)
+  (set! diff-offset 0)
+  (set! diff-dynamic? #t)
+  (set! obstacle-bias "")
+  (set! rich-variant 0)
   (set! skill-seen 0.0)
   (set! run-mult 1)
   (set! chal-coins 0)
@@ -3682,7 +3737,7 @@
         "props" props "proto" (proto-table props) "sun-hide" sun-hide "shown" shown
         "level" level-n "goal" level-x1 "level0" level-x0
         "phase" wave-phase
-        "mult" run-mult "biome" biome-now "mood" mood-now "spec" edsl-spec "paint" (edsl-live-paint)
+        "mult" run-mult "biome" biome-now "mood" mood-now "spec" edsl-spec "paint" (edsl-live-paint) "paintBg" paint-bg-now "diffTier" diff-tier "diffDynamic" diff-dynamic? "obstacleBias" obstacle-bias
         "biomePin" (if biome-pin #t #f) "wishPin" (if biome-wish-pin #t #f)
         "grade" grade-now
         "dress" dress-now
@@ -3754,7 +3809,7 @@
         "thing" (if (hash? thing-live) (hash-ref thing-live "public" #f) #f)
         "deck" deck-ids
         "props" props "proto" (proto-table props) "sun-hide" sun-hide "shown" shown
-        "mult" run-mult "biome" biome-now "mood" mood-now "spec" edsl-spec "paint" (edsl-live-paint)
+        "mult" run-mult "biome" biome-now "mood" mood-now "spec" edsl-spec "paint" (edsl-live-paint) "paintBg" paint-bg-now "diffTier" diff-tier "diffDynamic" diff-dynamic? "obstacleBias" obstacle-bias
         "biomePin" (if biome-pin #t #f) "wishPin" (if biome-wish-pin #t #f)
         "skybody" sky-body-now "sunuv" (list sun-x-now sun-y-now)
         "propshift" sky-shift
@@ -3901,7 +3956,7 @@
         "watchdogs" llm-watchdogs
         "stall" (if stall-waiting #t #f)
         "props" props "proto" (proto-table props) "sun-hide" sun-hide "shown" shown
-        "mult" run-mult "biome" biome-now "mood" mood-now "spec" edsl-spec "paint" (edsl-live-paint)
+        "mult" run-mult "biome" biome-now "mood" mood-now "spec" edsl-spec "paint" (edsl-live-paint) "paintBg" paint-bg-now "diffTier" diff-tier "diffDynamic" diff-dynamic? "obstacleBias" obstacle-bias
         "biomePin" (if biome-pin #t #f) "wishPin" (if biome-wish-pin #t #f)
         "skybody" sky-body-now "sunuv" (list sun-x-now sun-y-now)
         "propshift" sky-shift
@@ -8979,9 +9034,153 @@
              (begin
                (note! "ROLLBACK" "shape" "biome" (world-stay) "world")
                #f))))
+        ((string-prefix? t "(paint-bg ")
+         (let ((arg (trim-edges (substring t 10 (- (string-length t) 1)))))
+           (apply-paint-bg! c arg #t)))
+        ((string-prefix? t "(course-diff ")
+         (let ((arg (trim-edges (substring t 13 (- (string-length t) 1)))))
+           (apply-course-diff! c arg #t)))
+        ((string-prefix? t "(obstacle-bias ")
+         (let ((arg (trim-edges (substring t 15 (- (string-length t) 1)))))
+           (apply-obstacle-bias! c arg #t)))
         ((string-prefix? t "(seq ")
          (if (consider-form! t "" "wish") #t #f))
         (else #f)))))
+
+; ---- Famous painting background, dynamic difficulty, obstacle bias & multi-intent executors ----
+(define (apply-paint-bg! c raw-style emit-note?)
+  (let* ((s (trim-edges (string-downcase (if (string? raw-style) raw-style ""))))
+         (next (if (string=? s "next") (paint-bg-next paint-bg-now) (paint-bg-canon s)))
+         (zh (string=? wish-locale "zh")))
+    (if (not (string? next))
+      #f
+      (let* ((label (paint-bg-label next wish-locale))
+             (cue (if zh (string-append "背景已切换：" label) (string-append "Background: " label))))
+        (set! paint-bg-now next)
+        (set! rules-dirty #t)
+        (set! rules-thin #f)
+        (raise-banner! "paint" label 0)
+        (if emit-note?
+          (note! "KEEP" "fair" "paint" cue next)
+          #f)
+        cue))))
+
+(define (apply-course-diff! c mode emit-note?)
+  (let* ((m (trim-edges (string-downcase (if (string? mode) mode ""))))
+         (zh (string=? wish-locale "zh")))
+    (cond
+      ((string=? m "harder")
+       (set! diff-offset (clamp-int (+ diff-offset 1) -2 5))
+       (set! diff-tier (dynamic-diff-tier (player-x player) (player-score player) level-n diff-offset diff-dynamic?))
+       (if (not speed-lock)
+         (set! speed-now (dynamic-speed-for diff-tier speed-now))
+         #f)
+       (set! rules-dirty #t)
+       (set! rules-thin #f)
+       (let ((cue (if zh (string-append "难度已提升至 Lv." (int-str diff-tier)) (string-append "Difficulty up: Lv." (int-str diff-tier)))))
+         (raise-banner! "diff" cue 0)
+         (if emit-note? (note! "KEEP" "fair" "voice" cue) #f)
+         cue))
+      ((string=? m "extreme")
+       (set! diff-offset 5)
+       (set! diff-dynamic? #t)
+       (set! diff-tier (dynamic-diff-tier (player-x player) (player-score player) level-n diff-offset diff-dynamic?))
+       (set! speed-now (dynamic-speed-for diff-tier speed-now))
+       (set! rules-dirty #t)
+       (set! rules-thin #f)
+       (let ((cue (if zh (string-append "极限挑战模式已开启 · Lv." (int-str diff-tier)) (string-append "Extreme mode · Lv." (int-str diff-tier)))))
+         (raise-banner! "diff" cue 0)
+         (if emit-note? (note! "KEEP" "fair" "voice" cue) #f)
+         cue))
+      ((string=? m "easier")
+       (set! diff-offset (clamp-int (- diff-offset 1) -2 5))
+       (set! diff-tier (dynamic-diff-tier (player-x player) (player-score player) level-n diff-offset diff-dynamic?))
+       (if (not speed-lock)
+         (set! speed-now (max 8.0 (- speed-now 1.0)))
+         #f)
+       (set! rules-dirty #t)
+       (set! rules-thin #f)
+       (let ((cue (if zh (string-append "难度已下调至 Lv." (int-str diff-tier)) (string-append "Difficulty eased: Lv." (int-str diff-tier)))))
+         (if emit-note? (note! "KEEP" "fair" "voice" cue) #f)
+         cue))
+      ((string=? m "dynamic")
+       (set! diff-dynamic? #t)
+       (set! diff-tier (dynamic-diff-tier (player-x player) (player-score player) level-n diff-offset diff-dynamic?))
+       (set! rules-dirty #t)
+       (set! rules-thin #f)
+       (let ((cue (if zh (string-append "动态加难已开启 · 当前 Lv." (int-str diff-tier)) (string-append "Dynamic difficulty on · Lv." (int-str diff-tier)))))
+         (if emit-note? (note! "KEEP" "fair" "voice" cue) #f)
+         cue))
+      (else #f))))
+
+(define (apply-obstacle-bias! c raw-bias emit-note?)
+  (let* ((canon (obstacle-bias-canon raw-bias))
+         (zh (string=? wish-locale "zh")))
+    (if (not (string? canon))
+      #f
+      (let* ((label (obstacle-bias-label canon wish-locale))
+             (cue (if zh (string-append "障碍已调整：" label) (string-append "Obstacles: " label))))
+        (set! obstacle-bias canon)
+        (set! rules-dirty #t)
+        (set! rules-thin #f)
+        (if emit-note? (note! "KEEP" "fair" "voice" cue) #f)
+        cue))))
+
+(define (on-paint c msg)
+  (let ((style (hash-ref msg "style" "")))
+    (if (apply-paint-bg! c style #t)
+      #t
+      (note! "ROLLBACK" "shape" "paint"
+             (if (string=? wish-locale "zh") "不支持该名画风格" "Unknown painting style")))
+    (flush-notes! c)
+    (if rules-dirty (send-rules! c) #f)))
+
+; Execute a list of parsed intents in one shot and emit a unified clear response.
+(define (apply-wish-intents! c intents)
+  (let ((zh (string=? wish-locale "zh")))
+    (let loop ((xs intents) (cues (list)))
+      (if (null? xs)
+        (if (pair? cues)
+          (let ((summary (wish-join (reverse cues) (if zh "；" "; "))))
+            (note! "KEEP" "fair" "wish" summary)
+            #t)
+          #f)
+        (let* ((it (car xs))
+               (k (hash-ref it "kind" ""))
+               (v (hash-ref it "val" ""))
+               (cue
+                 (cond
+                   ((string=? k "paint-bg") (apply-paint-bg! c v #f))
+                   ((string=? k "difficulty") (apply-course-diff! c v #f))
+                   ((string=? k "obstacle") (apply-obstacle-bias! c v #f))
+                   ((string=? k "speed")
+                    (let ((dir (if (string=? v "faster") 1 -1)))
+                      (let ((next (voice-speed-next speed-now dir)))
+                        (set! speed-lock #t)
+                        (set! speed-now next)
+                        (set! rules-dirty #t)
+                        (if (> dir 0)
+                          (if zh "速度已加快" "Speed increased")
+                          (if zh "速度已放慢" "Speed slowed")))))
+                   ((string=? k "law")
+                    (if (apply-wish-law! c v (wr-law-form (string-append "(law " v ")")) "")
+                      (if zh "物理法则已生效" "World law updated")
+                      #f))
+                   ((string=? k "music")
+                    (note! "KEEP" "fair" "music" (if zh "换了一首歌" "Next song"))
+                    (if zh "已切换下一首音乐" "Switched to next song"))
+                   ((string=? k "mood")
+                    (wish-intent! "mood" v 1 "")
+                    (if zh "光影氛围已切换" "Lighting mood updated"))
+                   ((string=? k "venue")
+                    (wish-intent! "biome-next" "" 1 "")
+                    (if zh "已切换新场景" "Switched to next venue"))
+                   ((string=? k "hero")
+                    (if (apply-hero-edsl! c v "")
+                      (if zh "角色造型已更新" "Runner look updated")
+                      #f))
+                   (else #f))))
+          (loop (cdr xs) (if (and (string? cue) (> (string-length cue) 0)) (cons cue cues) cues)))))))
 
 
 ; ---- general free-wish router (LLM) ----
@@ -9237,6 +9436,9 @@
       ((string-prefix? t "(mood ") (wr-mood! t say))
       ((string-prefix? t "(pals ") (wr-pals! t say))
       ((string-prefix? t "(thing ") (wr-thing! t say))
+      ((string-prefix? t "(paint-bg ") (if (apply-paint-bg! c (wr-form-arg t "paint-bg") #t) #t #f))
+      ((string-prefix? t "(course-diff ") (if (apply-course-diff! c (wr-form-arg t "course-diff") #t) #t #f))
+      ((string-prefix? t "(obstacle-bias ") (if (apply-obstacle-bias! c (wr-form-arg t "obstacle-bias") #t) #t #f))
       ((string-prefix? t "(seq ") (if (consider-form! t say "wish") #t #f))
       (else #f))))
 
@@ -9297,10 +9499,12 @@
         (set! edsl-theme-now "")
         (if (pair? forms)
           (wr-queue-apply! c forms say ok)
-          (begin
-            (if (and ok (> (string-length say) 0))
-              (note! "ROLLBACK" "shape" "wish" say)
-              (wish-note! "ROLLBACK" (if ok "shape" "llm")))))
+          (let ((fb (wish-fallback-intents wr-text)))
+            (if (and (pair? fb) (apply-wish-intents! c fb))
+              (if rules-dirty (send-rules! c) #f)
+              (if (and ok (> (string-length say) 0))
+                (note! "ROLLBACK" "shape" "wish" say)
+                (wish-note! "ROLLBACK" (if ok "shape" "llm"))))))
         (flush-notes! c)
         #f))))
 
@@ -9335,6 +9539,14 @@
            (wish-switch-another!)))
         ((wish-edsl-dispatch! c raw text) #t)
         ((wish-local-place! text) #t)
+        ((let ((intents (parse-wish-intents text)))
+           (if (wish-direct-local? text intents llm-on)
+             (apply-wish-intents! c intents)
+             (if (not llm-on)
+               (let ((fb (wish-fallback-intents text)))
+                 (if (pair? fb) (apply-wish-intents! c fb) #f))
+               #f)))
+         #t)
         ((and llm-on)
          (if (wr-try! text raw)
            #t
@@ -11856,6 +12068,7 @@
       ((string=? op "grade") (on-grade c msg))
       ((string=? op "dress") (on-dress c msg))
       ((string=? op "hero") (on-hero c msg))
+      ((string=? op "paint") (on-paint c msg))
       ((string=? op "thing-bad") (on-thing-bad c msg))
       ((string=? op "provider") (on-provider c msg))
       ((string=? op "audit") (on-audit c msg))

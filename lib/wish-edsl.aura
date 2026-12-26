@@ -56,6 +56,9 @@
 (thing drop NAME) or (thing drop last) to remove one drawn object. NAME must be one of the current objects listed below, or last for the newest object.
 (road traps more) or (road traps less) for more or fewer obstacles or traps.
 (road difficulty harder) or (road difficulty easier) for difficulty.
+(paint-bg STYLE) for famous painting backgrounds: STYLE is vangogh, picasso, davinci, raphael, next, or default.
+(course-diff MODE) for dynamic difficulty: MODE is harder, easier, extreme, or dynamic.
+(obstacle-bias BIAS) for obstacle variety/focus: BIAS is rich, laser, pendulum, pit, patrol, spring, sparse, or normal.
 (road coins double) or (road coins normal) for coin value.
 (road speed faster) or (road speed slower) for running speed.
 (goal farther), (goal closer), or (goal here) for the finish distance.

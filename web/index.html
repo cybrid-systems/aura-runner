@@ -52,6 +52,8 @@
         <p id="pace" aria-hidden="true">Level 1</p>
         <span class="hud-dot" aria-hidden="true">·</span>
         <p id="speed" aria-hidden="true">8 m/s</p>
+        <span class="hud-dot" aria-hidden="true">·</span>
+        <p id="diff-tier" aria-hidden="true">Lv.1</p>
       </div>
       <div id="track-row" aria-hidden="true">
         <div id="goal"><span id="goal-fill"></span></div>
@@ -62,6 +64,13 @@
       <p id="challenge" class="sr-only" hidden></p>
     </div>
     <p id="world-badge" aria-live="polite" data-pinned="0"><span id="world-badge-name">花园</span><span id="world-badge-pin" hidden>锁定</span></p>
+    <div id="paint-bar" role="group" aria-label="Painting background">
+      <button type="button" data-paint="default" aria-pressed="true">默认</button>
+      <button type="button" data-paint="vangogh" aria-pressed="false">梵高</button>
+      <button type="button" data-paint="picasso" aria-pressed="false">毕加索</button>
+      <button type="button" data-paint="davinci" aria-pressed="false">达芬奇</button>
+      <button type="button" data-paint="raphael" aria-pressed="false">拉斐尔</button>
+    </div>
     <div id="hud-pops">
       <p id="combo" hidden aria-hidden="true"></p>
       <p id="gain" hidden aria-hidden="true"></p>
@@ -84,6 +93,9 @@
         <button id="wish-send" type="button">发送</button>
       </div>
       <div class="wish-chips" id="wish-chips">
+        <button type="button" data-wish="换成梵高星月夜背景">梵高星空</button>
+        <button type="button" data-wish="换成毕加索立体派背景">毕加索</button>
+        <button type="button" data-wish="加大难度，多来点激光和摆锤障碍">加难+障碍</button>
         <button type="button" data-wish="下一个城市">换个城市</button>
         <button type="button" data-wish="重力轻一点">轻重力</button>
         <button type="button" data-wish="下一首">换首音乐</button>

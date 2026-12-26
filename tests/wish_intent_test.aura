@@ -1,0 +1,107 @@
+; Unit tests for famous painting backgrounds, multi-intent voice parsing,
+; richer obstacle kinds (fairness verified), and dynamic difficulty scaling.
+(require "lib/wish-intent")
+(require "lib/gen")
+
+(define failed #f)
+(define (expect name ok)
+  (display name)
+  (display " ")
+  (display (if ok 1 0))
+  (newline)
+  (if ok #t (set! failed #t)))
+
+; 1. Painting background canonicalization, cycling, and mixes
+(expect "paint-valid-all"
+  (and (paint-bg-valid? "vangogh")
+       (paint-bg-valid? "picasso")
+       (paint-bg-valid? "davinci")
+       (paint-bg-valid? "raphael")
+       (paint-bg-valid? "default")
+       (not (paint-bg-valid? "unknown-painter"))))
+
+(expect "paint-cycle"
+  (and (string=? (paint-bg-next "") "vangogh")
+       (string=? (paint-bg-next "vangogh") "picasso")
+       (string=? (paint-bg-next "picasso") "davinci")
+       (string=? (paint-bg-next "davinci") "raphael")
+       (string=? (paint-bg-next "raphael") "")))
+
+(expect "paint-mix-vectors"
+  (and (equal? (paint-bg-mix "vangogh") (list 1.0 0.0 0.0 0.0))
+       (equal? (paint-bg-mix "picasso") (list 0.0 1.0 0.0 0.0))
+       (equal? (paint-bg-mix "davinci") (list 0.0 0.0 1.0 0.0))
+       (equal? (paint-bg-mix "raphael") (list 0.0 0.0 0.0 1.0))
+       (not (paint-bg-mix ""))))
+
+; 2. Single & compound multi-intent parsing (Chinese & English)
+(define compound-zh (parse-wish-intents "换成梵高星月夜背景，加大难度，多来点激光障碍"))
+(expect "compound-zh-count" (= (length compound-zh) 3))
+(expect "compound-zh-direct" (wish-direct-local? "换成梵高星月夜背景，加大难度，多来点激光障碍" compound-zh #t))
+
+(define compound-en (parse-wish-intents "switch to picasso cubism, extreme difficulty, more pendulum obstacles"))
+(expect "compound-en-count" (= (length compound-en) 3))
+(expect "compound-en-direct" (wish-direct-local? "switch to picasso cubism, extreme difficulty, more pendulum obstacles" compound-en #t))
+
+(expect "paint-davinci-raphael"
+  (and (wi-has-val? (parse-wish-intents "换达芬奇蒙娜丽莎风格") "paint-bg" "davinci")
+       (wi-has-val? (parse-wish-intents "拉斐尔雅典学院背景") "paint-bg" "raphael")))
+
+; Unknown theme world stays unmatched offline (preserves check-edsl-e2e offline contract)
+(expect "unknown-world-offline"
+  (and (null? (parse-wish-intents "糖果世界"))
+       (null? (wish-fallback-intents "糖果世界"))))
+
+; 3. Base difficulty & dynamic escalation
+(define t1 (dynamic-diff-tier 0.0 0 1 0 #t))
+(define t2 (dynamic-diff-tier 180.0 1200 2 0 #t))
+(define t3 (dynamic-diff-tier 500.0 3500 4 0 #t))
+(define t-max (dynamic-diff-tier 2000.0 99999 10 5 #t))
+(expect "diff-dynamic-rises" (and (= t1 1) (> t2 t1) (> t3 t2) (= t-max 8)))
+
+(define s1 (dynamic-speed-for 1 8.0))
+(define s4 (dynamic-speed-for 4 8.0))
+(define s8 (dynamic-speed-for 8 8.0))
+(expect "speed-base-and-scale" (and (> s1 9.0) (> s4 s1) (> s8 s4) (<= s8 16.5)))
+
+; 4. Rich obstacle chunks: all 5 variants across tiers 1, 3, 6 are fair & solvable
+(define (all-rich-fair?)
+  (let loop-t ((ts (list 1 3 6)))
+    (if (null? ts)
+      #t
+      (let* ((tier (car ts))
+             (spd (dynamic-speed-for tier 8.0))
+             (rules (rules-of 32.0 11.2 spd 0.48 0.12 0.12)))
+        (let loop-v ((v 0))
+          (if (>= v 5)
+            (loop-t (cdr ts))
+            (let ((ch (rich-obstacle-chunk tier "" v spd)))
+              (if (and (hash? ch)
+                       (autopilot-clear? (hash-ref ch "pieces") rules)
+                       (<= (budget-violation (hash-ref ch "pieces")) 0.0))
+                (loop-v (+ v 1))
+                #f))))))))
+
+(expect "all-rich-obstacles-fair" (all-rich-fair?))
+
+; Verify distinct obstacle kinds appear across the 5 rich variants
+(define (has-kind-look? ps k look)
+  (let loop ((xs ps))
+    (if (null? xs)
+      #f
+      (let ((q (car xs)))
+        (if (and (= (piece-k q) k) (= (piece-nth q 6 0.0) look))
+          #t
+          (loop (cdr xs)))))))
+
+(define v0p (hash-ref (rich-obstacle-chunk 2 "laser" 0 10.15) "pieces"))
+(define v1p (hash-ref (rich-obstacle-chunk 2 "pendulum" 1 10.15) "pieces"))
+(define v2p (hash-ref (rich-obstacle-chunk 2 "pit" 2 10.15) "pieces"))
+(define v3p (hash-ref (rich-obstacle-chunk 2 "spring" 3 10.15) "pieces"))
+
+(expect "has-laser-obstacles" (and (has-kind-look? v0p 3.0 5.0) (has-kind-look? v0p 4.0 5.0) (has-kind-look? v0p 7.0 6.0) (has-kind-look? v0p 8.0 5.0)))
+(expect "has-pendulum-saw" (and (has-kind-look? v1p 3.0 6.0) (has-kind-look? v1p 4.0 6.0) (has-kind-look? v1p 7.0 5.0)))
+(expect "has-pit-meteor" (and (has-kind-look? v2p 7.0 5.0) (has-kind-look? v2p 8.0 6.0)))
+(expect "has-spring-combo" (let loop ((xs v3p)) (if (null? xs) #f (if (= (piece-k (car xs)) 6.0) #t (loop (cdr xs))))))
+
+(if failed (exit 1) #t)

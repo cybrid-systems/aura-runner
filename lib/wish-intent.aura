@@ -1,0 +1,215 @@
+; Local multi-intent parser for painting backgrounds, obstacle preferences,
+; difficulty controls, and resilient voice/wish fallbacks (Chinese & English).
+(require "std/string" all:)
+
+(define PAINT-BG-ORDER (list "vangogh" "picasso" "davinci" "raphael"))
+
+(define (wi-has? text words)
+  (let ((low (string-downcase (if (string? text) text ""))))
+    (let loop ((ws words))
+      (if (null? ws)
+        #f
+        (if (string-contains? low (car ws))
+          #t
+          (loop (cdr ws)))))))
+
+(define (paint-bg-canon raw)
+  (let ((s (trim-edges (string-downcase (if (string? raw) raw "")))))
+    (cond
+      ((or (string=? s "") (string=? s "default") (string=? s "none") (string=? s "off") (string=? s "world")) "")
+      ((or (string=? s "vangogh") (string=? s "van-gogh") (string=? s "starry") (string=? s "starry-night")) "vangogh")
+      ((or (string=? s "picasso") (string=? s "cubism") (string=? s "cubist")) "picasso")
+      ((or (string=? s "davinci") (string=? s "da-vinci") (string=? s "leonardo") (string=? s "mona-lisa")) "davinci")
+      ((or (string=? s "raphael") (string=? s "athens") (string=? s "school-of-athens")) "raphael")
+      (else #f))))
+
+(define (paint-bg-valid? raw)
+  (string? (paint-bg-canon raw)))
+
+(define (paint-bg-next cur)
+  (let ((c (if (string? cur) cur "")))
+    (cond
+      ((string=? c "") "vangogh")
+      ((string=? c "vangogh") "picasso")
+      ((string=? c "picasso") "davinci")
+      ((string=? c "davinci") "raphael")
+      (else ""))))
+
+; Returns (vangogh picasso leonardo raphael) weights when a painting preset is active,
+; or #f for default (so the biome's own paint mix is preserved).
+(define (paint-bg-mix style)
+  (cond
+    ((string=? style "vangogh") (list 1.0 0.0 0.0 0.0))
+    ((string=? style "picasso") (list 0.0 1.0 0.0 0.0))
+    ((string=? style "davinci") (list 0.0 0.0 1.0 0.0))
+    ((string=? style "raphael") (list 0.0 0.0 0.0 1.0))
+    (else #f)))
+
+(define (paint-bg-label style lang)
+  (let ((zh (string=? lang "zh")))
+    (cond
+      ((string=? style "vangogh") (if zh "梵高 · 星月夜" "Van Gogh · Starry Night"))
+      ((string=? style "picasso") (if zh "毕加索 · 立体派" "Picasso · Cubism"))
+      ((string=? style "davinci") (if zh "达芬奇 · 文艺复兴晕涂" "Da Vinci · Sfumato"))
+      ((string=? style "raphael") (if zh "拉斐尔 · 雅典学院" "Raphael · School of Athens"))
+      (else (if zh "默认世界背景" "Default World Background")))))
+
+(define (obstacle-bias-canon raw)
+  (let ((s (trim-edges (string-downcase (if (string? raw) raw "")))))
+    (cond
+      ((or (string=? s "") (string=? s "normal") (string=? s "default")) "")
+      ((or (string=? s "rich") (string=? s "more") (string=? s "dense")) "rich")
+      ((or (string=? s "laser") (string=? s "beam")) "laser")
+      ((or (string=? s "pendulum") (string=? s "saw")) "pendulum")
+      ((or (string=? s "pit") (string=? s "gap") (string=? s "boulder") (string=? s "trap")) "pit")
+      ((or (string=? s "patrol") (string=? s "rival") (string=? s "mover")) "patrol")
+      ((or (string=? s "spring") (string=? s "bounce")) "spring")
+      ((or (string=? s "sparse") (string=? s "less") (string=? s "fewer")) "sparse")
+      (else #f))))
+
+(define (obstacle-bias-valid? raw)
+  (string? (obstacle-bias-canon raw)))
+
+(define (obstacle-bias-label bias lang)
+  (let ((zh (string=? lang "zh")))
+    (cond
+      ((string=? bias "rich") (if zh "全种类丰富障碍" "Rich Mixed Obstacles"))
+      ((string=? bias "laser") (if zh "激光横梁与激光门强化" "Laser Beams & Gates"))
+      ((string=? bias "pendulum") (if zh "摆锤与旋转锯齿强化" "Pendulums & Spinning Saws"))
+      ((string=? bias "pit") (if zh "塌陷深坑与落石强化" "Collapse Pits & Boulders"))
+      ((string=? bias "patrol") (if zh "巡逻追兵与窄门强化" "Patrol Rivals & Narrow Gates"))
+      ((string=? bias "spring") (if zh "高弹跳板组合强化" "Spring Pad Combos"))
+      ((string=? bias "sparse") (if zh "障碍减少" "Fewer Obstacles"))
+      (else (if zh "均衡障碍" "Balanced Obstacles")))))
+
+; Detect painting background intent from text.
+(define (wi-detect-paint text)
+  (cond
+    ((wi-has? text (list "梵高" "星月夜" "星空画" "星空背景" "van gogh" "vangogh" "starry night")) "vangogh")
+    ((wi-has? text (list "毕加索" "立体派" "立体主义" "抽象派" "picasso" "cubism" "cubist")) "picasso")
+    ((wi-has? text (list "达芬奇" "达·芬奇" "蒙娜丽莎" "晕涂" "da vinci" "davinci" "leonardo" "sfumato")) "davinci")
+    ((wi-has? text (list "拉斐尔" "雅典学院" "raphael" "school of athens")) "raphael")
+    ((wi-has? text (list "恢复默认背景" "默认背景" "取消名画" "关闭名画" "原版背景" "default background" "reset background")) "default")
+    ((wi-has? text (list "换个名画" "换名画" "换幅画" "换一幅画" "下一幅画" "名画背景" "名画风格" "换画家" "next painting" "switch painting" "painting background")) "next")
+    (else #f)))
+
+; Detect difficulty intent from text.
+(define (wi-detect-diff text)
+  (cond
+    ((wi-has? text (list "疯狂模式" "地狱模式" "极限难度" "最难" "极难" "魔鬼难度" "insane" "extreme difficulty" "max difficulty")) "extreme")
+    ((wi-has? text (list "动态加难" "动态难度" "自动递增" "越来越难" "持续加难" "dynamic difficulty" "auto harder")) "dynamic")
+    ((wi-has? text (list "加大难度" "提高难度" "增加难度" "难度加大" "难度高" "太简单" "更有挑战" "来点挑战" "难一点" "再难一点" "harder" "more difficult" "increase difficulty" "too easy")) "harder")
+    ((wi-has? text (list "降低难度" "简单一点" "太难了" "轻松一点" "难度低" "降难" "温和一点" "easier" "less difficult" "too hard")) "easier")
+    (else #f)))
+
+; Detect obstacle variety / preference intent from text.
+(define (wi-detect-obstacle text)
+  (cond
+    ((wi-has? text (list "激光" "laser" "beam")) "laser")
+    ((wi-has? text (list "摆锤" "锯齿" "电锯" "旋转" "pendulum" "saw")) "pendulum")
+    ((wi-has? text (list "落石" "塌陷" "深坑" "陷阱" "boulder" "collapse" "pitfall")) "pit")
+    ((wi-has? text (list "巡逻" "移动门" "追兵" "窄门" "patrol" "rival")) "patrol")
+    ((wi-has? text (list "跳板" "弹跳" "弹簧" "spring" "bounce pad")) "spring")
+    ((wi-has? text (list "障碍少" "少点障碍" "减少障碍" "障碍物少" "fewer obstacles" "less obstacles")) "sparse")
+    ((wi-has? text (list "障碍丰富" "丰富障碍" "障碍多" "多来点障碍" "多加点障碍" "障碍物多" "障碍种类" "更多障碍" "more obstacles" "richer obstacles" "rich obstacles")) "rich")
+    (else #f)))
+
+; Detect speed intent from text.
+(define (wi-detect-speed text)
+  (cond
+    ((wi-has? text (list "再快点" "快一点" "跑快" "加速" "速度加快" "提速" "faster" "speed up")) "faster")
+    ((wi-has? text (list "慢一点" "跑慢" "减速" "速度慢" "慢下来" "slower" "slow down")) "slower")
+    (else #f)))
+
+; Parse all primary intents present in a single or compound utterance.
+(define (parse-wish-intents text)
+  (let* ((p (wi-detect-paint text))
+         (d (wi-detect-diff text))
+         (o (wi-detect-obstacle text))
+         (s (wi-detect-speed text))
+         (out (list)))
+    (if s (set! out (cons (hash "kind" "speed" "val" s) out)) #f)
+    (if o (set! out (cons (hash "kind" "obstacle" "val" o) out)) #f)
+    (if d (set! out (cons (hash "kind" "difficulty" "val" d) out)) #f)
+    (if p (set! out (cons (hash "kind" "paint-bg" "val" p) out)) #f)
+    out))
+
+(define (wi-has-kind? intents k)
+  (let loop ((xs intents))
+    (if (null? xs)
+      #f
+      (if (string=? (hash-ref (car xs) "kind" "") k)
+        #t
+        (loop (cdr xs))))))
+
+(define (wi-has-val? intents k v)
+  (let loop ((xs intents))
+    (if (null? xs)
+      #f
+      (if (and (string=? (hash-ref (car xs) "kind" "") k)
+               (string=? (hash-ref (car xs) "val" "") v))
+        #t
+        (loop (cdr xs))))))
+
+; Decide whether to execute immediately locally before LLM routing.
+; Single-intent "跑快一点" / "难一点" when LLM is online still flow through
+; WISH-ROUTE-SYS so LLM router tests & richer LLM responses stay intact;
+; painting backgrounds, obstacle preferences, extreme/dynamic difficulty,
+; explicit phrasing like "加大难度"/"太简单", and multi-intent compound
+; wishes execute immediately with zero latency.
+(define (wish-direct-local? text intents llm-online?)
+  (cond
+    ((not (pair? intents)) #f)
+    ((not llm-online?) #t)
+    ((>= (length intents) 2) #t)
+    ((wi-has-kind? intents "paint-bg") #t)
+    ((wi-has-kind? intents "obstacle") #t)
+    ((wi-has-val? intents "difficulty" "extreme") #t)
+    ((wi-has-val? intents "difficulty" "dynamic") #t)
+    ((and (wi-has-val? intents "difficulty" "harder")
+          (wi-has? text (list "加大难度" "提高难度" "增加难度" "难度加大" "太简单" "更有挑战"))) #t)
+    ((and (wi-has-val? intents "difficulty" "easier")
+          (wi-has? text (list "降低难度" "太难了" "轻松一点" "降难"))) #t)
+    (else #f)))
+
+; Broader fallback intents used when LLM fails/times out or returns no forms,
+; so spoken wishes still produce an intent-aligned transformation.
+(define (wish-fallback-intents text)
+  (let ((base (parse-wish-intents text)))
+    (if (pair? base)
+      base
+      (let ((out (list)))
+        (if (wi-has? text (list "重力轻" "低重力" "轻一点" "漂浮" "low gravity" "lighter gravity" "feather"))
+          (set! out (cons (hash "kind" "law" "val" "feather.2") out))
+          #f)
+        (if (wi-has? text (list "二段跳" "双跳" "连跳" "double jump"))
+          (set! out (cons (hash "kind" "law" "val" "double.1") out))
+          #f)
+        (if (wi-has? text (list "吸金币" "磁铁" "magnet"))
+          (set! out (cons (hash "kind" "law" "val" "magnet.1") out))
+          #f)
+        (if (wi-has? text (list "下一首" "换首歌" "换音乐" "next song" "next music"))
+          (set! out (cons (hash "kind" "music" "val" "next") out))
+          #f)
+        (if (wi-has? text (list "夜晚" "黑夜" "晚上" "night"))
+          (set! out (cons (hash "kind" "mood" "val" "night") out))
+          #f)
+        (if (wi-has? text (list "日落" "黄昏" "夕阳" "sunset" "dusk"))
+          (set! out (cons (hash "kind" "mood" "val" "dusk") out))
+          #f)
+        (if (wi-has? text (list "清晨" "黎明" "日出" "dawn" "morning"))
+          (set! out (cons (hash "kind" "mood" "val" "dawn") out))
+          #f)
+        (if (wi-has? text (list "白天" "晴天" "daytime" "sunny"))
+          (set! out (cons (hash "kind" "mood" "val" "day") out))
+          #f)
+        (if (wi-has? text (list "换场景" "换个场景" "换地图" "next biome" "change scene"))
+          (set! out (cons (hash "kind" "venue" "val" "next") out))
+          #f)
+        (if (wi-has? text (list "机甲" "mecha"))
+          (set! out (cons (hash "kind" "hero" "val" "(hero mecha (decor (wings 1.05 0.95 0.46 0.96 0.92)))") out))
+          #f)
+        (if (wi-has? text (list "骑士" "knight"))
+          (set! out (cons (hash "kind" "hero" "val" "(hero knight (decor (crown 1.05 1.00 0.98 0.82 0.42)))") out))
+          #f)
+        out))))
