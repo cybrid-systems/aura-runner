@@ -1,4 +1,6 @@
-// Runtime experience + static abstraction ledger (#207).
+// Runtime experience + static abstraction ledger (#207) + v0.3.16
+// std/evo-lifecycle ledger (tiers, decay score, world memory recall,
+// surprise gate, cone-budget guard, and subtle gameplay cues).
 // Pure DOM helper: no canvas pass, no per-frame allocation unless a
 // learned chunk starts under the runner. A same motif does not repeat
 // its cue inside the cooldown; the drawer lists the live S-expr ledger.
@@ -10,9 +12,14 @@ export function motifCueEnabled(params) {
   return !(params && typeof params.get === "function" && params.get("motifhint") === "0");
 }
 
-export function motifCueText(name, reuse, lang) {
+export function motifCueText(name, reuse, lang, tier) {
   const n = Number.isFinite(Number(reuse)) ? Math.floor(Number(reuse)) : 0;
   const label = typeof name === "string" && name ? name : "m";
+  if (tier === "stable") {
+    return lang === "zh"
+      ? `招牌句型 · ${label} · 复用 ${n}`
+      : `Signature · ${label} · reused ${n}`;
+  }
   return lang === "zh"
     ? `新句型 · ${label} · 复用 ${n}`
     : `New motif · ${label} · reused ${n}`;
@@ -27,6 +34,70 @@ export function motifStateLabel(state, lang) {
   };
   const table = lang === "zh" ? zh : en;
   return table[state] || state || "candidate";
+}
+
+export function motifTierLabel(tier, lang) {
+  const zh = {
+    fast: "临时", consolidating: "巩固中", stable: "稳定招牌",
+  };
+  const en = {
+    fast: "fast", consolidating: "consolidating", stable: "stable",
+  };
+  const table = lang === "zh" ? zh : en;
+  return table[tier] || tier || "fast";
+}
+
+export function lifecycleCueText(cue, lang) {
+  if (!cue || typeof cue !== "object") return "";
+  const kind = String(cue.kind || "");
+  const name = typeof cue.name === "string" && cue.name ? cue.name : "motif";
+  const world = typeof cue.world === "string" && cue.world ? cue.world : "world";
+  const count = Number.isFinite(Number(cue.count)) ? Math.floor(Number(cue.count)) : 0;
+  const coneSize = Number.isFinite(Number(cue["cone-size"] ?? cue.coneSize))
+    ? Math.floor(Number(cue["cone-size"] ?? cue.coneSize))
+    : 0;
+  const budget = Number.isFinite(Number(cue.budget)) ? Math.floor(Number(cue.budget)) : 0;
+  if (kind === "consolidate") {
+    return lang === "zh"
+      ? `招牌定型 · ${name} · 融入「${world}」`
+      : `Signature rooted · ${name} · ${world}`;
+  }
+  if (kind === "sweep") {
+    return lang === "zh"
+      ? `句型淡出 · ${name} · 路面复原`
+      : `Motif faded · ${name} · road cleared`;
+  }
+  if (kind === "recall") {
+    return lang === "zh"
+      ? `记忆回响 · 「${world}」老招牌归来 (${count})`
+      : `World memory · ${world} signatures recalled (${count})`;
+  }
+  if (kind === "refuse-contract") {
+    return lang === "zh"
+      ? `核心规则受护 · ${name} 不可改写`
+      : `Core rule protected · ${name} guarded`;
+  }
+  if (kind === "refuse-budget") {
+    return lang === "zh"
+      ? `改动过大已拦截 · 影响 ${coneSize}/${budget}，仅留路边变化`
+      : `Mutation too wide · cone ${coneSize}/${budget}, roadside only`;
+  }
+  return "";
+}
+
+function eventBadgeLabel(kind, lang) {
+  const zh = {
+    consolidate: "定型", sweep: "淡出", recall: "回响",
+    "refuse-contract": "护核", "refuse-budget": "预算拦",
+    "low-surprise": "静默", track: "追踪",
+  };
+  const en = {
+    consolidate: "stable", sweep: "faded", recall: "recall",
+    "refuse-contract": "guarded", "refuse-budget": "budget",
+    "low-surprise": "quiet", track: "track",
+  };
+  const table = lang === "zh" ? zh : en;
+  return table[kind] || kind || "event";
 }
 
 function makeEl(doc, tag, className) {
@@ -47,10 +118,12 @@ export function installMotifHud(opts) {
   const onShow = opts.onShow || null;
   const evoEl = doc.getElementById("evo");
   const ledgerEl = doc.getElementById("motif-ledger");
+  const lifeEl = doc.getElementById("lifecycle-ledger");
 
   let learned = new Map();
   let lastCue = new Map();
   let items = [];
+  let lifecycle = null;
   let activeMotif = "";
   let cueTimer = 0;
   let shownCue = null;
@@ -62,18 +135,19 @@ export function installMotifHud(opts) {
     if (evoEl) {
       evoEl.hidden = true;
       evoEl.textContent = "";
-      if (evoEl.classList) evoEl.classList.remove("show", "motif-cue");
+      if (evoEl.classList) evoEl.classList.remove("show", "motif-cue", "life-cue");
     }
   }
 
-  function showCue(text) {
-    if (!evoEl) return;
+  function showCue(text, extraClass) {
+    if (!evoEl || !text) return;
     shownCue = text;
     evoEl.hidden = false;
     evoEl.textContent = text;
     if (evoEl.classList) {
-      evoEl.classList.remove("show");
+      evoEl.classList.remove("show", "life-cue");
       evoEl.classList.add("show", "motif-cue");
+      if (extraClass) evoEl.classList.add(extraClass);
     }
     void evoEl.offsetWidth;
     if (onShow) onShow(MOTIF_CUE_HOLD_MS, !!reduced());
@@ -81,16 +155,28 @@ export function installMotifHud(opts) {
     cueTimer = setTimer(() => { hideCue(); }, MOTIF_CUE_HOLD_MS);
   }
 
+  function showLifecycleCue(cue) {
+    if (!motifCueEnabled(params)) return null;
+    const text = lifecycleCueText(cue, lang);
+    if (!text) return null;
+    showCue(text, "life-cue");
+    return text;
+  }
+
   function noteChunk(msg) {
     if (!msg || msg.origin !== "learned") return false;
     if (typeof msg.motif !== "string" || !msg.motif) return false;
     const id = msg.id;
     const reuse = Number(msg["motif-reuse"] ?? msg.motifReuse ?? 0) || 0;
+    const tier = typeof (msg["motif-tier"] ?? msg.motifTier) === "string"
+      ? (msg["motif-tier"] ?? msg.motifTier)
+      : "";
     learned.set(id, {
       id,
       x0: Number(msg.x0) || 0,
       motif: msg.motif,
       reuse,
+      tier,
       shown: false,
     });
     if (learned.size > 24) learned.delete(learned.keys().next().value);
@@ -111,7 +197,7 @@ export function installMotifHud(opts) {
       const t = now();
       const last = lastCue.get(row.motif);
       if (last != null && t - last < MOTIF_CUE_COOLDOWN_MS) return null;
-      const text = motifCueText(row.motif, row.reuse, lang);
+      const text = motifCueText(row.motif, row.reuse, lang, row.tier || undefined);
       lastCue.set(row.motif, t);
       showCue(text);
       return text;
@@ -123,7 +209,85 @@ export function installMotifHud(opts) {
     if (typeof send === "function") send({ op, name });
   }
 
+  function renderLifecycle() {
+    if (!lifeEl) return;
+    if (typeof lifeEl.replaceChildren === "function") {
+      lifeEl.replaceChildren();
+    } else {
+      lifeEl.innerHTML = "";
+    }
+    if (!lifecycle || typeof lifecycle !== "object") {
+      const empty = makeEl(doc, "p", "motif-empty");
+      empty.textContent = lang === "zh"
+        ? "生命周期账本待命中（等待首段学习句型）"
+        : "Lifecycle ledger idle (waiting for first learned motif)";
+      lifeEl.appendChild(empty);
+      return;
+    }
+    const counts = lifecycle.counts || {};
+    const fast = Number(counts.fast) || 0;
+    const consolidating = Number(counts.consolidating) || 0;
+    const stable = Number(counts.stable) || 0;
+    const world = typeof lifecycle.world === "string" && lifecycle.world ? lifecycle.world : "garden";
+    const recalled = Array.isArray(lifecycle.recalled) ? lifecycle.recalled : [];
+    const surprise = Number.isFinite(Number(lifecycle.surprise)) ? Number(lifecycle.surprise).toFixed(2) : "0.00";
+    const threshold = Number.isFinite(Number(lifecycle.threshold)) ? Number(lifecycle.threshold).toFixed(2) : "0.45";
+    const budget = Number.isFinite(Number(lifecycle.budget)) ? Math.floor(Number(lifecycle.budget)) : 4;
+
+    const pills = makeEl(doc, "div", "life-pills");
+    const mkPill = (tierKey, countVal) => {
+      const p = makeEl(doc, "span", "life-pill");
+      p.dataset.tier = tierKey;
+      p.textContent = `${motifTierLabel(tierKey, lang)} ${countVal}`;
+      return p;
+    };
+    pills.appendChild(mkPill("fast", fast));
+    pills.appendChild(mkPill("consolidating", consolidating));
+    pills.appendChild(mkPill("stable", stable));
+    lifeEl.appendChild(pills);
+
+    const meta = makeEl(doc, "p", "life-meta");
+    meta.textContent = lang === "zh"
+      ? `世界「${world}」· 记忆招牌 ${recalled.length} · 惊奇度 ${surprise}/${threshold} · 锥预算 ${budget}`
+      : `world ${world} · recalled ${recalled.length} · surprise ${surprise}/${threshold} · cone ${budget}`;
+    lifeEl.appendChild(meta);
+
+    const events = Array.isArray(lifecycle.events) ? lifecycle.events.slice(0, 8) : [];
+    if (events.length) {
+      const ul = makeEl(doc, "ul", "life-events");
+      for (const ev of events) {
+        const li = makeEl(doc, "li", "life-ev");
+        const kind = String((ev && ev.kind) || "");
+        li.dataset.kind = kind;
+        const badge = makeEl(doc, "span", "life-ev-badge");
+        badge.textContent = eventBadgeLabel(kind, lang);
+        const text = makeEl(doc, "span", "life-ev-text");
+        const ename = (ev && ev.name) || "";
+        const eworld = (ev && ev.world) || "";
+        if (kind === "refuse-budget") {
+          const cs = ev["cone-size"] ?? ev.coneSize ?? "?";
+          const b = ev.budget ?? budget;
+          text.textContent = `${ename} (${cs}/${b})`;
+        } else if (kind === "recall") {
+          text.textContent = lang === "zh"
+            ? `「${eworld}」召回 ${ev.count ?? 1} 个招牌`
+            : `${eworld} recalled ${ev.count ?? 1}`;
+        } else if (kind === "low-surprise") {
+          const sc = Number.isFinite(Number(ev.score)) ? Number(ev.score).toFixed(2) : "0.00";
+          text.textContent = `${ename} (${sc})`;
+        } else {
+          text.textContent = eworld ? `${ename} · ${eworld}` : ename;
+        }
+        li.appendChild(badge);
+        li.appendChild(text);
+        ul.appendChild(li);
+      }
+      lifeEl.appendChild(ul);
+    }
+  }
+
   function render() {
+    renderLifecycle();
     if (!ledgerEl) return;
     if (typeof ledgerEl.replaceChildren === "function") {
       ledgerEl.replaceChildren();
@@ -139,21 +303,32 @@ export function installMotifHud(opts) {
     for (const item of items) {
       const name = item && typeof item.name === "string" ? item.name : "";
       const state = item && typeof item.state === "string" ? item.state : "candidate";
+      const tier = item && typeof item.tier === "string" ? item.tier : "";
       const row = makeEl(doc, "div", "motif-row" + (name === activeMotif ? " active" : ""));
       row.dataset.name = name;
       row.dataset.state = state;
+      if (tier) row.dataset.tier = tier;
       row.dataset.active = name === activeMotif ? "1" : "0";
       const head = makeEl(doc, "div", "motif-row-head");
       const title = makeEl(doc, "span", "motif-name");
       title.textContent = name;
       const badge = makeEl(doc, "span", "motif-state");
       badge.textContent = motifStateLabel(state, lang);
+      head.appendChild(title);
+      head.appendChild(badge);
+      if (tier) {
+        const tierEl = makeEl(doc, "span", "motif-tier");
+        tierEl.dataset.tier = tier;
+        tierEl.textContent = motifTierLabel(tier, lang);
+        head.appendChild(tierEl);
+      }
       const meta = makeEl(doc, "span", "motif-meta");
       const gain = Number.isFinite(Number(item && item.gain)) ? Number(item.gain).toFixed(2) : "0.00";
       const reuse = Number.isFinite(Number(item && item.reuse)) ? Math.floor(Number(item.reuse)) : 0;
-      meta.textContent = `gain ${gain} · reuse ${reuse}`;
-      head.appendChild(title);
-      head.appendChild(badge);
+      const hasScore = item && item.score !== undefined && Number.isFinite(Number(item.score));
+      meta.textContent = hasScore
+        ? `gain ${gain} · reuse ${reuse} · score ${Number(item.score).toFixed(2)}`
+        : `gain ${gain} · reuse ${reuse}`;
       head.appendChild(meta);
       row.appendChild(head);
       const src = makeEl(doc, "pre", "motif-src");
@@ -162,9 +337,10 @@ export function installMotifHud(opts) {
       const prov = makeEl(doc, "p", "motif-prov");
       const pains = Array.isArray(item && item.pains) ? item.pains.join(", ") : "";
       const sources = Array.isArray(item && item.sources) ? item.sources.join(", ") : "";
+      const worldTag = item && typeof item.world === "string" && item.world ? ` · ${item.world}` : "";
       prov.textContent = lang === "zh"
-        ? `来源痛点: ${pains || "-"} · 来源: ${sources || "-"}`
-        : `pains: ${pains || "-"} · sources: ${sources || "-"}`;
+        ? `来源痛点: ${pains || "-"} · 来源: ${sources || "-"}${worldTag}`
+        : `pains: ${pains || "-"} · sources: ${sources || "-"}${worldTag}`;
       row.appendChild(prov);
       const actions = makeEl(doc, "div", "motif-actions");
       const pin = makeEl(doc, "button", "motif-pin");
@@ -191,6 +367,11 @@ export function installMotifHud(opts) {
     render();
   }
 
+  function setLifecycle(next) {
+    lifecycle = next && typeof next === "object" ? next : null;
+    renderLifecycle();
+  }
+
   function setActive(name) {
     const n = typeof name === "string" ? name : "";
     if (n !== activeMotif) {
@@ -203,6 +384,7 @@ export function installMotifHud(opts) {
     learned = new Map();
     lastCue = new Map();
     items = [];
+    lifecycle = null;
     activeMotif = "";
     hideCue();
     render();
@@ -211,7 +393,9 @@ export function installMotifHud(opts) {
   return {
     noteChunk,
     maybeCue,
+    showLifecycleCue,
     setItems,
+    setLifecycle,
     setActive,
     render,
     reset,
@@ -219,5 +403,6 @@ export function installMotifHud(opts) {
     get activeMotif() { return activeMotif; },
     get cue() { return shownCue; },
     get learnedCount() { return learned.size; },
+    get lifecycle() { return lifecycle; },
   };
 }

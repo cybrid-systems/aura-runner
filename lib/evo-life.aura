@@ -1,0 +1,564 @@
+; Temporal fast-weight lifecycle, world memory recall, surprise gating,
+; and cone-budget protection built on Aura v0.3.16 std/evo-lifecycle.
+;
+; Value-semantic state hash so core/main.aura and unit tests stay
+; deterministic and easy to inspect.
+
+(require "std/evo-lifecycle")
+(require "std/gate")
+(require "std/contract")
+
+(define LIFE-CORE-PROTECTED
+  (list "rule-gravity" "rule-jump" "rule-hearts" "rule-fairness" "rule-slide"))
+
+(define LIFE-DEFAULT-SURPRISE-THRESHOLD 0.45)
+(define LIFE-DEFAULT-CONE-BUDGET 4)
+(define LIFE-DEFAULT-WINDOW-MS 25000)
+(define LIFE-DEFAULT-MIN-WINDOWS 2)
+(define LIFE-DEFAULT-HALF-LIFE-MS 45000)
+(define LIFE-DEFAULT-TTL-MS 90000)
+(define LIFE-DEFAULT-SWEEP-THRESHOLD 0.25)
+(define LIFE-MAX-EVENTS 12)
+(define LIFE-MAX-CUES 8)
+
+(define (life-num v fallback)
+  (if (number? v) v fallback))
+
+(define (life-str v fallback)
+  (if (string? v) v fallback))
+
+(define (life-clamp01 x)
+  (let ((n (exact->inexact (life-num x 0.0))))
+    (cond
+      ((< n 0.0) 0.0)
+      ((> n 1.0) 1.0)
+      (else n))))
+
+(define (life-round2 x)
+  (/ (round (* (exact->inexact (life-num x 0.0)) 100.0)) 100.0))
+
+(define (life-list-has? xs target)
+  (let loop ((rest xs))
+    (cond
+      ((or (not (pair? rest)) (null? rest)) #f)
+      ((equal? (car rest) target) #t)
+      (else (loop (cdr rest))))))
+
+(define (life-take-n xs n)
+  (let loop ((rest xs) (k n) (out (list)))
+    (if (or (<= k 0) (not (pair? rest)) (null? rest))
+      (reverse out)
+      (loop (cdr rest) (- k 1) (cons (car rest) out)))))
+
+(define (life-distinct-windows times window-ms)
+  (if (or (not (list? times)) (not (number? window-ms)) (<= window-ms 0))
+    0
+    (let loop ((ts times) (seen (list)))
+      (if (null? ts)
+        (length seen)
+        (let ((t (car ts)))
+          (if (number? t)
+            (let ((bucket (floor (/ (exact->inexact t) (exact->inexact window-ms)))))
+              (if (life-list-has? seen bucket)
+                (loop (cdr ts) seen)
+                (loop (cdr ts) (cons bucket seen))))
+            (loop (cdr ts) seen)))))))
+
+(define (life-fair-gate)
+  (gate:new (hash "name" "runner-fair")))
+
+(define (life-blank world)
+  (let ((w (if (and (string? world) (> (string-length world) 0)) world "garden")))
+    (hash "reg" (evo-life:registry)
+          "world" w
+          "world-memory" (hash)
+          "events" (list)
+          "cues" (list)
+          "surprise-threshold" LIFE-DEFAULT-SURPRISE-THRESHOLD
+          "last-surprise" 0.0
+          "cone-budget" LIFE-DEFAULT-CONE-BUDGET
+          "protected" LIFE-CORE-PROTECTED
+          "window-ms" LIFE-DEFAULT-WINDOW-MS
+          "min-windows" LIFE-DEFAULT-MIN-WINDOWS
+          "half-life-ms" LIFE-DEFAULT-HALF-LIFE-MS
+          "ttl-ms" LIFE-DEFAULT-TTL-MS
+          "sweep-threshold" LIFE-DEFAULT-SWEEP-THRESHOLD)))
+
+(define (life-activate-core-guards! st)
+  (let* ((prot (if (hash? st) (hash-ref st "protected" LIFE-CORE-PROTECTED) LIFE-CORE-PROTECTED))
+         (base (let ((a (try (contract:active) (catch (e) #f))))
+                 (if (contract:set? a) a (contract:set)))))
+    (let loop ((xs prot) (cs base))
+      (if (or (not (pair? xs)) (null? xs))
+        (begin
+          (try (contract:activate! cs) (catch (e) #f))
+          cs)
+        (loop (cdr xs) (contract:protect cs (car xs)))))))
+
+(define (life-push-event st ev)
+  (let ((evs (cons ev (hash-ref st "events" (list)))))
+    (hash-set st "events" (life-take-n evs LIFE-MAX-EVENTS))))
+
+(define (life-push-cue st cue)
+  (let ((cs (append (hash-ref st "cues" (list)) (list cue))))
+    (hash-set st "cues"
+              (if (> (length cs) LIFE-MAX-CUES)
+                (life-take-n cs LIFE-MAX-CUES)
+                cs))))
+
+(define (life-take-cues st)
+  (if (not (hash? st))
+    (list (life-blank "garden") (list))
+    (list (hash-set st "cues" (list))
+          (hash-ref st "cues" (list)))))
+
+(define (life-remember-stable st world name)
+  (let* ((w (life-str world (hash-ref st "world" "garden")))
+         (wm (hash-ref st "world-memory" (hash)))
+         (cur (hash-ref wm w (list))))
+    (if (life-list-has? cur name)
+      st
+      (hash-set st "world-memory" (hash-set wm w (append cur (list name)))))))
+
+(define (life-recalled-for-world st world)
+  (if (not (hash? st))
+    (list)
+    (let* ((w (life-str world (hash-ref st "world" "garden")))
+           (wm (hash-ref st "world-memory" (hash))))
+      (hash-ref wm w (list)))))
+
+(define (life-motif-tier st name)
+  (if (not (hash? st))
+    "fast"
+    (let* ((reg (hash-ref st "reg" (hash)))
+           (e (hash-ref reg name #f)))
+      (if (hash? e)
+        (let ((t (evo-life:tier e)))
+          (if (and (string=? t "fast")
+                   (= (life-num (hash-ref e "rollbacks" 0) 0) 0)
+                   (>= (life-distinct-windows (hash-ref e "hit-times" (list))
+                                              (hash-ref st "window-ms" LIFE-DEFAULT-WINDOW-MS))
+                       1)
+                   (>= (life-num (hash-ref e "hits" 0) 0) 2))
+            "consolidating"
+            t))
+        "fast"))))
+
+(define (life-motif-score st name now-ms)
+  (if (not (hash? st))
+    0.0
+    (let* ((reg (hash-ref st "reg" (hash)))
+           (e (hash-ref reg name #f)))
+      (if (hash? e)
+        (life-round2 (evo-life:decay (hash-ref e "policy" "half-life") e now-ms))
+        0.0))))
+
+(define (life-track-motif st name world now-ms)
+  (if (or (not (hash? st)) (not (string? name)) (= (string-length name) 0))
+    st
+    (let* ((reg (hash-ref st "reg" (hash)))
+           (existing (hash-ref reg name #f))
+           (w (life-str world (hash-ref st "world" "garden"))))
+      (if (hash? existing)
+        st
+        (let* ((remembered (life-list-has? (life-recalled-for-world st w) name))
+               (tier (if remembered "stable" "fast"))
+               (entry-opts (hash "tier" tier
+                                 "bound-ms" now-ms
+                                 "hits" 1
+                                 "hits-since-bind" 1
+                                 "last-hit-ms" now-ms
+                                 "hit-times" (list now-ms)
+                                 "half-life-ms" (hash-ref st "half-life-ms" LIFE-DEFAULT-HALF-LIFE-MS)
+                                 "ttl-ms" (hash-ref st "ttl-ms" LIFE-DEFAULT-TTL-MS)
+                                 "window-ms" (hash-ref st "window-ms" LIFE-DEFAULT-WINDOW-MS)
+                                 "sweep-threshold" (hash-ref st "sweep-threshold" LIFE-DEFAULT-SWEEP-THRESHOLD)
+                                 "policy" "half-life"
+                                 "world" w))
+               (reg1 (evo-life:track! reg name entry-opts))
+               (e1 (hash-ref reg1 name (hash)))
+               (sc (life-round2 (evo-life:decay "half-life" e1 now-ms)))
+               (reg2 (hash-set reg1 name (hash-set e1 "score" sc)))
+               (st1 (hash-set st "reg" reg2)))
+          (life-push-event st1
+            (hash "kind" "track"
+                  "name" name
+                  "world" w
+                  "tier" tier
+                  "score" sc
+                  "ts" now-ms)))))))
+
+(define (life-sync-motifs st lib world now-ms)
+  (if (not (hash? st))
+    (life-blank world)
+    (let loop ((xs (if (list? lib) lib (list))) (cur st))
+      (if (or (not (pair? xs)) (null? xs))
+        cur
+        (let* ((m (car xs))
+               (name (if (hash? m) (hash-ref m "name" "") ""))
+               (active (if (hash? m) (hash-ref m "active" #t) #f)))
+          (loop (cdr xs)
+                (if (and (> (string-length name) 0) active)
+                  (life-track-motif cur name world now-ms)
+                  cur)))))))
+
+(define (life-note-hit st name world now-ms)
+  (if (or (not (hash? st)) (not (string? name)) (= (string-length name) 0))
+    st
+    (let* ((w (life-str world (hash-ref st "world" "garden")))
+           (st0 (life-track-motif st name w now-ms))
+           (reg0 (hash-ref st0 "reg" (hash)))
+           (e0 (hash-ref reg0 name (hash)))
+           (was-tier (evo-life:tier e0))
+           (hits (+ 1 (life-num (hash-ref e0 "hits" 0) 0)))
+           (hsb (+ 1 (life-num (hash-ref e0 "hits-since-bind" 0) 0)))
+           (times0 (hash-ref e0 "hit-times" (list)))
+           (times1 (life-take-n (cons now-ms (if (list? times0) times0 (list))) 24))
+           (e1 (hash-set (hash-set (hash-set (hash-set (hash-set e0
+                  "hits" hits)
+                  "hits-since-bind" hsb)
+                  "last-hit-ms" now-ms)
+                  "hit-times" times1)
+                  "world" w))
+           (sc (life-round2 (evo-life:decay (hash-ref e1 "policy" "half-life") e1 now-ms)))
+           (reg1 (hash-set reg0 name (hash-set e1 "score" sc)))
+           (st1 (hash-set st0 "reg" reg1)))
+      (if (string=? was-tier "stable")
+        (life-remember-stable st1 w name)
+        (let* ((win-ms (hash-ref st1 "window-ms" LIFE-DEFAULT-WINDOW-MS))
+               (min-w (hash-ref st1 "min-windows" LIFE-DEFAULT-MIN-WINDOWS))
+               (reg2 (evo-life:consolidate!
+                       reg1
+                       (hash "now-ms" now-ms
+                             "min-windows" min-w
+                             "window-ms" win-ms
+                             "gate" (life-fair-gate))))
+               (e2 (hash-ref reg2 name e1))
+               (now-tier (evo-life:tier e2))
+               (st2 (hash-set st1 "reg" reg2)))
+          (if (and (string=? was-tier "fast") (string=? now-tier "stable"))
+            (let* ((st3 (life-remember-stable st2 w name))
+                   (st4 (life-push-event st3
+                          (hash "kind" "consolidate"
+                                "name" name
+                                "world" w
+                                "tier" "stable"
+                                "score" sc
+                                "hits" hits
+                                "ts" now-ms))))
+              (life-push-cue st4
+                (hash "kind" "consolidate"
+                      "name" name
+                      "world" w
+                      "hits" hits)))
+            st2))))))
+
+(define (life-note-crash st name world now-ms)
+  (if (or (not (hash? st)) (not (string? name)) (= (string-length name) 0))
+    st
+    (let* ((w (life-str world (hash-ref st "world" "garden")))
+           (st0 (life-track-motif st name w now-ms))
+           (reg0 (hash-ref st0 "reg" (hash)))
+           (e0 (hash-ref reg0 name (hash))))
+      (if (string=? (evo-life:tier e0) "stable")
+        st0
+        (let* ((rbs (+ 1 (life-num (hash-ref e0 "rollbacks" 0) 0)))
+               (hits (max 0 (- (life-num (hash-ref e0 "hits" 1) 1) 1)))
+               (e1 (hash-set (hash-set e0 "rollbacks" rbs) "hits" hits))
+               (sc (life-round2 (evo-life:decay (hash-ref e1 "policy" "half-life") e1 now-ms)))
+               (reg1 (hash-set reg0 name (hash-set e1 "score" sc))))
+          (hash-set st0 "reg" reg1))))))
+
+(define (life-sweep st now-ms)
+  (if (not (hash? st))
+    (list (life-blank "garden") (list))
+    (let* ((reg0 (hash-ref st "reg" (hash)))
+           (before-keys (hash-keys reg0))
+           (reg1 (evo-life:sweep! reg0 now-ms))
+           (swept (let loop ((ks before-keys) (out (list)))
+                    (if (null? ks)
+                      (reverse out)
+                      (let ((k (car ks)))
+                        (loop (cdr ks)
+                              (if (hash-has-key? reg1 k) out (cons k out)))))))
+           (st1 (hash-set st "reg" reg1)))
+      (let loop ((xs swept) (cur st1))
+        (if (null? xs)
+          (list cur swept)
+          (let* ((name (car xs))
+                 (old (hash-ref reg0 name (hash)))
+                 (w (life-str (hash-ref old "world" "") (hash-ref cur "world" "garden")))
+                 (c1 (life-push-event cur
+                       (hash "kind" "sweep"
+                             "name" name
+                             "world" w
+                             "tier" "fast"
+                             "score" 0.0
+                             "ts" now-ms)))
+                 (c2 (life-push-cue c1
+                       (hash "kind" "sweep"
+                             "name" name
+                             "world" w))))
+            (loop (cdr xs) c2)))))))
+
+(define (life-switch-world st new-world now-ms)
+  (if (not (hash? st))
+    (life-blank new-world)
+    (let* ((prev (hash-ref st "world" "garden"))
+           (w (if (and (string? new-world) (> (string-length new-world) 0)) new-world prev)))
+      (if (string=? prev w)
+        st
+        (let* ((st1 (hash-set st "world" w))
+               (recalled (life-recalled-for-world st1 w)))
+          (if (not (pair? recalled))
+            st1
+            (let* ((st2 (let loop ((xs recalled) (cur st1))
+                          (if (null? xs)
+                            cur
+                            (let* ((name (car xs))
+                                   (reg (hash-ref cur "reg" (hash)))
+                                   (reg2 (evo-life:track! reg name
+                                           (hash "tier" "stable"
+                                                 "world" w
+                                                 "last-hit-ms" now-ms
+                                                 "score" 1.0))))
+                              (loop (cdr xs) (hash-set cur "reg" reg2))))))
+                   (st3 (life-push-event st2
+                          (hash "kind" "recall"
+                                "name" (car recalled)
+                                "world" w
+                                "count" (length recalled)
+                                "ts" now-ms))))
+              (life-push-cue st3
+                (hash "kind" "recall"
+                      "world" w
+                      "count" (length recalled)
+                      "names" recalled)))))))))
+
+(define (life-pick-motif st active-list world seed-idx)
+  (if (not (pair? active-list))
+    #f
+    (let* ((recalled (life-recalled-for-world st world))
+           (stable-matches
+             (if (pair? recalled)
+               (let loop ((xs active-list) (out (list)))
+                 (if (null? xs)
+                   (reverse out)
+                   (let* ((m (car xs))
+                          (n (if (hash? m) (hash-ref m "name" "") "")))
+                     (loop (cdr xs)
+                           (if (life-list-has? recalled n) (cons m out) out)))))
+               (list))))
+      (if (and (pair? stable-matches) (not (= (modulo (abs (if (integer? seed-idx) seed-idx (exact (floor seed-idx)))) 3) 2)))
+        (list-ref stable-matches (modulo (abs (if (integer? seed-idx) seed-idx (exact (floor seed-idx)))) (length stable-matches)))
+        (list-ref active-list (modulo (abs (if (integer? seed-idx) seed-idx (exact (floor seed-idx)))) (length active-list)))))))
+
+(define (life-pain-surprise pain-st)
+  (if (not (hash? pain-st))
+    0.0
+    (let ((pains (hash-ref pain-st "pains" (list))))
+      (if (not (pair? pains))
+        0.0
+        (let loop ((xs pains) (best 0.0))
+          (if (or (not (pair? xs)) (null? xs))
+            (life-clamp01 best)
+            (let* ((p (car xs))
+                   (s (if (hash? p) (life-num (hash-ref p "surprise" 0.0) 0.0) 0.0)))
+              (loop (cdr xs) (if (> s best) s best)))))))))
+
+(define (life-surprise-gate st surprise wish? target now-ms)
+  (let* ((st0 (if (hash? st) st (life-blank "garden")))
+         (thresh (life-num (hash-ref st0 "surprise-threshold" LIFE-DEFAULT-SURPRISE-THRESHOLD)
+                           LIFE-DEFAULT-SURPRISE-THRESHOLD))
+         (eff (if wish? 1.0 (life-clamp01 surprise)))
+         (st1 (hash-set st0 "last-surprise" (life-round2 eff))))
+    (if (< eff thresh)
+      (let ((st2 (life-push-event st1
+                   (hash "kind" "low-surprise"
+                         "name" (life-str target "world")
+                         "world" (hash-ref st1 "world" "garden")
+                         "score" (life-round2 eff)
+                         "threshold" thresh
+                         "ts" now-ms))))
+        (list st2 #f "low-surprise"))
+      (list st1 #t "ok"))))
+
+(define (life-guard-mutation! st name body opts)
+  (let* ((st0 (if (hash? st) st (life-blank "garden")))
+         (o (if (hash? opts) opts (hash)))
+         (n (life-str name ""))
+         (b (life-str body ""))
+         (w (hash-ref st0 "world" "garden"))
+         (now-ms (life-num (hash-ref o "now-ms" #f) (current-jiffy)))
+         (wish? (equal? (hash-ref o "wish" #f) #t))
+         (thresh (life-num (hash-ref o "threshold" (hash-ref st0 "surprise-threshold" LIFE-DEFAULT-SURPRISE-THRESHOLD))
+                           LIFE-DEFAULT-SURPRISE-THRESHOLD))
+         (budget (life-num (hash-ref o "budget" (hash-ref st0 "cone-budget" LIFE-DEFAULT-CONE-BUDGET))
+                           LIFE-DEFAULT-CONE-BUDGET))
+         (raw-surprise (let ((s (hash-ref o "surprise" #f)))
+                         (if (number? s)
+                           (life-clamp01 s)
+                           (evo-life:surprise (hash-ref o "feedback" (hash))))))
+         (eff-surprise (if wish? 1.0 raw-surprise))
+         (st1 (hash-set st0 "last-surprise" (life-round2 eff-surprise)))
+         (prot (hash-ref st1 "protected" LIFE-CORE-PROTECTED))
+         (explicit-cone (hash-ref o "cone-size" #f))
+         (reg0 (hash-ref st1 "reg" (hash))))
+    (cond
+      ((< eff-surprise thresh)
+       (let* ((res (evo-life:propose! reg0 n b
+                     (hash "feedback" (hash "surprise" eff-surprise)
+                           "threshold" thresh
+                           "budget" budget
+                           "now-ms" now-ms)))
+              (st2 (life-push-event st1
+                     (hash "kind" "low-surprise"
+                           "name" n
+                           "world" w
+                           "score" (life-round2 eff-surprise)
+                           "threshold" thresh
+                           "ts" now-ms))))
+         (hash "ok" #f "reason" "low-surprise" "state" st2 "raw" res)))
+      ((life-list-has? prot n)
+       (begin
+         (life-activate-core-guards! st1)
+         (let* ((res (evo-life:propose! reg0 n b
+                       (hash "feedback" (hash "surprise" eff-surprise)
+                             "threshold" thresh
+                             "budget" budget
+                             "now-ms" now-ms)))
+                (st2 (life-push-event st1
+                       (hash "kind" "refuse-contract"
+                             "name" n
+                             "world" w
+                             "reason" "contract"
+                             "ts" now-ms)))
+                (st3 (life-push-cue st2
+                       (hash "kind" "refuse-contract"
+                             "name" n
+                             "world" w
+                             "reason" "contract"))))
+           (hash "ok" #f "reason" "contract" "state" st3 "raw" res))))
+      ((and (number? explicit-cone) (> explicit-cone budget))
+       (let* ((st2 (life-push-event st1
+                     (hash "kind" "refuse-budget"
+                           "name" n
+                           "world" w
+                           "cone-size" explicit-cone
+                           "budget" budget
+                           "ts" now-ms)))
+              (st3 (life-push-cue st2
+                     (hash "kind" "refuse-budget"
+                           "name" n
+                           "world" w
+                           "cone-size" explicit-cone
+                           "budget" budget))))
+         (hash "ok" #f "reason" "rebind-budget-exceeded"
+               "cone-size" explicit-cone "budget" budget
+               "state" st3
+               "raw" (hash "decision" "ROLLBACK" "reason" "rebind-budget-exceeded"))))
+      (else
+       (let* ((res (evo-life:propose! reg0 n b
+                     (hash "feedback" (hash "surprise" eff-surprise)
+                           "threshold" thresh
+                           "budget" budget
+                           "now-ms" now-ms
+                           "half-life-ms" (hash-ref st1 "half-life-ms" LIFE-DEFAULT-HALF-LIFE-MS)
+                           "ttl-ms" (hash-ref st1 "ttl-ms" LIFE-DEFAULT-TTL-MS))))
+              (ok (equal? (hash-ref res "accepted" #f) #t))
+              (reason (life-str (hash-ref res "reason" "") "unknown"))
+              (reg2 (let ((r (hash-ref res "registry" #f)))
+                      (if (hash? r) r reg0)))
+              (st2 (hash-set st1 "reg" reg2)))
+         (cond
+           (ok
+            (hash "ok" #t "reason" "applied" "state" st2 "raw" res))
+           ((string=? reason "rebind-budget-exceeded")
+            (let* ((ev (hash-ref res "evidence" (hash)))
+                   (cs (life-num (hash-ref ev "cone-size" 0) 0))
+                   (st3 (life-push-event st2
+                          (hash "kind" "refuse-budget"
+                                "name" n "world" w "cone-size" cs "budget" budget "ts" now-ms)))
+                   (st4 (life-push-cue st3
+                          (hash "kind" "refuse-budget"
+                                "name" n "world" w "cone-size" cs "budget" budget))))
+              (hash "ok" #f "reason" reason "cone-size" cs "budget" budget "state" st4 "raw" res)))
+           ((or (string=? reason "contract") (string=? reason "contract-post"))
+            (let* ((st3 (life-push-event st2
+                          (hash "kind" "refuse-contract"
+                                "name" n "world" w "reason" reason "ts" now-ms)))
+                   (st4 (life-push-cue st3
+                          (hash "kind" "refuse-contract"
+                                "name" n "world" w "reason" reason))))
+              (hash "ok" #f "reason" reason "state" st4 "raw" res)))
+           (else
+            (hash "ok" #f "reason" reason "state" st2 "raw" res))))))))
+
+(define (life-enrich-public st items now-ms)
+  (if (not (list? items))
+    (list)
+    (let ((reg (if (hash? st) (hash-ref st "reg" (hash)) (hash)))
+          (win-ms (if (hash? st) (hash-ref st "window-ms" LIFE-DEFAULT-WINDOW-MS) LIFE-DEFAULT-WINDOW-MS))
+          (min-w (if (hash? st) (hash-ref st "min-windows" LIFE-DEFAULT-MIN-WINDOWS) LIFE-DEFAULT-MIN-WINDOWS))
+          (cur-world (if (hash? st) (hash-ref st "world" "garden") "garden")))
+      (let loop ((xs items) (out (list)))
+        (if (or (not (pair? xs)) (null? xs))
+          (reverse out)
+          (let* ((it (car xs))
+                 (name (if (hash? it) (hash-ref it "name" "") ""))
+                 (e (hash-ref reg name #f))
+                 (tier (life-motif-tier st name))
+                 (score (life-motif-score st name now-ms))
+                 (hits (if (hash? e) (life-num (hash-ref e "hits" 0) 0) 0))
+                 (rbs (if (hash? e) (life-num (hash-ref e "rollbacks" 0) 0) 0))
+                 (last-ms (if (hash? e) (life-num (hash-ref e "last-hit-ms" 0) 0) 0))
+                 (world (if (hash? e) (life-str (hash-ref e "world" cur-world) cur-world) cur-world))
+                 (wins (if (hash? e) (life-distinct-windows (hash-ref e "hit-times" (list)) win-ms) 0))
+                 (enriched (if (hash? it)
+                             (hash-set (hash-set (hash-set (hash-set (hash-set (hash-set (hash-set (hash-set it
+                               "tier" tier)
+                               "score" score)
+                               "hits" hits)
+                               "rollbacks" rbs)
+                               "last-hit-ms" last-ms)
+                               "world" world)
+                               "windows" wins)
+                               "min-windows" min-w)
+                             it)))
+            (loop (cdr xs) (cons enriched out))))))))
+
+(define (life-world-memory-counts wm)
+  (if (not (hash? wm))
+    (hash)
+    (let loop ((ks (hash-keys wm)) (out (hash)))
+      (if (null? ks)
+        out
+        (let* ((k (car ks))
+               (v (hash-ref wm k (list))))
+          (loop (cdr ks) (hash-set out k (if (list? v) (length v) 0))))))))
+
+(define (life-public-summary st now-ms)
+  (let* ((st0 (if (hash? st) st (life-blank "garden")))
+         (reg (hash-ref st0 "reg" (hash)))
+         (rep (evo-life:report reg))
+         (w (hash-ref st0 "world" "garden"))
+         (wm (hash-ref st0 "world-memory" (hash)))
+         (recalled (life-recalled-for-world st0 w)))
+    (hash "schema" (evo-life:schema)
+          "world" w
+          "counts" (hash "total" (hash-ref rep "total" 0)
+                         "fast" (hash-ref rep "fast" 0)
+                         "consolidating" (let loop ((ks (hash-keys reg)) (n 0))
+                                           (if (null? ks) n
+                                             (loop (cdr ks)
+                                                   (if (string=? (life-motif-tier st0 (car ks)) "consolidating")
+                                                     (+ n 1) n))))
+                         "stable" (hash-ref rep "stable" 0))
+          "world-memories" (life-world-memory-counts wm)
+          "recalled" recalled
+          "surprise" (hash-ref st0 "last-surprise" 0.0)
+          "threshold" (hash-ref st0 "surprise-threshold" LIFE-DEFAULT-SURPRISE-THRESHOLD)
+          "budget" (hash-ref st0 "cone-budget" LIFE-DEFAULT-CONE-BUDGET)
+          "events" (hash-ref st0 "events" (list)))))
+
+(void)

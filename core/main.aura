@@ -54,6 +54,7 @@
   (require "std/math" all:)
   (require "std/evo" all:)
   (require "std/evo-core" all:)
+  (require "lib/evo-life")
   (require "lib/recordq")
   (require "lib/fork")
   (boot-note! 18 "正在读规则")
@@ -200,6 +201,7 @@
       (require "lib/motif-mine")
       (require "lib/motif-mdl")
       (require "lib/motif-duel")
+      (require "lib/evo-life")
       (set! learn-ready #t))
     #f)
   #t)
@@ -279,13 +281,24 @@
                                                  (list-ref row 12))))))
         (if (> (length next) 256) (take-n next 256) next)))
     (if (and (string=? origin "learned")
-             (string? (list-ref row 8)) (> (string-length (list-ref row 8)) 0)
-             (= (+ pain-cur-bumps pain-cur-oops) 0))
-      (set! motif-reuse-queue
-            (append motif-reuse-queue
-                    (list (list (list-ref row 8)
-                                biome0 band0 speed0 style0
-                                wish-recent wave-phase level0))))
+             (string? (list-ref row 8)) (> (string-length (list-ref row 8)) 0))
+      (if (= (+ pain-cur-bumps pain-cur-oops) 0)
+        (begin
+          (set! motif-reuse-queue
+                (append motif-reuse-queue
+                        (list (list (list-ref row 8)
+                                    biome0 band0 speed0 style0
+                                    wish-recent wave-phase level0))))
+          (if (hash? life-st)
+            (begin
+              (set! life-st (life-note-hit life-st (list-ref row 8) biome0 (current-jiffy)))
+              (set! motif-public-dirty #t))
+            #f))
+        (if (hash? life-st)
+          (begin
+            (set! life-st (life-note-crash life-st (list-ref row 8) biome0 (current-jiffy)))
+            (set! motif-public-dirty #t))
+          #f))
       #f)
     (pain-reset-cur!)))
 
@@ -327,6 +340,53 @@
 (define wish-recent "none")
 (define duel-critic-queue (list))
 (define duel-cycle 0)
+(define life-st #f)
+(define life-guards-installed #f)
+
+(define (ensure-life!)
+  (if (not (hash? life-st))
+    (set! life-st (life-blank biome-now))
+    #f)
+  (if (not life-guards-installed)
+    (begin
+      (try (life-activate-core-guards! life-st) (catch (e) #f))
+      (set! life-guards-installed #t))
+    #f)
+  life-st)
+
+(define (life-flush-cues!)
+  (if (and conn (hash? life-st))
+    (let* ((res (life-take-cues life-st))
+           (next (car res))
+           (cues (car (cdr res))))
+      (set! life-st next)
+      (let loop ((xs cues))
+        (if (or (not (pair? xs)) (null? xs))
+          #t
+          (begin
+            (send conn (hash "op" "lifecycle-cue" "cue" (car xs)))
+            (loop (cdr xs))))))
+    #f))
+
+(define (life-check-world!)
+  (if (hash? life-st)
+    (let ((prev (hash-ref life-st "world" "")))
+      (if (not (string=? prev biome-now))
+        (begin
+          (set! life-st (life-switch-world life-st biome-now (current-jiffy)))
+          (set! motif-public-dirty #t)
+          #t)
+        #f))
+    #f))
+
+(define (motif-public-payload)
+  (let* ((base (motif-public-list motif-lib))
+         (now (current-jiffy))
+         (items (if (hash? life-st) (life-enrich-public life-st base now) base))
+         (life (if (hash? life-st) (life-public-summary life-st now) #f)))
+    (if (hash? life)
+      (hash "op" "motifs" "items" items "lifecycle" life)
+      (hash "op" "motifs" "items" items))))
 
 (define (motif-corpus-forms)
   (let ((corpus (if (hash? pain-st) (pain-corpus pain-st) (list))))
@@ -425,7 +485,7 @@
   (if (and motifs-subscribed conn motif-public-dirty)
     (begin
       (set! motif-public-dirty #f)
-      (send conn (hash "op" "motifs" "items" (motif-public-list motif-lib)))
+      (send conn (motif-public-payload))
       #t)
     #f))
 
@@ -436,6 +496,9 @@
       #f
       (begin
         (if (not motif-lib-loaded) (motif-lib-load!) #f)
+        (ensure-life!)
+        (life-check-world!)
+        (set! life-st (life-sync-motifs life-st (motif-public-list motif-lib) biome-now (current-jiffy)))
         (let ((forms (motif-corpus-forms)))
           (if (and (or (not (hash? motif-miner))
                        (hash-ref motif-miner "done" #f))
@@ -449,10 +512,19 @@
             (begin
               (set! motif-miner (motif-miner-step motif-miner 2))
               (if (hash-ref motif-miner "done" #f)
-                (let ((cands (motif-miner-finalize motif-miner)))
-                  (if (pair? cands)
-                    (motif-set-lib! (motif-merge-candidates motif-lib cands (hash-ref pain-st "traces" 0)))
-                    #f))
+                (let* ((cands (motif-miner-finalize motif-miner))
+                       (surp (life-pain-surprise pain-st))
+                       (wish? (not (string=? wish-recent "none")))
+                       (gate-res (if (> surp 0.0)
+                                   (life-surprise-gate life-st surp wish? "motif-mine" (current-jiffy))
+                                   (list life-st #t "bootstrap")))
+                       (allow (car (cdr gate-res))))
+                  (set! life-st (car gate-res))
+                  (if (and allow (pair? cands))
+                    (begin
+                      (motif-set-lib! (motif-merge-candidates motif-lib cands (hash-ref pain-st "traces" 0)))
+                      (set! life-st (life-sync-motifs life-st (motif-public-list motif-lib) biome-now (current-jiffy))))
+                    (set! motif-public-dirty #t)))
                 #f))
             #f))
         (if (pair? motif-reuse-queue)
@@ -470,15 +542,23 @@
           #f)
         (set! motif-sweep-tick (+ motif-sweep-tick 1))
         (if (and (pair? motif-lib) (= (modulo motif-sweep-tick 8) 0))
-          (motif-set-lib!
-            (motif-reconcile motif-lib (motif-corpus-forms)
-              (if (hash? pain-st) (hash-ref pain-st "traces" 0) 0)))
+          (begin
+            (motif-set-lib!
+              (motif-reconcile motif-lib (motif-corpus-forms)
+                (if (hash? pain-st) (hash-ref pain-st "traces" 0) 0)))
+            (if (hash? life-st)
+              (let* ((sw (life-sweep life-st (current-jiffy)))
+                     (swept (car (cdr sw))))
+                (set! life-st (car sw))
+                (if (pair? swept) (set! motif-public-dirty #t) #f))
+              #f))
           #f)
         (if (pair? motif-lib)
           (try (motif-gate-one!) (catch (e) #f))
           #f)
         (try (motif-publish!) (catch (e) #f))
         (try (persist-motifs!) (catch (e) #f))
+        (life-flush-cues!)
         (motif-send-public!)
         #t))))
 
@@ -561,8 +641,12 @@
     (let ((active (motif-active-list motif-lib)))
       (if (not (pair? active))
         #f
-        (let* ((pick (list-ref active (modulo (+ seed next-id level-n) (length active))))
+        (let* ((pick (if (hash? life-st)
+                       (life-pick-motif life-st active biome-now (+ seed next-id level-n))
+                       (list-ref active (modulo (+ seed next-id level-n) (length active)))))
                (name (hash-ref pick "name" ""))
+               (tier (if (hash? life-st) (life-motif-tier life-st name) "fast"))
+               (lscore (if (hash? life-st) (life-motif-score life-st name (current-jiffy)) 0.0))
                (text (motif-expand-for pick (+ seed (* next-id 17) level-n)))
                (laid (layout-form text (rules-hash)))
                (fair (and (hash? laid)
@@ -575,6 +659,8 @@
                   "form" text
                   "motif" name
                   "motif-reuse" (hash-ref pick "reuse" 0)
+                  "motif-tier" tier
+                  "motif-score" lscore
                   "margin" (hash-ref laid "margin" 9.0))
             #f))))))
 
@@ -3739,8 +3825,13 @@
                  "thing" (hash-ref c "thing" #f)
                  "pieces" (hash-ref c "pieces"))))
     (if (and motif-learn-on (string=? (hash-ref c "origin" "") "learned"))
-      (hash-set (hash-set m "motif" (hash-ref c "motif" ""))
-                "motif-reuse" (hash-ref c "motif-reuse" 0))
+      (let* ((mname (hash-ref c "motif" ""))
+             (m1 (hash-set (hash-set m "motif" mname)
+                           "motif-reuse" (hash-ref c "motif-reuse" 0))))
+        (if (hash? life-st)
+          (hash-set (hash-set m1 "motif-tier" (life-motif-tier life-st mname))
+                    "motif-score" (life-motif-score life-st mname (current-jiffy)))
+          m1))
       m)))
 
 ; all? resends every chunk still on the server. A reconnect cannot
@@ -11566,7 +11657,7 @@
       ((string=? op "motifs")
        (set! motifs-subscribed #t)
        (if motif-lib-loaded
-         (send c (hash "op" "motifs" "items" (motif-public-list motif-lib)))
+         (send c (motif-public-payload))
          (set! motif-public-dirty #t)))
       ((string=? op "motif-pin")
        (let ((name (hash-ref msg "name" "")))
@@ -11576,10 +11667,17 @@
            (if (hash? row)
              (begin
                (motif-set-lib! (motif-set-state motif-lib name "pinned"))
+               (if (hash? life-st)
+                 (let* ((now (current-jiffy))
+                        (s1 (life-note-hit life-st name biome-now now))
+                        (s2 (life-note-hit s1 name biome-now (+ now 30000))))
+                   (set! life-st s2)
+                   (life-flush-cues!))
+                 #f)
                (try (persist-motifs!) (catch (e) #f))
                (try (motif-publish!) (catch (e) #f)))
              #f))
-         (send c (hash "op" "motifs" "items" (motif-public-list motif-lib)))))
+         (send c (motif-public-payload))))
       ((string=? op "motif-ban")
        (let ((name (hash-ref msg "name" "")))
          (try (ensure-learn!) (catch (e) #f))
@@ -11591,7 +11689,7 @@
                (try (persist-motifs!) (catch (e) #f))
                (try (motif-publish!) (catch (e) #f)))
              #f))
-         (send c (hash "op" "motifs" "items" (motif-public-list motif-lib)))))
+         (send c (motif-public-payload))))
       ((string=? op "motif-unban")
        (let ((name (hash-ref msg "name" "")))
          (try (ensure-learn!) (catch (e) #f))
@@ -11603,7 +11701,27 @@
                (try (persist-motifs!) (catch (e) #f))
                (try (motif-publish!) (catch (e) #f)))
              #f))
-         (send c (hash "op" "motifs" "items" (motif-public-list motif-lib)))))
+         (send c (motif-public-payload))))
+      ((string=? op "life-guard-check")
+       (try (ensure-learn!) (catch (e) #f))
+       (ensure-life!)
+       (let* ((target (hash-ref msg "target" ""))
+              (body (hash-ref msg "body" "(lambda () 0)"))
+              (opts (hash "surprise" (hash-ref msg "surprise" 0.9)
+                          "wish" (equal? (hash-ref msg "wish" #f) #t)
+                          "cone-size" (hash-ref msg "cone-size" #f)
+                          "budget" (hash-ref msg "budget" LIFE-DEFAULT-CONE-BUDGET)
+                          "now-ms" (current-jiffy)))
+              (res (life-guard-mutation! life-st target body opts)))
+         (set! life-st (hash-ref res "state" life-st))
+         (life-flush-cues!)
+         (send c (hash "op" "life-guard-result"
+                       "ok" (hash-ref res "ok" #f)
+                       "reason" (hash-ref res "reason" "")
+                       "target" target))
+         (if motifs-subscribed
+           (send c (motif-public-payload))
+           #f)))
       ((string=? op "pain-stats")
        (let ((st (if (hash? pain-st) pain-st (pain-blank))))
          (send c (hash "op" "pain-stats"

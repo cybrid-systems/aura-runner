@@ -2132,6 +2132,9 @@ function connect() {
       addChunk(msg);
     } else if (msg.op === "motifs") {
       motifHud.setItems(Array.isArray(msg.items) ? msg.items : []);
+      if (msg.lifecycle) motifHud.setLifecycle(msg.lifecycle);
+    } else if (msg.op === "lifecycle-cue") {
+      motifHud.showLifecycleCue(msg.cue);
     } else if (msg.op === "state") {
       liveStateAt[liveStateN % liveStateAt.length] = performance.now();
       liveStateN += 1;

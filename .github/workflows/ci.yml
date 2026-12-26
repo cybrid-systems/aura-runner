@@ -126,6 +126,8 @@ jobs:
           bash -n scripts/check-boot.sh
           bash -n scripts/check-worker.sh
           node --check web/ready.mjs
+          node --check web/motifhud.mjs
+          node --check scripts/check-evo-lifecycle.mjs
           node --check scripts/check-ready.mjs
           node --check web/i18n.mjs
           node --check scripts/check-i18n.mjs
@@ -243,6 +245,8 @@ jobs:
         run: bash scripts/check-runsh.sh
       - name: Seeded end-to-end run
         run: node scripts/smoke.mjs
+      - name: Aura v0.3.16 std/evo-lifecycle ledger, cues, and guards
+        run: node scripts/check-evo-lifecycle.mjs
       - name: Mock LLM rebind
         env:
           LUMEN_SHOTS: "0"

@@ -1,0 +1,114 @@
+; Tests for lib/evo-life.aura (Aura v0.3.16 std/evo-lifecycle integration):
+; 1. fast -> consolidating -> stable promotion and protection
+; 2. decay -> sweep removal of unused fast motifs (while stable survives)
+; 3. world switch out and back recalling consolidated motifs
+; 4. surprise gate suppressing low-surprise noise and passing high-surprise / wish
+; 5. cone-budget & core-contract guard refusing invasive mutations with structured feedback
+
+(require "lib/evo-life")
+
+(define failures 0)
+(define (expect label cond)
+  (if cond
+    #t
+    (begin
+      (set! failures (+ failures 1))
+      (display "FAIL: ") (display label) (newline)
+      #f)))
+
+; 1. Track starts as fast, 2nd hit in same window -> consolidating, 2nd window -> stable
+(define st0 (life-blank "garden"))
+(define st1 (life-track-motif st0 "m-hop" "garden" 1000))
+(expect "starts-fast" (string=? (life-motif-tier st1 "m-hop") "fast"))
+(expect "initial-score-positive" (> (life-motif-score st1 "m-hop" 1000) 0.5))
+
+(define st2 (life-note-hit st1 "m-hop" "garden" 5000))
+(expect "consolidating-midway" (string=? (life-motif-tier st2 "m-hop") "consolidating"))
+
+(define st3 (life-note-hit st2 "m-hop" "garden" 30000))
+(expect "promoted-stable" (string=? (life-motif-tier st3 "m-hop") "stable"))
+(expect "remembered-in-garden" (equal? (life-recalled-for-world st3 "garden") (list "m-hop")))
+
+(define c3 (life-take-cues st3))
+(define st3b (car c3))
+(define cues3 (car (cdr c3)))
+(expect "consolidate-cue-emitted" (and (pair? cues3) (string=? (hash-ref (car cues3) "kind" "") "consolidate")))
+
+; 2. Unused fast motif decays and gets swept; stable motif survives sweep
+(define st4 (life-track-motif st3b "m-fade" "garden" 31000))
+(expect "fade-starts-fast" (string=? (life-motif-tier st4 "m-fade") "fast"))
+(define st4-crash (life-note-crash st4 "m-fade" "garden" 32000))
+(define sw (life-sweep st4-crash 250000))
+(define st5 (car sw))
+(define swept-names (car (cdr sw)))
+(expect "fade-swept" (equal? swept-names (list "m-fade")))
+(expect "stable-survived-sweep" (string=? (life-motif-tier st5 "m-hop") "stable"))
+
+(define c5 (life-take-cues st5))
+(define st5b (car c5))
+(define cues5 (car (cdr c5)))
+(expect "sweep-cue-emitted" (and (pair? cues5) (string=? (hash-ref (car cues5) "kind" "") "sweep")))
+
+; 3. World switch: garden -> beijing -> space -> garden recalls m-hop
+(define st6 (life-switch-world st5b "beijing" 260000))
+(expect "beijing-no-recall-cue" (null? (car (cdr (life-take-cues st6)))))
+(define st7 (life-switch-world st6 "space" 270000))
+(define st8 (life-switch-world st7 "garden" 280000))
+(define c8 (life-take-cues st8))
+(define st8b (car c8))
+(define cues8 (car (cdr c8)))
+(expect "garden-recall-cue" (and (pair? cues8)
+                                 (string=? (hash-ref (car cues8) "kind" "") "recall")
+                                 (string=? (hash-ref (car cues8) "world" "") "garden")
+                                 (= (hash-ref (car cues8) "count" 0) 1)))
+
+; Pick biases toward recalled stable motif in garden
+(define active-sample (list (hash "name" "m-other") (hash "name" "m-hop")))
+(define picked0 (life-pick-motif st8b active-sample "garden" 0))
+(expect "pick-prefers-recalled" (string=? (hash-ref picked0 "name" "") "m-hop"))
+
+; 4. Surprise gate: suppresses low-surprise noise, allows high-surprise & player wishes
+(define sg-low (life-surprise-gate st8b 0.12 #f "track" 285000))
+(expect "low-surprise-blocked" (not (car (cdr sg-low))))
+(expect "low-surprise-reason" (string=? (car (cdr (cdr sg-low))) "low-surprise"))
+
+(define sg-high (life-surprise-gate (car sg-low) 0.72 #f "track" 286000))
+(expect "high-surprise-allowed" (car (cdr sg-high)))
+
+(define sg-wish (life-surprise-gate (car sg-high) 0.05 #t "wish" 287000))
+(expect "wish-bypasses-surprise" (car (cdr sg-wish)))
+
+; Pain surprise extraction
+(define fake-pain (hash "pains" (list (hash "surprise" 0.2) (hash "surprise" 0.82))))
+(expect "pain-surprise-max" (> (life-pain-surprise fake-pain) 0.8))
+
+; 5. Cone-budget & core-contract guard
+(define g-low (life-guard-mutation! (car sg-wish) "motifs-form" "(lambda () 1)"
+                (hash "surprise" 0.1 "now-ms" 288000)))
+(expect "guard-low-surprise" (and (not (hash-ref g-low "ok" #t))
+                                  (string=? (hash-ref g-low "reason" "") "low-surprise")))
+
+(define g-prot (life-guard-mutation! (hash-ref g-low "state") "rule-gravity" "(lambda () 99.0)"
+                 (hash "surprise" 0.95 "now-ms" 289000)))
+(expect "guard-core-protected" (and (not (hash-ref g-prot "ok" #t))
+                                    (string=? (hash-ref g-prot "reason" "") "contract")))
+
+(define g-bud (life-guard-mutation! (hash-ref g-prot "state") "motifs-form" "(lambda () 2)"
+                (hash "surprise" 0.95 "cone-size" 9 "budget" 4 "now-ms" 290000)))
+(expect "guard-budget-exceeded" (and (not (hash-ref g-bud "ok" #t))
+                                     (string=? (hash-ref g-bud "reason" "") "rebind-budget-exceeded")))
+
+; Enriched public items and summary payload
+(define st-final (hash-ref g-bud "state"))
+(define enriched (life-enrich-public st-final (list (hash "name" "m-hop" "state" "kept" "gain" 2.1 "reuse" 3)) 291000))
+(expect "enriched-tier-stable" (string=? (hash-ref (car enriched) "tier" "") "stable"))
+(expect "enriched-world-garden" (string=? (hash-ref (car enriched) "world" "") "garden"))
+
+(define summary (life-public-summary st-final 291000))
+(expect "summary-schema" (= (hash-ref summary "schema" 0) 1))
+(expect "summary-stable-count" (= (hash-ref (hash-ref summary "counts" (hash)) "stable" 0) 1))
+(expect "summary-events-nonempty" (> (length (hash-ref summary "events" (list))) 0))
+
+(if (= failures 0)
+  (begin (display "evo_life_test: OK") (newline))
+  (begin (display "evo_life_test: FAILED ") (display failures) (newline) (exit 1)))

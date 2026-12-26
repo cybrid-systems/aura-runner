@@ -1314,6 +1314,87 @@ html[data-wish="live"] #wish-fab .wish-dot {
   cursor: pointer;
 }
 .motif-pin:hover, .motif-ban:hover { background: var(--glass-surface-hover); }
+.motif-tier {
+  font-size: 10px;
+  font-weight: 700;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(120, 180, 255, 0.16);
+  color: #9ed0ff;
+}
+.motif-tier[data-tier="consolidating"], .life-pill[data-tier="consolidating"] {
+  background: rgba(245, 190, 75, 0.18);
+  color: #ffd479;
+}
+.motif-tier[data-tier="stable"], .life-pill[data-tier="stable"] {
+  background: rgba(95, 220, 155, 0.2);
+  color: #8bf5bd;
+}
+.lifecycle-ledger {
+  margin-bottom: 8px;
+  padding: 8px 9px;
+  border-radius: 10px;
+  background: rgba(6, 10, 18, 0.36);
+  border: 1px solid var(--glass-border);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.life-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+.life-pill {
+  font-size: 10px;
+  font-weight: 700;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: rgba(120, 180, 255, 0.14);
+  color: #9ed0ff;
+}
+.life-meta {
+  margin: 0;
+  font-family: var(--mono);
+  font-size: 10px;
+  color: var(--text-muted);
+}
+.life-events {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.life-ev {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 10px;
+  color: var(--text);
+}
+.life-ev-badge {
+  font-size: 9px;
+  font-weight: 700;
+  padding: 1px 5px;
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.1);
+  color: var(--accent-strong);
+  flex-shrink: 0;
+}
+.life-ev[data-kind="consolidate"] .life-ev-badge { background: rgba(95, 220, 155, 0.22); color: #8bf5bd; }
+.life-ev[data-kind="sweep"] .life-ev-badge { background: rgba(180, 190, 210, 0.18); color: #c7d2e6; }
+.life-ev[data-kind="recall"] .life-ev-badge { background: rgba(160, 130, 255, 0.22); color: #cbb6ff; }
+.life-ev[data-kind="refuse-contract"] .life-ev-badge,
+.life-ev[data-kind="refuse-budget"] .life-ev-badge { background: rgba(255, 110, 110, 0.22); color: #ff9c9c; }
+.life-ev-text {
+  font-family: var(--mono);
+  color: var(--text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 
 #notes {
   padding: 12px;
