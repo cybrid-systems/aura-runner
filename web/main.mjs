@@ -1419,6 +1419,26 @@ function applyPaint(msg) {
   window.__lumen = Object.assign(window.__lumen || {}, { paint: next });
 }
 
+let biomePinned = false;
+let wishPinned = false;
+
+function currentBiomeLabel() {
+  return (biomeSpec && biomeSpec.label) ? biomeSpec.label : biomeName;
+}
+
+function currentReturnWorld() {
+  if (!wishPinned && !biomePinned) return null;
+  if (!biomeName) return null;
+  const label = currentBiomeLabel();
+  return {
+    id: biomeName,
+    zh: label,
+    en: label,
+    mood: moodName,
+    spec: biomeSpec || null,
+  };
+}
+
 function applyVenue(msg) {
   applyPaint(msg);
   if (typeof msg.mult === "number") runMult = clampMult(msg.mult);
@@ -1426,6 +1446,8 @@ function applyVenue(msg) {
   biomeName = venue.name;
   biomeSpec = venue.spec;
   if (typeof msg.mood === "string" && MOODS.has(msg.mood)) moodName = msg.mood;
+  if (typeof msg.biomePin === "boolean") biomePinned = msg.biomePin;
+  if (typeof msg.wishPin === "boolean") wishPinned = msg.wishPin;
   applySky(msg);
   const id = msg["banner-id"];
   if (typeof id === "number" && id !== bannerId && typeof msg.banner === "string" && msg.banner) {
@@ -2067,6 +2089,13 @@ function connect() {
       window.__lumen = Object.assign(window.__lumen || {}, {
         motif: msg.motif || "",
         scene: msg.scene || "",
+        gardenScene: msg.scene || "",
+        biome: biomeName,
+        biomeLabel: currentBiomeLabel(),
+        world: biomeName,
+        mood: moodName,
+        biomePinned,
+        wishPinned,
         via: msg.via || "",
         flower: msg.flower,
         sky: msg.sky,
@@ -2083,10 +2112,18 @@ function connect() {
       applyScene(msg);
       applyLook(msg);
       applyVenue(msg);
+      const nextScene = msg.scene || (window.__lumen && window.__lumen.scene);
       window.__lumen = Object.assign(window.__lumen || {}, {
         chunks: msg.chunks,
         motif: msg.motif || (window.__lumen && window.__lumen.motif),
-        scene: msg.scene || (window.__lumen && window.__lumen.scene),
+        scene: nextScene,
+        gardenScene: nextScene,
+        biome: biomeName,
+        biomeLabel: currentBiomeLabel(),
+        world: biomeName,
+        mood: moodName,
+        biomePinned,
+        wishPinned,
         alive: true,
       });
     } else if (msg.op === "style") {
@@ -2651,6 +2688,13 @@ function publishProbe(now, force) {
     alive: true,
     motif: window.__lumen && window.__lumen.motif,
     scene: window.__lumen && window.__lumen.scene,
+    gardenScene: window.__lumen && window.__lumen.scene,
+    biome: biomeName,
+    biomeLabel: currentBiomeLabel(),
+    world: biomeName,
+    mood: moodName,
+    biomePinned,
+    wishPinned,
     via: window.__lumen && window.__lumen.via,
     chunks: window.__lumen && window.__lumen.chunks,
     cues: gardenNotes.map((row) => row.cue),
@@ -2670,9 +2714,11 @@ function publishProbe(now, force) {
   root.dataset.level = String(levelN);
   root.dataset.mult = String(runMult);
   root.dataset.combo = String(combo);
-  root.dataset.biomeLabel = biomeSpec && biomeSpec.label ? biomeSpec.label : biomeName;
+  root.dataset.biomeLabel = currentBiomeLabel();
   root.dataset.biome = biomeName;
   root.dataset.mood = moodName;
+  root.dataset.biomePinned = biomePinned ? "1" : "0";
+  root.dataset.wishPinned = wishPinned ? "1" : "0";
   root.dataset.banner = evoEl && !evoEl.hidden ? evoEl.textContent : "";
   root.dataset.goal = Number.isFinite(levelGoal) ? levelGoal.toFixed(1) : "";
   root.dataset.props = props.join(",");
@@ -3066,6 +3112,7 @@ function frame(now) {
           if (ev === "oops") {
             const started = startPortal(portal, {
               currentBiome: biomeName,
+              returnWorld: currentReturnWorld(),
               reduced,
               pitX: preX,
               pitLx: preLx,

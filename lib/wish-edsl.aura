@@ -204,7 +204,50 @@ If the wish cannot change the game, reply with the sentence only. No markdown, n
     (set! f (wr-replace-all f "(surface rock)" "(surface stone)"))
     (set! f (wr-replace-all f "(surface metal)" "(surface stone)"))
     (set! f (wr-replace-all f "(surface wood)" "(surface plank)"))
-    f))
+    (let* ((cl (extract-balanced f "(surface "))
+           (arg (if (and (string? cl) (> (string-length cl) 10))
+                  (trim-edges (substring cl 9 (- (string-length cl) 1)))
+                  "")))
+      (if (and (> (string-length arg) 0) (not (edsl-member? edsl-surfaces arg)))
+        (wr-clause-set f "surface" "stone")
+        f))))
+
+(define (wr-fix-body form)
+  (let* ((cl (extract-balanced form "(body "))
+         (arg (if (and (string? cl) (> (string-length cl) 7))
+                (trim-edges (substring cl 6 (- (string-length cl) 1)))
+                "")))
+    (if (and (> (string-length arg) 0) (not (edsl-member? edsl-bodies arg)))
+      (wr-clause-set form "body" "sun")
+      form)))
+
+(define (wr-fix-particles form)
+  (let ((cl (extract-balanced form "(particles ")))
+    (if (not (and (string? cl) (> (string-length cl) 12)))
+      form
+      (let* ((inner (trim-edges (substring cl 11 (- (string-length cl) 1))))
+             (sp (string-find inner " "))
+             (kind (if (> sp 0) (substring inner 0 sp) inner))
+             (amt-s (if (> sp 0) (trim-edges (substring inner (+ sp 1) (string-length inner))) "0.30"))
+             (amt (string->number amt-s))
+             (safe-kind (if (edsl-member? edsl-particles kind) kind "sparkles"))
+             (safe-amt (if (number? amt) (max 0.0 (min 0.45 (exact->inexact amt))) 0.30)))
+        (if (and (string=? kind safe-kind) (number? amt) (>= amt 0.0) (<= amt 0.45))
+          form
+          (wr-clause-set form "particles" (string-append safe-kind " " (wr-num2 safe-amt))))))))
+
+(define (wr-fix-light form)
+  (let* ((cl (extract-balanced form "(light "))
+         (arg (if (and (string? cl) (> (string-length cl) 8))
+                (trim-edges (substring cl 7 (- (string-length cl) 1)))
+                ""))
+         (v (if (> (string-length arg) 0) (string->number arg) #f)))
+    (if (and (number? v) (>= v 0.35) (<= v 1.10))
+      form
+      (if (> (string-length arg) 0)
+        (wr-clause-set form "light"
+          (wr-num2 (if (number? v) (max 0.40 (min 1.05 (exact->inexact v))) 0.85)))
+        form))))
 
 (define (wr-fix-fog form)
   (let ((ns (wr-clause-nums form "fog" 4)))
@@ -291,20 +334,33 @@ If the wish cannot change the game, reply with the sentence only. No markdown, n
 (define (wr-repair-biome form)
   (if (wr-ok? form)
     form
-    (let* ((f1 (wr-fix-contrast (wr-fix-sat (wr-fix-dark (wr-fix-fog (wr-fix-mood (wr-fix-surface form))))))))
+    (let* ((f1 (wr-fix-contrast
+                 (wr-fix-sat
+                   (wr-fix-dark
+                     (wr-fix-light
+                       (wr-fix-fog
+                         (wr-fix-mood
+                           (wr-fix-particles
+                             (wr-fix-body
+                               (wr-fix-surface form)))))))))))
       (if (wr-ok? f1)
         f1
         (let ((f2 (wr-fix-contrast f1)))
           (if (wr-ok? f2)
             f2
-            ; Still refused: a dark road the fog swallows, a road the
-            ; colour of an obstacle. Use a road and ground pair that
-            ; reads, and keep the model's sky, props and particles.
+            ; Still refused: try safe road/ground pairs first, then fall back
+            ; to safe props/curb if the model invented unknown prop kinds.
             (let* ((f3 (wr-clause-set (wr-clause-set f2 "road" "0.62 0.66 0.74") "ground" "0.16 0.18 0.26")))
               (if (wr-ok? f3)
                 f3
                 (let ((f4 (wr-clause-set (wr-clause-set f2 "road" "0.86 0.80 0.62") "ground" "0.30 0.42 0.30")))
-                  (if (wr-ok? f4) f4 #f))))))))))
+                  (if (wr-ok? f4)
+                    f4
+                    (let ((f5 (wr-clause-set f4 "props" "(crystal 0.22 1.10) (arch 0.16 1.00) (tree 0.18 1.00)")))
+                      (if (wr-ok? f5)
+                        f5
+                        (let ((f6 (wr-clause-set f5 "curb" "0.90 0.86 0.72")))
+                          (if (wr-ok? f6) f6 #f))))))))))))))
 
 ; A model sometimes answers a weather wish with a partial biome, e.g.
 ; (biome christmas-village (particles snow 0.35) (light 0.68) (mood cozy)).

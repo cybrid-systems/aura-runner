@@ -142,6 +142,7 @@ jobs:
           node --check scripts/check-render-occlusion.mjs
           node --check scripts/check-wish-edsl.mjs
           node --check scripts/check-otherworld.mjs
+          node --check scripts/check-wish-hold-portal.mjs
           node --check scripts/check-stall-coins.mjs
           node --check scripts/check-bridge-corrupt.mjs
       - name: Physics parity with the Aura golden
@@ -256,6 +257,8 @@ jobs:
         run: node scripts/check-wish-edsl.mjs
       - name: Otherworld differentiated physics, return buffs, and world-exclusive tunes
         run: node scripts/check-otherworld.mjs
+      - name: Wished world hold, portal save/restore, and explicit unlock
+        run: node scripts/check-wish-hold-portal.mjs
       - name: Portal sounds, portal stall, and coins past the law plaza
         run: node scripts/check-stall-coins.mjs
       - name: Rebind refusal falls back to set-code

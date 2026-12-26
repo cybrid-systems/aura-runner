@@ -212,13 +212,29 @@ export function createPortalState() {
     target: null,
     enteringOtherworld: true,
     transitions: 0,
+    returnWorld: null,
   };
 }
 
-// 双向世界切换：主世界踩坑 -> 轮换进入 4 个异世界；异世界踩坑 -> 穿越返回主世界下一场景。
+// 双向世界切换：主世界踩坑 -> 轮换进入 4 个异世界；异世界踩坑 -> 若有暂存的许愿世界则优先回到许愿世界，否则返回主世界下一场景。
 export function pickPortalDestination(state, currentBiome) {
   const cur = String(currentBiome || "garden");
   if (isOtherworld(cur)) {
+    if (state.returnWorld && state.returnWorld.id) {
+      const saved = state.returnWorld;
+      state.returnWorld = null;
+      const info = MAIN_TITLES[saved.id] || null;
+      return {
+        enteringOtherworld: false,
+        returnedWish: true,
+        id: saved.id,
+        zh: saved.zh || (info ? info.zh : saved.id),
+        en: saved.en || (info ? info.en : saved.id),
+        mood: saved.mood || (info ? info.mood : "day"),
+        accent: Array.isArray(saved.accent) ? saved.accent.slice() : (info ? info.accent.slice() : [0.55, 0.92, 0.58]),
+        spec: saved.spec || null,
+      };
+    }
     const id = MAIN_WORLDS[state.mainIdx % MAIN_WORLDS.length];
     state.mainIdx = (state.mainIdx + 1) % MAIN_WORLDS.length;
     const info = MAIN_TITLES[id] || MAIN_TITLES.garden;
@@ -253,6 +269,9 @@ export function portalBanner(target, lang) {
   if (target.enteringOtherworld) {
     return zh ? ("坠入异世界 · " + target.zh) : ("Entered Otherworld · " + target.en);
   }
+  if (target.returnedWish) {
+    return zh ? ("回到许愿世界 · " + target.zh) : ("Returned to Wished World · " + target.en);
+  }
   return zh ? ("重返主世界 · " + target.zh) : ("Returned to Main World · " + target.en);
 }
 
@@ -270,6 +289,16 @@ export function portalMessage(target, lang) {
 export function startPortal(state, opts) {
   if (!state || state.phase !== "idle") return false;
   const o = opts || {};
+  if (!isOtherworld(o.currentBiome) && o.returnWorld && o.returnWorld.id) {
+    state.returnWorld = {
+      id: String(o.returnWorld.id),
+      zh: o.returnWorld.zh || String(o.returnWorld.id),
+      en: o.returnWorld.en || String(o.returnWorld.id),
+      mood: o.returnWorld.mood || "day",
+      accent: Array.isArray(o.returnWorld.accent) ? o.returnWorld.accent.slice() : [0.55, 0.92, 0.58],
+      spec: o.returnWorld.spec || null,
+    };
+  }
   const dest = pickPortalDestination(state, o.currentBiome);
   state.phase = "falling";
   state.elapsedMs = 0;

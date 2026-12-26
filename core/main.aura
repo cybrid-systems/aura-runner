@@ -1537,6 +1537,8 @@
 (define sky-on #f)
 (define biome-pin #f)
 (define biome-pin-left 0)
+(define biome-wish-pin #f)
+(define portal-saved-wish #f)
 (define ARCHIVE-OFFER-CAP 12)
 (define (pin-biome! on?)
   (if (equal? on? #t)
@@ -1545,7 +1547,16 @@
       (set! biome-pin-left BIOME-PIN-TTL))
     (begin
       (set! biome-pin #f)
-      (set! biome-pin-left 0))))
+      (set! biome-pin-left 0)
+      (set! biome-wish-pin #f))))
+(define (pin-wish-biome! on?)
+  (if (equal? on? #t)
+    (begin
+      (set! biome-pin #t)
+      (set! biome-pin-left BIOME-PIN-TTL)
+      (set! biome-wish-pin #t)
+      (set! portal-saved-wish #f))
+    (pin-biome! #f)))
 ; Kept places, style by band. A clear may recombine two of them once the
 ; map has a pair. archive-wait skips that many clears after a keep.
 ; archive-offers caps how many children a run may try.
@@ -1660,7 +1671,7 @@
 (define (pin-builtin! name)
   (edsl-clear!)
   (set! biome-now name)
-  (pin-biome! #t)
+  (pin-wish-biome! #t)
   (set! edsl-enter? #f)
   (set! edsl-ready #f)
   (set! edsl-theme-now "")
@@ -1809,7 +1820,7 @@
     (begin
       (edsl-remember! child (if (string? id) id "grown"))
       (edsl-enter-look child)
-      (set! archive-wait 2)
+      (set! archive-wait 1)
       (note-fork! (note! "KEEP" "fair" "biome" "这个世界长大了一点" "world") #t)
       (if slot-mine (release-slot!) #f)
       #t)))
@@ -1900,17 +1911,41 @@
 ; than two kept worlds borrows the built-in presets, so a fresh run can
 ; pre-warm the pool before any world has been kept.
 (define (explore-parent-forms)
-  (let ((forms (if (hash? world-archive) (archive-forms-from-map world-archive) (list))))
+  (let* ((base (if (hash? world-archive) (archive-forms-from-map world-archive) (list)))
+         (forms (if (and (string? edsl-form) (> (string-length edsl-form) 0)
+                         (not (member edsl-form base)))
+                  (cons edsl-form base)
+                  base)))
     (if (>= (length forms) 2)
       forms
       (append forms
               (list (edsl-preset "garden") (edsl-preset "city")
                     (edsl-preset "space") (edsl-preset "coast"))))))
 
-; Live-run gate for background exploration: evolver on, not daily, a
-; client connected, and not pinned to a spoken world.
+; Live-run gate for background exploration: evolver on, not daily, and a
+; client connected. Stays active during wish holds so workers rehearse
+; variations compatible with the current wished world.
 (define (explore-live?)
-  (and evolver-on (not daily-on) conn (not biome-pin)))
+  (and evolver-on (not daily-on) conn))
+
+; During a wish hold, harvest one rehearsed candidate from the multi-fiber
+; pool on level clears into world-archive/edsl-pool without replacing the
+; player's active wished world. Keeps the pool flowing and pre-warms "换一个".
+(define (explore-harvest-wish!)
+  (if (not (and evolver-on (not daily-on) (> (explore-size) 0)))
+    #f
+    (let ((pooled (try (explore-take-form!) (catch (e) #f))))
+      (if (not (and (string? pooled) (> (string-length pooled) 0)))
+        #f
+        (begin
+          (set! explore-pool-used (+ explore-pool-used 1))
+          (load-slow!)
+          (let ((chk (edsl-check-cached pooled)))
+            (if (and (hash? chk) (hash-ref chk "ok" #f))
+              (begin
+                (edsl-remember! pooled (hash-ref chk "id" "grown"))
+                #t)
+              #f)))))))
 
 ; Feed the in-process multi-fiber pool from idle windows. Workers block
 ; on channel:recv while idle; nothing is dispatched once the pool is
@@ -2078,7 +2113,7 @@
         (begin
           (edsl-remember! child (hash-ref gate "id" "grown"))
           (edsl-enter-look child)
-          (set! archive-wait 2)
+          (set! archive-wait 1)
           (note-fork! (note! "KEEP" "fair" "biome" "这个世界长大了一点" "world") #t)
           (release-slot!)
           #t)
@@ -2182,7 +2217,8 @@
     (begin
       (set! archive-wait (- archive-wait 1))
       #f)
-    (if (= (modulo (biome-level lv) 2) 0)
+    (if (or (= (modulo (biome-level lv) 2) 0)
+            (and evolver-on (not daily-on) (> (explore-size) 0)))
       (if (and (< archive-offers ARCHIVE-OFFER-CAP)
                (or (archive-ready? world-archive)
                    ; A pre-warmed rehearsal pool (#197) can supply the
@@ -2293,6 +2329,9 @@
             (edsl-remember! text (hash-ref found "id"))
             #f)
           (edsl-enter-kept! text)
+          (if (not (string=? biome-note-mark "portal"))
+            (pin-wish-biome! #t)
+            #f)
           (if banner?
             (raise-banner! "venue" cue 0)
             #f)
@@ -2312,7 +2351,11 @@
                 (edsl-remember! text (hash-ref found "id"))
                 #f)
               (if enter?
-                (edsl-enter-kept! text)
+                (begin
+                  (edsl-enter-kept! text)
+                  (if (not (string=? biome-note-mark "portal"))
+                    (pin-wish-biome! #t)
+                    #f))
                 (set! edsl-ready text))
               (if (and enter? banner?)
                 (raise-banner! "venue" cue 0)
@@ -2450,10 +2493,17 @@
     ; paints a combination of a place, a mood, and a weather, or
     ; recombines two kept worlds. The scene below follows how the run
     ; went. A dream is not started on a clock.
-    (if (and biome-pin (not (pair? wish-hold)))
+    (if (and biome-pin (not biome-wish-pin) (not (pair? wish-hold)))
       (let ((st (biome-pin-step biome-pin biome-pin-left)))
         (set! biome-pin (equal? (hash-ref st "pin" #f) #t))
-        (set! biome-pin-left (hash-ref st "left" 0)))
+        (set! biome-pin-left (hash-ref st "left" 0))
+        (if (not biome-pin)
+          (note-soon! "KEEP" "unlock" "biome"
+                      (if (string=? wish-locale "zh")
+                        "世界锁定已结束，恢复关卡轮换"
+                        "World pin ended, level rotation resumed")
+                      "world" "")
+          #f))
       #f)
     (if (or biome-pin (pair? wish-hold))
       (begin
@@ -2530,7 +2580,8 @@
         (set! gate-followups
               (append gate-followups
                       (if (or biome-pin (pair? wish-hold))
-                        (append jobs (list (followup-job "grade" (lambda () (grade-step!)))
+                        (append jobs (list (followup-job "explore-harvest" (lambda () (explore-harvest-wish!)))
+                                         (followup-job "grade" (lambda () (grade-step!)))
                                          (followup-job "dress" (lambda () (dress-step!)))))
                         (append jobs (list (followup-job "archive" (lambda () (archive-visit! visit-at visit-name)))
                                            (followup-job "grade" (lambda () (grade-step!)))
@@ -3086,6 +3137,7 @@
   (set! sun-y-now 0.78)
   (set! sky-shift 0)
   (pin-biome! #f)
+  (set! portal-saved-wish #f)
   (set! archive-offers 0)
   (try (explore-reset!) (catch (e) #f))
   (set! explore-remote #f)
@@ -3299,6 +3351,7 @@
         "level" level-n "goal" level-x1 "level0" level-x0
         "phase" wave-phase
         "mult" run-mult "biome" biome-now "mood" mood-now "spec" edsl-spec "paint" (edsl-live-paint)
+        "biomePin" (if biome-pin #t #f) "wishPin" (if biome-wish-pin #t #f)
         "grade" grade-now
         "dress" dress-now
         "skybody" sky-body-now "sunuv" (list sun-x-now sun-y-now)
@@ -3370,6 +3423,7 @@
         "deck" deck-ids
         "props" props "proto" (proto-table props) "sun-hide" sun-hide "shown" shown
         "mult" run-mult "biome" biome-now "mood" mood-now "spec" edsl-spec "paint" (edsl-live-paint)
+        "biomePin" (if biome-pin #t #f) "wishPin" (if biome-wish-pin #t #f)
         "skybody" sky-body-now "sunuv" (list sun-x-now sun-y-now)
         "propshift" sky-shift
         "banner-id" banner-id "banner-kind" banner-kind
@@ -3516,6 +3570,7 @@
         "stall" (if stall-waiting #t #f)
         "props" props "proto" (proto-table props) "sun-hide" sun-hide "shown" shown
         "mult" run-mult "biome" biome-now "mood" mood-now "spec" edsl-spec "paint" (edsl-live-paint)
+        "biomePin" (if biome-pin #t #f) "wishPin" (if biome-wish-pin #t #f)
         "skybody" sky-body-now "sunuv" (list sun-x-now sun-y-now)
         "propshift" sky-shift
         "banner-id" banner-id "banner-kind" banner-kind
@@ -5822,6 +5877,7 @@
        (if (hash? next) (roster-text pals-rows next) #f)))
     ((string=? domain "world")
      (cond
+       (biome-wish-pin #f)
        ((not biome-pin) (model-world (+ seed (floor level-n)) edsl-pool))
        ((and (<= biome-pin-left 1) (string? edsl-form) (> (string-length edsl-form) 0))
         (model-world (+ seed (floor level-n)) (list edsl-form)))
@@ -5829,7 +5885,8 @@
     (else #f)))
 
 (define (model-install-world! form say)
-  (if (or (and biome-pin (> biome-pin-left 1))
+  (if (or biome-wish-pin
+          (and biome-pin (> biome-pin-left 1))
           (not (string? form)) (= (string-length form) 0)
           (and (string? edsl-form) (string=? form edsl-form)))
     #f
@@ -6195,7 +6252,17 @@
     (let ((form (car model-land)))
       (set! model-land #f)
       (model-install! "world" form (model-line "world" "")))
-    (begin
+    (if (and (not model-slice) evolver-on (not daily-on) (not biome-pin) (> (explore-size) 0))
+      (let ((pooled (try (explore-take-form!) (catch (e) #f))))
+        (if (and (string? pooled) (> (string-length pooled) 0))
+          (begin
+            (set! explore-pool-used (+ explore-pool-used 1))
+            (set! model-land (list pooled))
+            #t)
+          (let ((r (model-world-start (+ seed (floor level-n)) edsl-pool)))
+            (if (car r)
+              (begin (set! model-land (list (car (cdr r)))) #t)
+              (begin (set! model-slice (car (cdr r))) #t)))))
       (if model-slice
         (let ((r (model-world-step model-slice)))
           (if (car r)
@@ -6250,8 +6317,10 @@
          (set! model-i (+ model-i 1))
          (cond
            ((string=? arm "thing") (model-apply-thing!))
-           ((and (string=? arm "world") biome-pin
-                 (or (> biome-pin-left 1) (not (string? edsl-form)) (= (string-length edsl-form) 0)))
+           ((and (string=? arm "world")
+                 (or biome-wish-pin
+                     (and biome-pin
+                          (or (> biome-pin-left 1) (not (string? edsl-form)) (= (string-length edsl-form) 0)))))
             #f)
            ((and (string=? arm "obstacle") (not (cast-ready?))) #f)
            ((cast-ready?) (cast-start! arm))
@@ -8236,6 +8305,27 @@
            (string=? text "再换一个")
            (string=? (string-downcase text) "another world"))))
 
+(define (release-world-ask? text)
+  (and (string? text)
+       (let ((lo (string-downcase text)))
+         (or (string=? text "离开")
+             (string=? text "离开这个世界")
+             (string=? text "自由演化")
+             (string=? text "恢复自动")
+             (string=? text "恢复自动演化")
+             (string=? text "随便换")
+             (string=? text "取消锁定")
+             (string=? lo "leave world")
+             (string=? lo "unlock world")
+             (string=? lo "auto world")))))
+
+(define (portal-otherworld-id? id)
+  (and (string? id)
+       (or (string=? id "crystal-abyss")
+           (string=? id "ember-hollow")
+           (string=? id "mirror-sea")
+           (string=? id "star-sanctum"))))
+
 (define (preview-drop!)
   (set! wish-hold #f))
 
@@ -8280,46 +8370,89 @@
 
 
 ; 玩家掉入坑洞穿越到异世界或返回主世界时，同步切换后端当前群系并下发规则。
+; 若玩家当前处于许愿世界，进异世界时暂存原许愿世界，返回主世界时自动恢复并记录日志。
 (define (on-portal c msg)
   (load-slow!)
   (let* ((raw (hash-ref msg "biome" ""))
          (target (if (string? raw) raw ""))
          (lang (wish-lang (hash-ref msg "lang" "")))
+         (entering-ow (or (equal? (hash-ref msg "otherworld" #f) #t)
+                          (portal-otherworld-id? target)))
          (preset (edsl-preset target)))
     (set! wish-locale lang)
-    (if (string? preset)
-      (let* ((chk (edsl-check preset))
-             (ph (if (and (hash? chk) (hash-ref chk "ok" #f)) (hash-ref chk "physics" #f) #f)))
-        (set! biome-note-mark "portal")
-        (consider-edsl! preset (edsl-say target lang) #t #t)
-        (set! biome-note-mark "world")
-        ; 应用异世界差异化物理法则（或返回主世界时恢复基线物理）
-        (if (hash? ph)
-          ; 预设的异世界物理已由 edsl-check 限定在可达范围内。这里不再
-          ; 同步 layout + autopilot 预演：那一步在切换世界的消息里阻塞
-          ; 读循环约 1.8s，画面会停住。
-          (let ((g-v (hash-ref ph "gravity" g-now))
-                (j-v (hash-ref ph "jump" jump-now)))
-            (set! g-now g-v)
-            (set! jump-now j-v)
-            (set! published-g g-now)
-            (set! published-jump jump-now)
-            (set! tick-rules #f)
-            (set! rules-dirty #t))
-          (let ((base (law-active-compose (law-base-rules) law-active)))
-            (set! g-now (hash-ref base "g" g-now))
-            (set! jump-now (hash-ref base "jump" jump-now))
-            (set! published-g g-now)
-            (set! published-jump jump-now)
-            (set! tick-rules #f)
-            (set! rules-dirty #t)))
-        ; 切换世界专属配乐（下一小节边界无缝切入）
-        (apply-wish-tune! c (otherworld-tune target) "")
+    (if (and (not entering-ow) (pair? portal-saved-wish))
+      (let* ((saved portal-saved-wish)
+             (s-biome (list-ref saved 0))
+             (s-form (list-ref saved 1))
+             (s-mood (list-ref saved 3))
+             (s-name (if (string=? lang "zh") (edsl-zh s-biome) (edsl-title s-biome)))
+             (cue (if (string=? lang "zh")
+                    (string-append "已从异世界回到许愿世界 · " s-name)
+                    (string-append "Returned to wished world · " s-name))))
+        (set! portal-saved-wish #f)
+        (if (and (string? s-form) (> (string-length s-form) 0))
+          (edsl-enter-kept! s-form)
+          (begin (edsl-clear!) (set! biome-now s-biome)))
+        (set! mood-now s-mood)
+        (pin-wish-biome! #t)
+        (let ((base (law-active-compose (law-base-rules) law-active)))
+          (set! g-now (hash-ref base "g" g-now))
+          (set! jump-now (hash-ref base "jump" jump-now))
+          (set! published-g g-now)
+          (set! published-jump jump-now)
+          (set! tick-rules #f)
+          (set! rules-dirty #t))
+        (raise-banner! "venue" cue 0)
+        (note! "KEEP" "fair" "biome" cue "portal")
+        (apply-wish-tune! c (otherworld-tune s-biome) "")
         (flush-notes! c)
-        (if rules-dirty
-          (send-rules! c)
-          #f))
-      #f)))
+        (if rules-dirty (send-rules! c) #f)
+        #t)
+      (if (string? preset)
+        (let* ((saved-now (if (and entering-ow biome-wish-pin (not (pair? portal-saved-wish)))
+                            (begin
+                              (set! portal-saved-wish (list biome-now edsl-form edsl-spec mood-now))
+                              #t)
+                            #f))
+               (chk (edsl-check preset))
+               (ph (if (and (hash? chk) (hash-ref chk "ok" #f)) (hash-ref chk "physics" #f) #f))
+               (say (if saved-now
+                      (string-append (edsl-say target lang)
+                                     (if (string=? lang "zh")
+                                       "（原许愿世界已暂存，返回后恢复）"
+                                       " (wished world saved for return)"))
+                      (edsl-say target lang))))
+          (set! biome-wish-pin #f)
+          (set! biome-note-mark "portal")
+          (consider-edsl! preset say #t #t)
+          (set! biome-note-mark "world")
+          ; 应用异世界差异化物理法则（或返回主世界时恢复基线物理）
+          (if (hash? ph)
+            ; 预设的异世界物理已由 edsl-check 限定在可达范围内。这里不再
+            ; 同步 layout + autopilot 预演：那一步在切换世界的消息里阻塞
+            ; 读循环约 1.8s，画面会停住。
+            (let ((g-v (hash-ref ph "gravity" g-now))
+                  (j-v (hash-ref ph "jump" jump-now)))
+              (set! g-now g-v)
+              (set! jump-now j-v)
+              (set! published-g g-now)
+              (set! published-jump jump-now)
+              (set! tick-rules #f)
+              (set! rules-dirty #t))
+            (let ((base (law-active-compose (law-base-rules) law-active)))
+              (set! g-now (hash-ref base "g" g-now))
+              (set! jump-now (hash-ref base "jump" jump-now))
+              (set! published-g g-now)
+              (set! published-jump jump-now)
+              (set! tick-rules #f)
+              (set! rules-dirty #t)))
+          ; 切换世界专属配乐（下一小节边界无缝切入）
+          (apply-wish-tune! c (otherworld-tune target) "")
+          (flush-notes! c)
+          (if rules-dirty
+            (send-rules! c)
+            #f))
+        #f))))
 
 (define (apply-hero-edsl! c form say)
   (load-slow!)
@@ -8841,10 +8974,23 @@
         ((banned? text) (wish-note! "ROLLBACK" "banned"))
         ((edsl-save-ask? text)
          (persist-biomes! #t))
+        ((release-world-ask? text)
+         (pin-biome! #f)
+         (set! portal-saved-wish #f)
+         (set! rules-dirty #t)
+         (note! "KEEP" "unlock" "biome"
+                (if (string=? wish-locale "zh")
+                  "已解除世界锁定，恢复自由演化"
+                  "World unlocked, evolution resumed")
+                "wish"))
         ((grow-ask? text)
          (if (or (llm-posting?) (chat-open?) trial-open)
            (note! "ROLLBACK" "busy" "biome" (world-stay) "world")
-           (archive-offer! #t)))
+           (begin
+             (pin-biome! #f)
+             (set! portal-saved-wish #f)
+             (set! rules-dirty #t)
+             (archive-offer! #t))))
         ((wish-edsl-dispatch! c raw text) #t)
         ((wish-local-place! text) #t)
         ((and llm-on)
@@ -9121,7 +9267,7 @@
         "bend" bend-now "loot" loot-now
         "deck" deck-ids "laws" law-active "g-lock" g-lock "g-held" g-held "speed-lock" speed-lock
         "seed" seed "level" level-n "form" form "pace" pace "band" band
-        "mult" run-mult "biome" biome-now "mood" mood-now "edsl" edsl-form "pin" biome-pin "pin-left" biome-pin-left
+        "mult" run-mult "biome" biome-now "mood" mood-now "edsl" edsl-form "pin" biome-pin "pin-left" biome-pin-left "wish-pin" biome-wish-pin
         "chal-coins" chal-coins "chal-done" chal-done
         "banner-id" banner-id "banner-kind" banner-kind
         "banner-text" banner-text "banner-gain" banner-gain
@@ -9200,6 +9346,7 @@
       (edsl-clear!)))
   (set! mood-now (mood-known (hash-ref saved "mood" "day")))
   (set! biome-pin (equal? (hash-ref saved "pin" #f) #t))
+  (set! biome-wish-pin (equal? (hash-ref saved "wish-pin" #f) #t))
   (set! biome-pin-left
         (if biome-pin
           (let ((pl (hash-ref saved "pin-left" BIOME-PIN-TTL)))
