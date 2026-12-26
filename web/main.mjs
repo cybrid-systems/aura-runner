@@ -12,7 +12,7 @@ import { COMBO_HEART, HEART_IFRAME, HEARTS_MAX, heartsBlank, heartsHit, heartsRe
 import { raceGate, raceRead } from "./race.mjs";
 import { GRADE_CITY, activeGrade, forceGrade, setActiveGrade } from "./grade.mjs";
 import { activeDress, setActiveDress } from "./dress.mjs";
-import { acceptSpec, createRenderer, setPaintBg, setPaintMix, takeVenue } from "./render.mjs";
+import { acceptSpec, createRenderer, setPaintBg, setPaintEvolution, setPaintMix, takeVenue } from "./render.mjs";
 import { createFallback } from "./fallback.mjs";
 import { readQualityMode, writeQualityMode } from "./quality.mjs";
 import { createInput } from "./input.mjs";
@@ -1424,17 +1424,25 @@ function showEvo(text) {
   bannerUntil = performance.now() + 1700;
 }
 
-const paintBarEl = document.getElementById("paint-bar");
 const diffTierEl = document.getElementById("diff-tier");
+const worldBadgePaintEl = document.getElementById("world-badge-paint");
 let paintBgNowUi = "";
+let paintAutoUi = true;
 let diffTierUi = 1;
 
-function syncPaintBar(style) {
-  const active = style || "default";
-  if (!paintBarEl) return;
-  paintBarEl.querySelectorAll("button[data-paint]").forEach((btn) => {
-    btn.setAttribute("aria-pressed", btn.dataset.paint === active ? "true" : "false");
-  });
+const PAINT_BADGE = {
+  zh: { vangogh: "梵高", picasso: "毕加索", davinci: "达芬奇", raphael: "拉斐尔" },
+  en: { vangogh: "Van Gogh", picasso: "Picasso", davinci: "Da Vinci", raphael: "Raphael" },
+};
+
+// Plain text inside the world badge: current master, plus a lock mark
+// while a spoken painting is being held. Never a button.
+function syncPaintBadge() {
+  if (!worldBadgePaintEl) return;
+  const name = (PAINT_BADGE[LANG === "zh" ? "zh" : "en"])[paintBgNowUi];
+  if (!name) { worldBadgePaintEl.hidden = true; worldBadgePaintEl.textContent = ""; return; }
+  worldBadgePaintEl.textContent = paintAutoUi ? name : name + (LANG === "zh" ? " · 锁定" : " · held");
+  worldBadgePaintEl.hidden = false;
 }
 
 function syncDiffBadge(tier, dynamicOn) {
@@ -1450,8 +1458,15 @@ function applyPaint(msg) {
   if (!msg) return;
   if (typeof msg.paintBg === "string") {
     paintBgNowUi = setPaintBg(msg.paintBg);
-    syncPaintBar(paintBgNowUi);
-    window.__lumen = Object.assign(window.__lumen || {}, { paintBg: paintBgNowUi });
+  }
+  if (typeof msg.paintAuto === "boolean") paintAutoUi = msg.paintAuto;
+  if (typeof msg.paintBg === "string" || typeof msg.paintAuto === "boolean") {
+    syncPaintBadge();
+    window.__lumen = Object.assign(window.__lumen || {}, { paintBg: paintBgNowUi, paintAuto: paintAutoUi });
+  }
+  if (typeof msg.paintEvo === "number") {
+    setPaintEvolution(msg.paintEvo, msg.paintGen);
+    window.__lumen = Object.assign(window.__lumen || {}, { paintEvo: msg.paintEvo, paintGen: msg.paintGen });
   }
   if (typeof msg.diffTier === "number") {
     syncDiffBadge(msg.diffTier, msg.diffDynamic !== false);
@@ -4368,13 +4383,7 @@ function localizeChrome() {
     pauseBtn.setAttribute("aria-label", isZh ? "暂停" : "Pause");
     pauseBtn.title = isZh ? "暂停 (Esc / P)" : "Pause (Esc / P)";
   }
-  if (paintBarEl && !isZh) {
-    const labels = { default: "Default", vangogh: "Van Gogh", picasso: "Picasso", davinci: "Da Vinci", raphael: "Raphael" };
-    paintBarEl.querySelectorAll("button[data-paint]").forEach((btn) => {
-      const k = btn.dataset.paint;
-      if (labels[k]) btn.textContent = labels[k];
-    });
-  }
+  syncPaintBadge();
   if (wishChips && !isZh) {
     const chips = [
       ["switch to van gogh starry night background", "Van Gogh"],
@@ -4496,19 +4505,6 @@ if (debugOpenBtn) {
   });
 }
 if (debugCloseBtn) debugCloseBtn.addEventListener("click", () => setDebugOpen(false));
-if (paintBarEl) {
-  paintBarEl.addEventListener("click", (e) => {
-    const btn = e.target && e.target.closest("button[data-paint]");
-    if (!btn) return;
-    const style = btn.dataset.paint || "default";
-    paintBgNowUi = setPaintBg(style);
-    syncPaintBar(paintBgNowUi);
-    if (ws && ws.readyState === 1) {
-      ws.send(JSON.stringify({ op: "paint", style }));
-    }
-    if (canvas) canvas.focus();
-  });
-}
 if (wishFab) {
   wishFab.addEventListener("click", () => {
     setWishOpen(wishPopover ? wishPopover.hidden : true);

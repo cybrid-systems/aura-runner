@@ -9,7 +9,15 @@ import "./core-env.mjs";
 import net from "node:net";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import fs from "node:fs";
 import { PAINT_BG_STYLES, setPaintBg, paintBgNow } from "../web/render.mjs";
+
+// No clickable painting switcher on the main screen.
+const html = fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "web", "index.html"), "utf8");
+const mainSrc = fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "web", "main.mjs"), "utf8");
+assert.ok(!html.includes("paint-bar") && !html.includes("data-paint="), "painting button bar must be removed");
+assert.ok(!mainSrc.includes("paint-bar") && !mainSrc.includes("data-paint"), "main.mjs must not wire painting buttons");
+assert.ok(html.includes('id="world-badge-paint"'), "world badge shows the current painting as plain text");
 
 // 0. Frontend render.mjs painting API check
 assert.deepEqual(PAINT_BG_STYLES, ["default", "vangogh", "picasso", "davinci", "raphael"]);
@@ -77,7 +85,7 @@ async function readUntil(io, pred, limit = 80) {
   throw new Error("no match: " + JSON.stringify(got.slice(-6)));
 }
 
-const env = { ...process.env, AURA_RUNNER_PORT: String(port), LUMEN_SKIP_DREAM: "1" };
+const env = { ...process.env, AURA_RUNNER_PORT: String(port), LUMEN_SKIP_DREAM: "1", LUMEN_TICK_MS: "250" };
 delete env.LUMEN_DEEPSEEK_KEY;
 delete env.LUMEN_MINIMAX_KEY;
 delete env.LLM_API_KEY;
@@ -93,8 +101,24 @@ try {
   io.send({ op: "hello", seed: 42, lang: "zh-CN" });
   const wMsgs = await readUntil(io, (m) => m.op === "welcome");
   const welcome = wMsgs.find((m) => m.op === "welcome");
-  assert.equal(welcome.paintBg, "");
+  assert.equal(welcome.paintBg, "vangogh", "auto rotation starts on a master painting");
+  assert.equal(welcome.paintAuto, true, "auto rotation is on by default");
   assert.equal(welcome.diffTier, 1);
+
+  // Auto rotation with run time, and evolution keeps changing meanwhile.
+  const seen = [];
+  let evo0 = null, evo1 = null;
+  for (let i = 0; i < 420; i++) {
+    io.send({ op: "tick", jump: 0, slide: 0, lane: 0 });
+    const batch = await readUntil(io, (m) => m.op === "state", 25);
+    for (const m of batch) {
+      if (typeof m.paintBg === "string" && m.paintBg && seen[seen.length - 1] !== m.paintBg) seen.push(m.paintBg);
+      if (typeof m.paintEvo === "number") { if (evo0 === null) evo0 = m.paintEvo; evo1 = m.paintEvo; }
+    }
+    if (seen.length >= 3) break;
+  }
+  assert.ok(seen.length >= 3, "paintings auto-rotate over run time/distance: " + JSON.stringify(seen));
+  assert.ok(evo1 > evo0, `evolution advances ${evo0} -> ${evo1}`);
 
   // 1. Direct op: "paint" switching across all 4 masters + default
   for (const [style, expectMix] of [
@@ -107,6 +131,7 @@ try {
     const got = await readUntil(io, (m) => m.op === "rules" && m.paintBg === style);
     const rules = got.find((m) => m.op === "rules" && m.paintBg === style);
     assert.deepEqual(rules.paint, expectMix, `paint mix for ${style}`);
+    assert.equal(rules.paintAuto, false, `spoken/protocol painting ${style} is held`);
     assert.ok(got.some((m) => m.op === "decision" && m.arm === "paint" && m.kind === "KEEP"), `KEEP note for ${style}`);
   }
 
@@ -134,8 +159,22 @@ try {
   assert.ok(sawRichChunk, "expected at least one origin=rich obstacle chunk while running");
   assert.ok(maxSpeed >= 9.2, "expected brisk base/dynamic speed >= 9.2, got " + maxSpeed);
 
+  // Resume automatic rotation by voice.
+  io.send({ op: "wish", text: "恢复自动换画", lang: "zh-CN", source: "voice" });
+  const autoGot = await readUntil(io, (m) => m.op === "rules" && m.paintAuto === true);
+  assert.ok(autoGot.some((m) => m.op === "decision" && m.kind === "KEEP" && String(m.cue || "").includes("自动")), "resume auto cue");
+  const heldBg = autoGot.find((m) => m.op === "rules").paintBg;
+  const after = [];
+  for (let i = 0; i < 420; i++) {
+    io.send({ op: "tick", jump: 0, slide: 0, lane: 0 });
+    const batch = await readUntil(io, (m) => m.op === "state", 25);
+    for (const m of batch) if (typeof m.paintBg === "string" && m.paintBg !== heldBg) after.push(m.paintBg);
+    if (after.length) break;
+  }
+  assert.ok(after.length > 0, "auto rotation continues after resume");
+
   sock.destroy();
-  console.log(`paint-intent-e2e ok  4 masters + compound voice wish + rich chunk + speed=${maxSpeed.toFixed(2)}`);
+  console.log(`paint-intent-e2e ok  no buttons + auto rotation + evolution + resume auto + 4 masters + compound voice wish + rich chunk + speed=${maxSpeed.toFixed(2)}`);
 } finally {
   child.kill("SIGTERM");
 }

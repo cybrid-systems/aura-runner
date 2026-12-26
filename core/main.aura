@@ -1610,7 +1610,49 @@
 (define chal-done #f)
 (define biome-now "garden")
 
-(define paint-bg-now "")
+(define paint-bg-now "vangogh")
+(define paint-auto? #t)
+(define paint-slot-ms 0.0)
+(define paint-slot-x 0.0)
+(define paint-slot-level 1)
+(define paint-lock-ms 0.0)
+(define paint-evo 0.0)
+(define paint-gen 0)
+
+(define (paint-slot-reset!)
+  (set! paint-slot-ms 0.0)
+  (set! paint-slot-x (player-x player))
+  (set! paint-slot-level level-n))
+
+(define (paint-round v)
+  (/ (floor (+ (* v 1000.0) 0.5)) 1000.0))
+
+; Called once per tick. Evolution keeps moving while a painting stays;
+; auto mode advances to the next master when the slot is due; a spoken
+; lock releases back to auto after PAINT-LOCK-MS of run time.
+(define (paint-tick! dt-ms)
+  (let ((dt (if (and (number? dt-ms) (> dt-ms 0.0)) dt-ms 0.0)))
+    (set! paint-evo (paint-evo-value run-ms (player-x player) level-combo diff-tier))
+    (set! paint-gen (paint-evo-gen paint-evo))
+    (if (not paint-auto?)
+      (begin
+        (set! paint-lock-ms (+ paint-lock-ms dt))
+        (if (>= paint-lock-ms PAINT-LOCK-MS)
+          (begin
+            (set! paint-auto? #t)
+            (paint-slot-reset!))
+          #f))
+      (begin
+        (set! paint-slot-ms (+ paint-slot-ms dt))
+        (if (paint-auto-due? paint-slot-ms
+                            (- (player-x player) paint-slot-x)
+                            (> level-n paint-slot-level))
+          (begin
+            (set! paint-bg-now (paint-bg-next paint-bg-now))
+            (paint-slot-reset!)
+            (set! rules-dirty #t)
+            (set! rules-thin #f))
+          #f)))))
 (define diff-tier 1)
 (define diff-offset 0)
 (define diff-dynamic? #t)
@@ -3513,6 +3555,12 @@
   (set! diff-dynamic? #t)
   (set! obstacle-bias "")
   (set! rich-variant 0)
+  (set! paint-bg-now "vangogh")
+  (set! paint-auto? #t)
+  (set! paint-lock-ms 0.0)
+  (set! paint-evo 0.0)
+  (set! paint-gen 0)
+  (paint-slot-reset!)
   (set! skill-seen 0.0)
   (set! run-mult 1)
   (set! chal-coins 0)
@@ -3737,7 +3785,8 @@
         "props" props "proto" (proto-table props) "sun-hide" sun-hide "shown" shown
         "level" level-n "goal" level-x1 "level0" level-x0
         "phase" wave-phase
-        "mult" run-mult "biome" biome-now "mood" mood-now "spec" edsl-spec "paint" (edsl-live-paint) "paintBg" paint-bg-now "diffTier" diff-tier "diffDynamic" diff-dynamic? "obstacleBias" obstacle-bias
+        "paintEvo" (paint-round paint-evo) "paintGen" paint-gen
+        "mult" run-mult "biome" biome-now "mood" mood-now "spec" edsl-spec "paint" (edsl-live-paint) "paintBg" paint-bg-now "paintAuto" (if paint-auto? #t #f) "diffTier" diff-tier "diffDynamic" diff-dynamic? "obstacleBias" obstacle-bias
         "biomePin" (if biome-pin #t #f) "wishPin" (if biome-wish-pin #t #f)
         "grade" grade-now
         "dress" dress-now
@@ -3809,7 +3858,8 @@
         "thing" (if (hash? thing-live) (hash-ref thing-live "public" #f) #f)
         "deck" deck-ids
         "props" props "proto" (proto-table props) "sun-hide" sun-hide "shown" shown
-        "mult" run-mult "biome" biome-now "mood" mood-now "spec" edsl-spec "paint" (edsl-live-paint) "paintBg" paint-bg-now "diffTier" diff-tier "diffDynamic" diff-dynamic? "obstacleBias" obstacle-bias
+        "paintEvo" (paint-round paint-evo) "paintGen" paint-gen
+        "mult" run-mult "biome" biome-now "mood" mood-now "spec" edsl-spec "paint" (edsl-live-paint) "paintBg" paint-bg-now "paintAuto" (if paint-auto? #t #f) "diffTier" diff-tier "diffDynamic" diff-dynamic? "obstacleBias" obstacle-bias
         "biomePin" (if biome-pin #t #f) "wishPin" (if biome-wish-pin #t #f)
         "skybody" sky-body-now "sunuv" (list sun-x-now sun-y-now)
         "propshift" sky-shift
@@ -3888,7 +3938,9 @@
         "watchdogs" llm-watchdogs
         "stall" (if stall-waiting #t #f)
         "mult" run-mult
-        "biome" biome-now)))
+        "biome" biome-now
+        "paintBg" paint-bg-now "paintAuto" (if paint-auto? #t #f)
+        "paintEvo" (paint-round paint-evo) "paintGen" paint-gen)))
 
 (define (state-full-msg ev)
   (hash "op" "state"
@@ -3956,7 +4008,8 @@
         "watchdogs" llm-watchdogs
         "stall" (if stall-waiting #t #f)
         "props" props "proto" (proto-table props) "sun-hide" sun-hide "shown" shown
-        "mult" run-mult "biome" biome-now "mood" mood-now "spec" edsl-spec "paint" (edsl-live-paint) "paintBg" paint-bg-now "diffTier" diff-tier "diffDynamic" diff-dynamic? "obstacleBias" obstacle-bias
+        "paintEvo" (paint-round paint-evo) "paintGen" paint-gen
+        "mult" run-mult "biome" biome-now "mood" mood-now "spec" edsl-spec "paint" (edsl-live-paint) "paintBg" paint-bg-now "paintAuto" (if paint-auto? #t #f) "diffTier" diff-tier "diffDynamic" diff-dynamic? "obstacleBias" obstacle-bias
         "biomePin" (if biome-pin #t #f) "wishPin" (if biome-wish-pin #t #f)
         "skybody" sky-body-now "sunuv" (list sun-x-now sun-y-now)
         "propshift" sky-shift
@@ -4079,6 +4132,7 @@
         (set! cleared (take-n cleared 32))
         #f)
       (set! run-ms (+ run-ms (* PHYS-DT 1000.0)))
+        (paint-tick! (* PHYS-DT 1000.0))
       (let* ((ev0 (car (cdr (cdr r))))
              (ward (ward-step ward-ready ward-left ev0 PHYS-DT))
              (held (car (cdr (cdr ward)))))
@@ -9050,20 +9104,39 @@
 ; ---- Famous painting background, dynamic difficulty, obstacle bias & multi-intent executors ----
 (define (apply-paint-bg! c raw-style emit-note?)
   (let* ((s (trim-edges (string-downcase (if (string? raw-style) raw-style ""))))
-         (next (if (string=? s "next") (paint-bg-next paint-bg-now) (paint-bg-canon s)))
+         (canon (paint-bg-canon s))
+         (next (cond
+                 ((string=? s "next") (paint-bg-next paint-bg-now))
+                 ((and (string? canon) (string=? canon "")) "auto")
+                 (else canon)))
          (zh (string=? wish-locale "zh")))
     (if (not (string? next))
       #f
+      (if (string=? next "auto")
+        (begin
+          (set! paint-auto? #t)
+          (set! paint-lock-ms 0.0)
+          (paint-slot-reset!)
+          (set! rules-dirty #t)
+          (set! rules-thin #f)
+          (let ((cue (if zh "已恢复名画自动轮换，画风会随时间和路程继续演变" "Painting rotation is automatic again")))
+            (if emit-note? (note! "KEEP" "fair" "paint" cue "auto") #f)
+            cue))
       (let* ((label (paint-bg-label next wish-locale))
-             (cue (if zh (string-append "背景已切换：" label) (string-append "Background: " label))))
+             (cue (if zh
+                    (string-append "背景已切换：" label "（保持一段时间后恢复自动轮换）")
+                    (string-append "Background: " label " (held for a while, then auto rotation resumes)"))))
         (set! paint-bg-now next)
+        (set! paint-auto? #f)
+        (set! paint-lock-ms 0.0)
+        (paint-slot-reset!)
         (set! rules-dirty #t)
         (set! rules-thin #f)
         (raise-banner! "paint" label 0)
         (if emit-note?
           (note! "KEEP" "fair" "paint" cue next)
           #f)
-        cue))))
+        cue)))))
 
 (define (apply-course-diff! c mode emit-note?)
   (let* ((m (trim-edges (string-downcase (if (string? mode) mode ""))))

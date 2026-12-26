@@ -18,6 +18,7 @@
        (paint-bg-valid? "davinci")
        (paint-bg-valid? "raphael")
        (paint-bg-valid? "default")
+       (paint-bg-valid? "auto")
        (not (paint-bg-valid? "unknown-painter"))))
 
 (expect "paint-cycle"
@@ -25,7 +26,31 @@
        (string=? (paint-bg-next "vangogh") "picasso")
        (string=? (paint-bg-next "picasso") "davinci")
        (string=? (paint-bg-next "davinci") "raphael")
-       (string=? (paint-bg-next "raphael") "")))
+       (string=? (paint-bg-next "raphael") "vangogh")))
+
+; Auto rotation: due by time (~32 s), by distance, or by a new level after a short stay
+(expect "paint-auto-due"
+  (and (not (paint-auto-due? 5000.0 20.0 #f))
+       (paint-auto-due? 32000.0 20.0 #f)
+       (paint-auto-due? 5000.0 280.0 #f)
+       (paint-auto-due? 13000.0 20.0 #t)
+       (not (paint-auto-due? 3000.0 20.0 #t))
+       (>= PAINT-AUTO-MS 28000.0) (<= PAINT-AUTO-MS 38000.0)
+       (> PAINT-LOCK-MS PAINT-AUTO-MS)))
+
+; Continuous evolution grows with run time, distance, combo and difficulty
+(define e0 (paint-evo-value 0.0 0.0 0 1))
+(define e1 (paint-evo-value 15000.0 120.0 0 1))
+(define e2 (paint-evo-value 40000.0 380.0 6 3))
+(expect "paint-evo-grows" (and (= e0 0.0) (> e1 e0) (> e2 e1)))
+(expect "paint-evo-gen" (and (= (paint-evo-gen 0.4) 0) (= (paint-evo-gen 3.7) 3)))
+
+; Resume-auto voice commands
+(expect "paint-auto-intent"
+  (and (wi-has-val? (parse-wish-intents "恢复自动换画") "paint-bg" "auto")
+       (wi-has-val? (parse-wish-intents "自动切换画风") "paint-bg" "auto")
+       (wi-has-val? (parse-wish-intents "resume auto painting") "paint-bg" "auto")
+       (wi-has-val? (parse-wish-intents "恢复默认背景") "paint-bg" "auto")))
 
 (expect "paint-mix-vectors"
   (and (equal? (paint-bg-mix "vangogh") (list 1.0 0.0 0.0 0.0))

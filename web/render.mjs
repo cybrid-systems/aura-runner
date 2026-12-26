@@ -1715,20 +1715,33 @@ export const PAINT_BG_STYLES = ["default", "vangogh", "picasso", "davinci", "rap
 const PAINT_BG_INDEX = { default: 0, "": 0, vangogh: 1, picasso: 2, davinci: 3, raphael: 4 };
 let paintBgName = "";
 let paintBgId = 0;
-let paintBgBlend = 0;
+let paintBgPrevId = 0;
+let paintBgBlend = 1;
+let paintSkyAt = 0;
+let paintEvoTarget = 0;
+let paintEvoShown = 0;
+let paintGenNow = 0;
 export function setPaintBg(style) {
   const s = typeof style === "string" ? style.trim().toLowerCase() : "";
   const id = PAINT_BG_INDEX[s] ?? 0;
   const canon = id === 0 ? "" : PAINT_BG_STYLES[id];
   if (canon !== paintBgName) {
+    // Crossfade from whatever is on screen to the next painting.
+    paintBgPrevId = paintBgBlend >= 0.5 ? paintBgId : paintBgPrevId;
     paintBgName = canon;
     paintBgId = id;
-    if (id === 0) paintBgBlend = 0;
-    else paintBgBlend = Math.min(paintBgBlend, 0.15);
+    paintBgBlend = 0;
   }
   return paintBgName;
 }
 export function paintBgNow() { return paintBgName; }
+export function setPaintEvolution(evo, gen) {
+  const e = Number(evo);
+  if (Number.isFinite(e) && e >= 0) paintEvoTarget = e;
+  const g = Number(gen);
+  if (Number.isFinite(g) && g >= 0) paintGenNow = Math.floor(g);
+}
+export function paintEvolutionNow() { return { evo: paintEvoShown, target: paintEvoTarget, gen: paintGenNow }; }
 
 const SKY_FS = `#version 300 es
 precision highp float;
@@ -1742,7 +1755,10 @@ uniform float uFlash;
 uniform vec3 uFar;
 uniform vec4 uPaint;
 uniform int uPaintBg;
+uniform int uPaintBgPrev;
 uniform float uPaintBgMix;
+uniform float uPaintEvo;
+uniform float uPaintGen;
 out vec4 o;
 void main() {
   vec2 uv = gl_FragCoord.xy / uRes;
@@ -1978,10 +1994,18 @@ void main() {
   c = mix(c, harmony, hillBand * daySky * 0.95 * max(hillW, wC / wSum) * clamp(uPaint.w, 0.0, 1.0));
 
   // ---- Famous Painting Backdrops (Van Gogh / Picasso / Da Vinci / Raphael) ----
-  if (uPaintBg > 0 && uPaintBgMix > 0.001) {
-    vec3 art = c;
+  if ((uPaintBg > 0 || uPaintBgPrev > 0) && (uPaintBgMix > 0.001 || uPaintBgPrev > 0)) {
+    vec3 artCur = c;
+    vec3 artPrev = c;
     float pxA = x * aspect;
-    if (uPaintBg == 1) {
+    float evo = uPaintEvo;
+    float gen = uPaintGen;
+    for (int pass = 0; pass < 2; pass++) {
+    int paintId = pass == 0 ? uPaintBg : uPaintBgPrev;
+    if (pass == 1 && (uPaintBgMix >= 0.999 || uPaintBgPrev == uPaintBg)) continue;
+    if (paintId <= 0) continue;
+    vec3 art = c;
+    if (paintId == 1) {
       // Van Gogh: Starry Night — swirling cobalt sky, glowing crescent moon,
       // concentric halo stars, impasto strokes & dark flaming cypress silhouette.
       vec3 nightDeep = vec3(0.05, 0.11, 0.29);
@@ -1992,17 +2016,25 @@ void main() {
       float skyGrad = smoothstep(0.28, 0.92, uv.y);
       art = mix(nightCyan * 0.85, nightDeep, skyGrad);
       // Multi-vortex turbulent swirl flow
+      float vgArms = 2.6 + 1.5 * sin(evo * 0.41 + gen * 0.7);
+      float vgDens = 8.0 + 4.5 * (0.5 + 0.5 * sin(evo * 0.33 + gen * 1.3));
+      float vgFlow = uTime * (0.22 + 0.10 * sin(evo * 0.27));
       vec2 sp = vec2(x * 3.2 + parallax * 0.35, uv.y * 3.2);
-      float swirl1 = sin(sp.x * 2.4 + cos(sp.y * 3.1 + uTime * 0.35) * 1.8 - uTime * 0.22);
-      float swirl2 = cos(sp.y * 4.2 + sin(sp.x * 2.8 - uTime * 0.28) * 1.6);
-      float vBand = smoothstep(-0.2, 0.85, 0.5 + 0.5 * sin((swirl1 + swirl2) * 3.2));
-      float dash = smoothstep(0.25, 0.85, abs(sin((sp.x * 9.5 + swirl1 * 3.4) * 2.0)));
+      float swirl1 = sin(sp.x * vgArms + cos(sp.y * (vgArms + 0.7) + uTime * 0.35) * (1.5 + 0.6 * sin(evo * 0.5)) - vgFlow);
+      float swirl2 = cos(sp.y * (vgArms + 1.6) + sin(sp.x * 2.8 - uTime * 0.28) * 1.6 + evo * 0.35);
+      float vBand = smoothstep(-0.2, 0.85, 0.5 + 0.5 * sin((swirl1 + swirl2) * (2.6 + 1.2 * sin(evo * 0.23))));
+      float dash = smoothstep(0.25, 0.85, abs(sin((sp.x * vgDens + swirl1 * 3.4) * 2.0)));
+      // Evolving aurora ribbon across the night sky
+      float aurora = smoothstep(0.10, 0.0, abs(uv.y - (0.70 + 0.08 * sin(x * 2.2 + evo * 0.6 + uTime * 0.2))));
+      art = mix(art, mix(vec3(0.20, 0.72, 0.62), vec3(0.55, 0.36, 0.86), 0.5 + 0.5 * sin(evo * 0.3)), aurora * 0.22 * smoothstep(0.45, 0.7, uv.y));
       art = mix(art, nightMid, vBand * 0.55);
       art = mix(art, nightCyan, dash * vBand * 0.38 * smoothstep(0.32, 0.65, uv.y));
+      float vgContrast = 0.5 + 0.5 * sin(evo * 0.19 + gen);
+      art = mix(art, mix(art * vec3(0.82, 0.92, 1.18), art * vec3(1.16, 1.02, 0.78), vgContrast), 0.28);
       // Glowing swirling stars with concentric halo rings
       for (int si = 0; si < 5; si++) {
         float fi = float(si);
-        vec2 sc = vec2(fract(0.16 + fi * 0.19 - parallax * 0.03), 0.56 + 0.26 * fract(sin(fi * 41.3) * 19.7));
+        vec2 sc = vec2(fract(0.16 + fi * 0.19 - parallax * 0.03 + 0.05 * sin(evo * 0.21 + fi)), 0.56 + 0.26 * fract(sin(fi * 41.3 + gen * 0.9) * 19.7) + 0.03 * cos(evo * 0.17 + fi * 1.7));
         vec2 d = vec2((uv.x - sc.x) * aspect, uv.y - sc.y);
         float r = length(d);
         float ang = atan(d.y, d.x);
@@ -2012,7 +2044,7 @@ void main() {
         art = mix(art, goldCore, core * 0.95);
       }
       // Iconic golden crescent moon (upper right)
-      vec2 mc = vec2(0.80, 0.78);
+      vec2 mc = vec2(0.80 + 0.05 * sin(evo * 0.13), 0.78 + 0.035 * cos(evo * 0.11));
       vec2 md = vec2((uv.x - mc.x) * aspect, uv.y - mc.y);
       float mr = length(md);
       float moonHalo = smoothstep(0.18, 0.03, mr) * (0.65 + 0.35 * sin(mr * 60.0 - uTime * 1.2));
@@ -2030,21 +2062,38 @@ void main() {
       if (uv.y < cyTop && cyX < 0.095) {
         art = mix(art, vec3(0.03, 0.06, 0.09), smoothstep(0.095, 0.03, cyX) * 0.92);
       }
-    } else if (uPaintBg == 2) {
+    } else if (paintId == 2) {
       // Picasso: Cubist Collage — bold multi-perspective angular facets,
       // vivid cobalt / terracotta / ochre / cream planes with charcoal seams.
-      vec2 cp = vec2(x * 4.8 + parallax * 0.35, uv.y * 4.8);
+      float pScale = 3.6 + 2.6 * (0.5 + 0.5 * sin(evo * 0.29 + gen * 0.8));
+      float pRot = evo * 0.07 + gen * 0.35;
+      vec2 cp0 = vec2(x * pScale + parallax * 0.35, uv.y * pScale);
+      vec2 cp = vec2(cp0.x * cos(pRot) - cp0.y * sin(pRot), cp0.x * sin(pRot) + cp0.y * cos(pRot));
       // Skewed triangular facet grid
-      vec2 sk = vec2(cp.x + cp.y * 0.42, cp.y * 1.15 - cp.x * 0.18);
+      float skew = 0.42 + 0.25 * sin(evo * 0.37);
+      vec2 sk = vec2(cp.x + cp.y * skew, cp.y * 1.15 - cp.x * 0.18);
       vec2 gi = floor(sk);
       vec2 gf = fract(sk);
       float diag = step(1.0, gf.x + gf.y);
-      float id = fract(sin(dot(gi + vec2(diag * 1.7, diag * 3.1), vec2(37.1, 91.7))) * 43758.5);
-      vec3 p0 = vec3(0.14, 0.33, 0.64); // cobalt blue
-      vec3 p1 = vec3(0.84, 0.41, 0.22); // terracotta ochre
-      vec3 p2 = vec3(0.95, 0.77, 0.26); // cadmium yellow
-      vec3 p3 = vec3(0.92, 0.87, 0.76); // warm parchment
-      vec3 p4 = vec3(0.24, 0.56, 0.58); // cubist teal
+      float id = fract(sin(dot(gi + vec2(diag * 1.7, diag * 3.1), vec2(37.1, 91.7)) + floor(evo * 0.5) * 0.37) * 43758.5);
+      // Palette periods drift: blue period -> rose period -> Guernica contrast -> vivid cubism
+      float period = fract(evo * 0.045 + gen * 0.11) * 4.0;
+      vec3 p0 = vec3(0.14, 0.33, 0.64);
+      vec3 p1 = vec3(0.84, 0.41, 0.22);
+      vec3 p2 = vec3(0.95, 0.77, 0.26);
+      vec3 p3 = vec3(0.92, 0.87, 0.76);
+      vec3 p4 = vec3(0.24, 0.56, 0.58);
+      vec3 blueP = vec3(0.16, 0.30, 0.58);
+      vec3 roseP = vec3(0.90, 0.56, 0.52);
+      vec3 guerP = vec3(0.62, 0.62, 0.60);
+      float wBlue = max(0.0, 1.0 - abs(period - 0.0)) + max(0.0, 1.0 - abs(period - 4.0));
+      float wRose = max(0.0, 1.0 - abs(period - 1.0));
+      float wGuer = max(0.0, 1.0 - abs(period - 2.0));
+      float wVivid = max(0.0, 1.0 - abs(period - 3.0));
+      p0 = mix(p0, blueP, wBlue * 0.7); p1 = mix(p1, blueP * 1.25, wBlue * 0.6); p2 = mix(p2, blueP * 1.5, wBlue * 0.55);
+      p1 = mix(p1, roseP, wRose * 0.65); p2 = mix(p2, vec3(0.96, 0.72, 0.62), wRose * 0.6); p4 = mix(p4, roseP * 0.9, wRose * 0.5);
+      p0 = mix(p0, vec3(0.18, 0.18, 0.19), wGuer * 0.7); p1 = mix(p1, guerP, wGuer * 0.7); p2 = mix(p2, vec3(0.86, 0.86, 0.84), wGuer * 0.7); p4 = mix(p4, vec3(0.34, 0.34, 0.35), wGuer * 0.7);
+      p2 = mix(p2, vec3(1.0, 0.84, 0.18), wVivid * 0.4);
       vec3 facetCol = id < 0.22 ? p0 : (id < 0.44 ? p1 : (id < 0.66 ? p2 : (id < 0.84 ? p3 : p4)));
       // Second overlapping geometric plane layer for multi-perspective depth
       float pTilt = sin(x * 2.7 + uv.y * 3.4 + 0.5);
@@ -2057,7 +2106,7 @@ void main() {
       if (uv.y < cRidge) {
         art = mix(art, mix(p0, p1, step(0.5, id)) * 0.65, 0.65);
       }
-    } else if (uPaintBg == 3) {
+    } else if (paintId == 3) {
       // Da Vinci: Renaissance Sfumato — warm golden-ochre sky, misty blue-grey
       // layered Tuscan/Dolomite peaks, and classical stone aqueduct silhouette.
       vec3 dvTop = vec3(0.45, 0.54, 0.58);
@@ -2067,8 +2116,21 @@ void main() {
       // Soft sfumato chiaroscuro glow
       float glow = smoothstep(0.75, 0.05, length(vec2((uv.x - 0.52) * aspect, uv.y - 0.66)));
       art = mix(art, vec3(0.96, 0.87, 0.66), glow * 0.32);
+      // Light drifts from dawn through golden hour into dusk sfumato
+      float tod = 0.5 + 0.5 * sin(evo * 0.16 + gen * 0.5);
+      vec3 dawnTint = vec3(0.78, 0.80, 0.86);
+      vec3 duskTint = vec3(0.86, 0.58, 0.46);
+      art = mix(art, mix(dawnTint, duskTint, tod), 0.20 * smoothstep(0.30, 0.9, uv.y));
+      // Golden spiral and faint manuscript strokes
+      vec2 gp = vec2((uv.x - 0.62) * aspect, uv.y - 0.66);
+      float gr = length(gp);
+      float ga = atan(gp.y, gp.x);
+      float spiral = smoothstep(0.020, 0.004, abs(gr - 0.035 * exp(0.30 * mod(ga + evo * 0.25, 6.2832))));
+      art = mix(art, vec3(0.70, 0.56, 0.34), spiral * 0.16 * smoothstep(0.42, 0.55, uv.y));
+      float script = smoothstep(0.965, 1.0, sin(uv.y * (150.0 + 30.0 * sin(evo * 0.2)) + sin(x * 3.0 + evo * 0.4) * 1.5));
+      art = mix(art, vec3(0.42, 0.34, 0.24), script * 0.10 * smoothstep(0.55, 0.8, uv.y));
       // Far atmospheric blue-grey crags (Leonardo aerial perspective)
-      float mFar = 0.44 + 0.13 * abs(sin(x * 2.1 + parallax * 0.25)) + 0.05 * sin(x * 5.3 + 1.1);
+      float mFar = 0.44 + (0.11 + 0.04 * sin(evo * 0.21)) * abs(sin(x * 2.1 + parallax * 0.25 + evo * 0.05)) + 0.05 * sin(x * 5.3 + 1.1);
       if (uv.y < mFar) {
         float sf = smoothstep(mFar, mFar - 0.07, uv.y);
         art = mix(art, vec3(0.43, 0.51, 0.55), sf * 0.62);
@@ -2086,7 +2148,7 @@ void main() {
       if (uv.y < brTop && uv.y > archCut && uv.y > 0.31) {
         art = mix(art, vec3(0.28, 0.24, 0.19), 0.72);
       }
-    } else if (uPaintBg == 4) {
+    } else if (paintId == 4) {
       // Raphael: School of Athens — symmetrical classical perspective arches,
       // sunlit azure sky through central dome, warm travertine marble & gold light.
       vec3 raTop = vec3(0.26, 0.52, 0.84);
@@ -2096,6 +2158,9 @@ void main() {
       vec2 vc = vec2((uv.x - 0.5) * aspect, uv.y - 0.48);
       float rad = length(vc);
       art = mix(art, vec3(1.0, 0.93, 0.74), smoothstep(0.55, 0.04, rad) * 0.42);
+      float rayAng = atan(vc.y, vc.x) + evo * 0.05;
+      float rays = pow(0.5 + 0.5 * cos(rayAng * (8.0 + 4.0 * sin(evo * 0.18 + gen))), 6.0);
+      art = mix(art, vec3(1.0, 0.95, 0.78), rays * smoothstep(0.62, 0.10, rad) * 0.20 * step(0.34, uv.y));
       // Symmetrical classical barrel-vault coffered arches framing the sky
       vec3 marbleLight = vec3(0.91, 0.84, 0.72);
       vec3 marbleShade = vec3(0.68, 0.58, 0.46);
@@ -2107,18 +2172,29 @@ void main() {
       float inOuter = smoothstep(0.52, 0.56, archR) * step(0.31, uv.y);
       float innerRing = smoothstep(0.028, 0.008, abs(archR - 0.36)) * step(0.34, uv.y);
       float outerRing = smoothstep(0.022, 0.006, abs(archR - 0.54)) * step(0.34, uv.y);
-      float coffer = 0.5 + 0.5 * sin(atan(max(ay, 0.001), ax) * 16.0) * sin(archR * 36.0);
+      float layers = 16.0 + 6.0 * sin(evo * 0.15 + gen * 0.6);
+      float coffer = 0.5 + 0.5 * sin(atan(max(ay, 0.001), ax) * layers) * sin(archR * (30.0 + 12.0 * sin(evo * 0.12)));
+      float midRing = smoothstep(0.018, 0.005, abs(archR - (0.45 + 0.02 * sin(evo * 0.2)))) * step(0.34, uv.y) * smoothstep(0.0, 1.0, 0.5 + 0.5 * sin(evo * 0.11));
       vec3 vaultCol = mix(marbleShade, marbleLight, 0.55 + 0.35 * coffer);
       art = mix(art, vaultCol, inOuter * 0.68);
-      art = mix(art, goldTrim, clamp(innerRing + outerRing, 0.0, 1.0) * 0.75);
+      art = mix(art, goldTrim, clamp(innerRing + outerRing + midRing * 0.8, 0.0, 1.0) * 0.75);
+      float warmth = 0.5 + 0.5 * sin(evo * 0.14 + gen * 0.4);
+      art = mix(art, mix(art * vec3(0.92, 0.96, 1.08), art * vec3(1.08, 1.0, 0.88), warmth), 0.22);
+      float domeStars = step(0.93, fract(sin(dot(floor(vec2(uv.x * 60.0, uv.y * 40.0)), vec2(12.9, 78.2)) + gen) * 43758.5));
+      art = mix(art, vec3(1.0, 0.92, 0.62), domeStars * 0.35 * (1.0 - inOuter) * smoothstep(0.55, 0.85, uv.y) * (0.5 + 0.5 * sin(evo * 0.4)));
       // Distant classical colonnade silhouette at horizon
       float colBar = step(0.31, uv.y) * step(uv.y, 0.39) * step(0.42, abs(uv.x - 0.5) * 2.0);
       float pillar = step(0.55, fract(uv.x * 26.0));
       art = mix(art, marbleShade * 0.85, colBar * pillar * 0.58);
     }
+    if (pass == 0) artCur = art; else artPrev = art;
+    }
+    vec3 artMix = mix(artPrev, artCur, clamp(uPaintBgMix, 0.0, 1.0));
+    float shown = (uPaintBg > 0 ? 1.0 : 0.0) * clamp(uPaintBgMix, 0.0, 1.0)
+      + (uPaintBgPrev > 0 ? 1.0 : 0.0) * (1.0 - clamp(uPaintBgMix, 0.0, 1.0));
     // Keep foreground road readability while showing the full painting in sky/horizon
-    float artAmt = clamp(uPaintBgMix, 0.0, 1.0) * mix(0.72, 0.92, smoothstep(0.28, 0.55, uv.y));
-    c = mix(c, art, artAmt);
+    float artAmt = clamp(shown, 0.0, 1.0) * mix(0.72, 0.92, smoothstep(0.28, 0.55, uv.y));
+    c = mix(c, artMix, artAmt);
   }
 
   // Highlight shoulder only. Below 0.9 the sky is unchanged, so the blue
@@ -3046,7 +3122,10 @@ export function createRenderer(canvas, hooks) {
       far: gl.getUniformLocation(prog, "uFar"),
       paint: gl.getUniformLocation(prog, "uPaint"),
       paintBg: gl.getUniformLocation(prog, "uPaintBg"),
+      paintBgPrev: gl.getUniformLocation(prog, "uPaintBgPrev"),
       paintBgMix: gl.getUniformLocation(prog, "uPaintBgMix"),
+      paintEvo: gl.getUniformLocation(prog, "uPaintEvo"),
+      paintGen: gl.getUniformLocation(prog, "uPaintGen"),
       skyAnim: gl.getUniformLocation(prog, "uSkyAnim"),
     };
   }
@@ -4350,10 +4429,19 @@ export function createRenderer(canvas, hooks) {
       const far = pal.far || FAR_HILLS;
       gl.uniform3f(locs.far, far[0], far[1], far[2]);
       if (locs.paint) gl.uniform4f(locs.paint, paintMix[0], paintMix[1], paintMix[2], paintMix[3]);
-    if (paintBgId > 0) paintBgBlend = reduced ? 1 : Math.min(1, paintBgBlend + Math.min(0.06, dt * 2.8));
-    else paintBgBlend = reduced ? 0 : Math.max(0, paintBgBlend - Math.min(0.08, dt * 3.5));
+    // Crossfade and evolution follow wall time. frameDt is the simulation
+    // clock and can sit at 1 ms while frames are pumped, which froze the blend.
+    const skyNow = performance.now();
+    const skyDt = paintSkyAt > 0 ? Math.min(0.05, Math.max(0, (skyNow - paintSkyAt) / 1000)) : 1 / 60;
+    paintSkyAt = skyNow;
+    paintBgBlend = reduced ? 1 : Math.min(1, paintBgBlend + Math.min(0.05, skyDt * 0.7));
+    if (paintBgBlend >= 1) paintBgPrevId = paintBgId;
+    paintEvoShown += (paintEvoTarget - paintEvoShown) * Math.min(1, skyDt * 2.0);
     if (locs.paintBg) gl.uniform1i(locs.paintBg, paintBgId);
+    if (locs.paintBgPrev) gl.uniform1i(locs.paintBgPrev, paintBgPrevId);
     if (locs.paintBgMix) gl.uniform1f(locs.paintBgMix, paintBgBlend);
+    if (locs.paintEvo) gl.uniform1f(locs.paintEvo, paintEvoShown);
+    if (locs.paintGen) gl.uniform1f(locs.paintGen, paintGenNow);
       const highPic = usePost && activeProfile.tier === "high" && highReady;
       gl.uniform1f(locs.flash, highPic ? 0 : (worldFlash || 0));
       if (locs.skyAnim) gl.uniform1f(locs.skyAnim, usePost && !reduced ? (activeProfile.sky || 0) : 0);

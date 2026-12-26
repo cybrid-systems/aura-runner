@@ -21,19 +21,44 @@
       ((or (string=? s "picasso") (string=? s "cubism") (string=? s "cubist")) "picasso")
       ((or (string=? s "davinci") (string=? s "da-vinci") (string=? s "leonardo") (string=? s "mona-lisa")) "davinci")
       ((or (string=? s "raphael") (string=? s "athens") (string=? s "school-of-athens")) "raphael")
+      ((or (string=? s "auto") (string=? s "rotate") (string=? s "rotation")) "auto")
       (else #f))))
 
 (define (paint-bg-valid? raw)
   (string? (paint-bg-canon raw)))
 
+; The rotation cycles through the four masters and never falls back to a
+; blank world: the paintings keep turning on their own.
 (define (paint-bg-next cur)
   (let ((c (if (string? cur) cur "")))
     (cond
-      ((string=? c "") "vangogh")
       ((string=? c "vangogh") "picasso")
       ((string=? c "picasso") "davinci")
       ((string=? c "davinci") "raphael")
-      (else ""))))
+      (else "vangogh"))))
+
+(define PAINT-AUTO-MS 32000.0)
+(define PAINT-AUTO-M 280.0)
+(define PAINT-LOCK-MS 80000.0)
+
+; Auto rotation is due once the current painting has had its share of run
+; time, distance, or a new level.
+(define (paint-auto-due? slot-ms slot-dist level-changed?)
+  (or (>= slot-ms PAINT-AUTO-MS)
+      (>= slot-dist PAINT-AUTO-M)
+      (and level-changed? (>= slot-ms 12000.0))))
+
+; Continuous evolution of the painting on screen. It grows with run time,
+; distance, combo, and difficulty, so the same master keeps mutating.
+(define (paint-evo-value run-ms dist combo tier)
+  (let ((t (if (number? run-ms) (/ run-ms 1000.0) 0.0))
+        (d (if (and (number? dist) (> dist 0.0)) dist 0.0))
+        (c (if (and (number? combo) (> combo 0)) combo 0))
+        (k (if (and (number? tier) (> tier 1)) (- tier 1) 0)))
+    (+ (* t 0.085) (* d 0.0045) (* c 0.035) (* k 0.22))))
+
+(define (paint-evo-gen evo)
+  (if (number? evo) (floor evo) 0))
 
 ; Returns (vangogh picasso leonardo raphael) weights when a painting preset is active,
 ; or #f for default (so the biome's own paint mix is preserved).
@@ -85,11 +110,14 @@
 ; Detect painting background intent from text.
 (define (wi-detect-paint text)
   (cond
+    ((wi-has? text (list "自动切换画风" "自动换画" "恢复自动换画" "自动轮换" "恢复自动切换" "自动切换背景"
+                         "自动切换名画" "画风自动" "名画自动" "恢复自动轮换" "自动换背景"
+                         "auto painting" "auto rotate" "automatic painting" "resume auto" "auto switch painting")) "auto")
     ((wi-has? text (list "梵高" "星月夜" "星空画" "星空背景" "van gogh" "vangogh" "starry night")) "vangogh")
     ((wi-has? text (list "毕加索" "立体派" "立体主义" "抽象派" "picasso" "cubism" "cubist")) "picasso")
     ((wi-has? text (list "达芬奇" "达·芬奇" "蒙娜丽莎" "晕涂" "da vinci" "davinci" "leonardo" "sfumato")) "davinci")
     ((wi-has? text (list "拉斐尔" "雅典学院" "raphael" "school of athens")) "raphael")
-    ((wi-has? text (list "恢复默认背景" "默认背景" "取消名画" "关闭名画" "原版背景" "default background" "reset background")) "default")
+    ((wi-has? text (list "恢复默认背景" "默认背景" "取消名画" "关闭名画" "原版背景" "default background" "reset background")) "auto")
     ((wi-has? text (list "换个名画" "换名画" "换幅画" "换一幅画" "下一幅画" "名画背景" "名画风格" "换画家" "next painting" "switch painting" "painting background")) "next")
     (else #f)))
 

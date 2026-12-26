@@ -1598,39 +1598,14 @@ html[data-motion="reduce"] .plus-one, html[data-motion="reduce"] #evo.motif-cue 
 }
 #world-badge-pin[hidden] { display: none !important; }
 
-/* Famous painting background switcher (top-right, below world badge) */
-#paint-bar {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: flex-end;
-  gap: 4px;
-  margin-top: 6px;
-  pointer-events: auto;
-}
-#paint-bar button {
-  appearance: none;
-  border: 1px solid rgba(255, 255, 255, 0.22);
-  background: rgba(16, 22, 34, 0.56);
-  backdrop-filter: blur(8px);
-  -webkit-backdrop-filter: blur(8px);
-  color: rgba(244, 247, 255, 0.88);
-  font-size: 11px;
-  line-height: 1;
-  padding: 5px 8px;
-  border-radius: 999px;
-  cursor: pointer;
-  transition: background 140ms ease, border-color 140ms ease, transform 120ms ease;
-}
-#paint-bar button:hover {
-  background: rgba(28, 38, 58, 0.78);
-  border-color: rgba(255, 218, 128, 0.55);
-}
-#paint-bar button[aria-pressed="true"] {
-  background: rgba(248, 198, 84, 0.26);
-  border-color: rgba(255, 218, 118, 0.92);
-  color: #fff8de;
+#world-badge-paint {
   font-weight: 600;
+  opacity: 0.82;
+  font-size: 11px;
 }
+#world-badge-paint::before { content: "·"; margin-right: 6px; opacity: 0.7; }
+#world-badge-paint[hidden] { display: none !important; }
+
 #diff-tier {
   margin: 0;
   color: #ffd97d;
