@@ -207,6 +207,9 @@ async function drive() {
           if (typeof m.scene === "string" && m.scene.includes("tulip")) sawScene = true;
           if (Array.isArray(m.sky) && m.sky[0] > 0.9 && m.sky[1] < 0.6) sawScene = true;
           if (m.biome === "tulip-garden" || (m.spec && m.spec.id === "tulip-garden")) sawScene = true;
+          // A sky-only wish keeps the current world's id and changes the
+          // biome sky the page draws (spec.sky). The scene sky is separate.
+          if (m.spec && Array.isArray(m.spec.sky) && m.spec.sky[0] > 0.9 && m.spec.sky[1] < 0.6) sawScene = true;
           if (Array.isArray(m.pals) && m.pals.some((row) => row && row.name === "lark")) sawPal = true;
           if (m.hero && m.hero.plan && m.hero.plan !== "keeper") sawRunner = true;
         }
@@ -215,6 +218,7 @@ async function drive() {
           if (m.motif === MOTIF) sawMotif = true;
           if (typeof m.scene === "string" && m.scene.includes("tulip")) sawScene = true;
           if (m.spec && m.spec.id === "tulip-garden") sawScene = true;
+          if (m.spec && Array.isArray(m.spec.sky) && m.spec.sky[0] > 0.9 && m.spec.sky[1] < 0.6) sawScene = true;
         }
         if (m.op === "decision" && m.kind === "KEEP" && m.arm === "scene" && m.cue) {
           if (m.mark !== "sky") throw new Error("scene mark " + m.mark);
