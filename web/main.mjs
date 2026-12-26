@@ -29,7 +29,7 @@ import { adoptDecision, loadWorld, paintWorld, saveWorld } from "./world.mjs";
 import { gapLine, overKeyAction, overKeyKind, overReady, overShows, restartPlan } from "./over.mjs";
 import { classifyLanding, downhillSlideBonus, lanePan, NEAR_SLOW_S, NEAR_SLOW_SCALE, nextHear } from "./cue.mjs";
 import { pickLang, readyNeeded, readyStep, readyText } from "./ready.mjs";
-import { bannerLine, challengeText, cueText, feverLabel, gradeName, saidLine, zh } from "./i18n.mjs";
+import { bannerLine, challengeText, cueText, feverLabel, gradeName, saidLine, worldDisplayName, zh } from "./i18n.mjs";
 import { mountTune } from "./tune.mjs";
 import { MOTION_KEYS, feelDefaults, feelNum, feelValues, gradeEvent } from "./feel-table.mjs";
 import { dailyFlag, evolverFlag } from "./evolver.mjs";
@@ -1421,9 +1421,26 @@ function applyPaint(msg) {
 
 let biomePinned = false;
 let wishPinned = false;
+let fastBlendSeq = 0;
+
+const worldBadgeEl = document.getElementById("world-badge");
+const worldBadgeNameEl = document.getElementById("world-badge-name");
+const worldBadgePinEl = document.getElementById("world-badge-pin");
 
 function currentBiomeLabel() {
   return (biomeSpec && biomeSpec.label) ? biomeSpec.label : biomeName;
+}
+
+function paintWorldBadge() {
+  if (!worldBadgeEl || !worldBadgeNameEl) return;
+  const label = worldDisplayName(LANG, biomeName, currentBiomeLabel());
+  worldBadgeNameEl.textContent = label;
+  const pinned = !!(wishPinned || biomePinned);
+  worldBadgeEl.dataset.pinned = pinned ? "1" : "0";
+  if (worldBadgePinEl) {
+    worldBadgePinEl.textContent = LANG === "zh" ? "许愿锁定" : "Pinned";
+    worldBadgePinEl.hidden = !pinned;
+  }
 }
 
 function currentReturnWorld() {
@@ -1442,13 +1459,23 @@ function currentReturnWorld() {
 function applyVenue(msg) {
   applyPaint(msg);
   if (typeof msg.mult === "number") runMult = clampMult(msg.mult);
+  const prevName = biomeName;
+  const prevSpecId = biomeSpec && biomeSpec.id ? biomeSpec.id : "";
+  const prevSpecForm = biomeSpec && biomeSpec.form ? biomeSpec.form : "";
   const venue = takeVenue({ name: biomeName, spec: biomeSpec }, msg);
   biomeName = venue.name;
   biomeSpec = venue.spec;
   if (typeof msg.mood === "string" && MOODS.has(msg.mood)) moodName = msg.mood;
   if (typeof msg.biomePin === "boolean") biomePinned = msg.biomePin;
   if (typeof msg.wishPin === "boolean") wishPinned = msg.wishPin;
+  const nextSpecId = biomeSpec && biomeSpec.id ? biomeSpec.id : "";
+  const nextSpecForm = biomeSpec && biomeSpec.form ? biomeSpec.form : "";
+  const worldChanged = biomeName !== prevName || nextSpecId !== prevSpecId || nextSpecForm !== prevSpecForm;
+  if (worldChanged && (wishPinned || biomePinned || msg.banner)) {
+    fastBlendSeq += 1;
+  }
   applySky(msg);
+  paintWorldBadge();
   const id = msg["banner-id"];
   if (typeof id === "number" && id !== bannerId && typeof msg.banner === "string" && msg.banner) {
     bannerId = id;
@@ -2000,6 +2027,7 @@ function connect() {
         bench: params.has("bench") ? 1 : 0,
         risk: riskFlag(),
         kids: kidsFlag(),
+        lang: LANG,
         compact: 1,
       };
       const resumeWorld = record.level > 1 || record.form > 0 || record.points > 0
@@ -2715,6 +2743,7 @@ function publishProbe(now, force) {
   root.dataset.mult = String(runMult);
   root.dataset.combo = String(combo);
   root.dataset.biomeLabel = currentBiomeLabel();
+  paintWorldBadge();
   root.dataset.biome = biomeName;
   root.dataset.mood = moodName;
   root.dataset.biomePinned = biomePinned ? "1" : "0";
@@ -3314,6 +3343,7 @@ function frame(now) {
       frameArgs.sunuv = sunUv;
       frameArgs.propshift = propShift;
       frameArgs.spec = biomeSpec;
+      frameArgs.fastBlend = fastBlendSeq;
       frameArgs.shown = shownToys;
       frameArgs.gear = gearTier();
       frameArgs.ward = wardReady ? 1 : Math.max(0, (WARD_WAIT - wardLeft) / WARD_WAIT);

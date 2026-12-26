@@ -64,6 +64,7 @@
 (mood day), (mood night), (mood sunset), or (mood neon) for lighting mood.
 (pals drop KIND ...) or (pals clear) to send companions home. KIND is kitten, bunny, puppy, bird, butterfly, frog, duck, fox, turtle, bee, penguin, panda, taxi, racer, van, wagon, car, dragon, or keeper.
 (seq ...) for a new obstacle phrase, using only (ground W) (gap W) (hurdle H W) (gate BOTTOM W) (coin Y) (block LANE DEPTH), starting and ending with ground.
+When the player only asks to tweak part of the current world (for example only the sky, weather/particles, or road colour, without asking to go to a whole new place), keep the current world's id, label, ground, surface, and props and only change the requested part.
 If the wish cannot change the game, reply with the sentence only. No markdown, no code fences.")
 
 (define (wr-law-ids)
@@ -397,3 +398,54 @@ If the wish cannot change the game, reply with the sentence only. No markdown, n
                (theirs (wr-clause-of base h))
                (use (if mine mine theirs)))
           (loop (cdr hs) (if use (string-append out " " use) out)))))))
+
+
+; Detect partial-modification wishes that only tweak the sky, weather, or
+; road of the current world rather than asking for a brand-new place.
+(define (wr-partial-scope text)
+  (if (not (and (string? text) (> (string-length text) 0)))
+    #f
+    (let* ((lo (string-downcase text))
+           (new-world? (or (we-has? text (list "世界" "城市" "星球" "王国" "去" "来到" "前往" "进入" "换一个" "再换一个"))
+                           (we-has? lo (list "world" "city" "planet" "kingdom" "go to" "visit" "another world" "travel to")))))
+      (if new-world?
+        #f
+        (cond
+          ((or (we-has? text (list "天空" "天色" "夜空" "星空" "晚霞" "夕阳" "极光" "月亮" "太阳" "天变成" "天换成"))
+               (we-has? lo (list "sky" "starry" "sunset" "night sky" "aurora")))
+           "sky")
+          ((or (we-has? text (list "下雪" "下雨" "飘雪" "雪花" "雨滴" "萤火虫" "星尘" "火花" "亮片"))
+               (we-has? lo (list "snow" "rain" "fireflies" "sparkles" "embers" "stardust")))
+           "weather")
+          ((or (we-has? text (list "把路" "道路" "路面" "跑道"))
+               (we-has? lo (list "the road" "road color" "road colour" "track")))
+           "road")
+          (else #f))))))
+
+(define (wr-scope-heads scope)
+  (cond
+    ((string=? scope "sky") (list "sky" "fog" "body" "light" "mood"))
+    ((string=? scope "weather") (list "particles" "fog"))
+    ((string=? scope "road") (list "road" "curb"))
+    (else (list))))
+
+; Merge only the clauses belonging to scope from incoming into base,
+; preserving base's id, label, ground, surface, props, and untouched fields.
+(define (wr-merge-partial base incoming scope)
+  (if (or (not (string? base)) (= (string-length base) 0)
+          (not (string? incoming)) (= (string-length incoming) 0)
+          (not (string? scope)))
+    incoming
+    (let* ((id (let ((bid (wr-biome-id base))) (if (> (string-length bid) 0) bid "wish-world")))
+           (label-cl (wr-clause-of base "label"))
+           (take-heads (wr-scope-heads scope))
+           (head-out (string-append "(biome " id (if label-cl (string-append " " label-cl) ""))))
+      (let loop ((hs wr-biome-heads) (out head-out))
+        (if (null? hs)
+          (wr-repair-biome (string-append out " (recipe mix))"))
+          (let* ((h (car hs))
+                 (use-in? (we-member? take-heads h))
+                 (cl (if use-in?
+                       (or (wr-clause-of incoming h) (wr-clause-of base h))
+                       (or (wr-clause-of base h) (wr-clause-of incoming h)))))
+            (loop (cdr hs) (if cl (string-append out " " cl) out))))))))

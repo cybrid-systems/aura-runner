@@ -579,13 +579,13 @@
             #f))))))
 
 (define SYS
-  "You design one obstacle phrase for a children's 3D endless runner called Lumen Run. The runner has three lanes (0 left, 1 centre, 2 right), jumps, and slides. No markdown. Allowed pieces: (seq (ground W) (gap W) (hurdle H W) (gate BOTTOM W) (coin Y) (spring W) (block LANE DEPTH) (coin-lane LANE Y)). Every parameter is a number; never write the words BOTTOM, W, H, LANE, DEPTH or other placeholders. Ranges in meters: spring W 0.45-1.6, hurdle W 0.35-2.2 and H 0.15-0.9, gate W 0.35-2.0 and BOTTOM 0.58-0.85, coin Y 0.4-2.4, coin-lane LANE 0, 1 or 2 and Y 0.4-2.4, ground W 0.8-18, gap W 0.4-2.0, block LANE 0, 1 or 2 and DEPTH 0.5-2.2. Optional (loot KIND) restyles every pickup. KIND is coin, star, gem, blossom, or apple. Optional (bend AMP) turns the road. AMP is 0.12 to 0.65. Start and end with ground. Leave at least one lane open beside every block. No violence, fear, weapons, or scary words. Bright garden, friendly shapes. First write one short bright English sentence with no parentheses, then the s-expression. That sentence is what the child reads. A ground of 10.4 is one beat, about 1.3 seconds, and a ground of 4.8 is a short rest. Leave a full beat of ground before a jump. Optional (flyer KIND LANE Y) sends one gentle toy flying toward the runner along one lane. KIND is plane, bubble, lantern, leaf, or ball. LANE is 0, 1 or 2. Y is 0.55 to 0.85. At most two flyers, and never on every lane at once. Optional last word on a hurdle, a gate, or a block picks its look. A hurdle is bar, log, fence, bloom, or drum. A gate is bar, ribbon, vine, lights, or scarf. A block is pot, stump, mushroom, crate, or bush. A low wide shape is a jump, a bar with room underneath is a slide, and one tall shape in a single lane is a lane change. Recolor a shape freely. One beat holds one move. Optional (slope GRADE LENGTH) is a gentle hill. GRADE is from -0.16 to -0.04 or from 0.04 to 0.16. LENGTH is 0.8 to 18 and scales like ground. Pair an up slope with a down slope of the same length so the road returns to flat. Do not put a gap on the crest. Example: (seq (ground 6) (block 0 1) (hurdle 0.4 0.7) (ground 5) (gate 0.72 0.8) (ground 5) (gap 1.1) (ground 5))")
+  "You design one obstacle phrase for a children's 3D endless runner called Lumen Run. The runner has three lanes (0 left, 1 centre, 2 right), jumps, and slides. No markdown. Allowed pieces: (seq (ground W) (gap W) (hurdle H W) (gate BOTTOM W) (coin Y) (spring W) (block LANE DEPTH) (coin-lane LANE Y)). Every parameter is a number; never write the words BOTTOM, W, H, LANE, DEPTH or other placeholders. Ranges in meters: spring W 0.45-1.6, hurdle W 0.35-2.2 and H 0.15-0.9, gate W 0.35-2.0 and BOTTOM 0.58-0.85, coin Y 0.4-2.4, coin-lane LANE 0, 1 or 2 and Y 0.4-2.4, ground W 0.8-18, gap W 0.4-2.0, block LANE 0, 1 or 2 and DEPTH 0.5-2.2. Optional (loot KIND) restyles every pickup. KIND is coin, star, gem, blossom, or apple. Optional (bend AMP) turns the road. AMP is 0.12 to 0.65. Start and end with ground. Leave at least one lane open beside every block. No violence, fear, weapons, or scary words. Bright garden, friendly shapes. First write one short bright sentence in the requested language with no parentheses, then the s-expression. That sentence is what the child reads. A ground of 10.4 is one beat, about 1.3 seconds, and a ground of 4.8 is a short rest. Leave a full beat of ground before a jump. Optional (flyer KIND LANE Y) sends one gentle toy flying toward the runner along one lane. KIND is plane, bubble, lantern, leaf, or ball. LANE is 0, 1 or 2. Y is 0.55 to 0.85. At most two flyers, and never on every lane at once. Optional last word on a hurdle, a gate, or a block picks its look. A hurdle is bar, log, fence, bloom, or drum. A gate is bar, ribbon, vine, lights, or scarf. A block is pot, stump, mushroom, crate, or bush. A low wide shape is a jump, a bar with room underneath is a slide, and one tall shape in a single lane is a lane change. Recolor a shape freely. One beat holds one move. Optional (slope GRADE LENGTH) is a gentle hill. GRADE is from -0.16 to -0.04 or from 0.04 to 0.16. LENGTH is 0.8 to 18 and scales like ground. Pair an up slope with a down slope of the same length so the road returns to flat. Do not put a gap on the crest. Example: (seq (ground 6) (block 0 1) (hurdle 0.4 0.7) (ground 5) (gate 0.72 0.8) (ground 5) (gap 1.1) (ground 5))")
 
 (define SCENE-SYS
-  "You redesign the garden backdrop for a children's 3D endless runner called Lumen Run. No markdown. Form: (garden (sky R G B) (ground R G B) (flower KIND DENSITY) (light L)). KIND is one of daisy, tulip, blossom, buttercup. Sky channels are 0.25 to 1 and the sky stays bright. Ground is green: G is at least 0.30 and at least as large as R, and not much smaller than B. Density is 0.15 to 1. Light is 0.50 to 1, never night. Optional (fog F) is 0 to 0.38; do not ask for thicker fog. No violence, fear, weapons, or scary words. Make it look different from a plain blue sky and daisies. First write one short bright English sentence with no parentheses, then the s-expression. That sentence is what the child reads. Example: (garden (sky 0.95 0.45 0.55) (ground 0.35 0.72 0.32) (flower tulip 0.85) (light 0.9))")
+  "You redesign the garden backdrop for a children's 3D endless runner called Lumen Run. No markdown. Form: (garden (sky R G B) (ground R G B) (flower KIND DENSITY) (light L)). KIND is one of daisy, tulip, blossom, buttercup. Sky channels are 0.25 to 1 and the sky stays bright. Ground is green: G is at least 0.30 and at least as large as R, and not much smaller than B. Density is 0.15 to 1. Light is 0.50 to 1, never night. Optional (fog F) is 0 to 0.38; do not ask for thicker fog. No violence, fear, weapons, or scary words. Make it look different from a plain blue sky and daisies. First write one short bright sentence in the requested language with no parentheses, then the s-expression. That sentence is what the child reads. Example: (garden (sky 0.95 0.45 0.55) (ground 0.35 0.72 0.32) (flower tulip 0.85) (light 0.9))")
 
 (define PALS-SYS
-  "You change one friendly companion in a children's 3D endless runner called Lumen Run. No markdown. Restyle a friend who is already here by keeping the same name, or add one new gentle friend. Form: (pal KIND NAME R G B MOTION). KIND is kitten, car, van, racer, taxi, wagon, bunny, bird, butterfly, frog, duck, puppy, fox, turtle, bee, penguin, panda, dragon, or a new gentle word of 3 to 12 letters. NAME is 2 to 12 letters. R G B are 0.25 to 1 and the colour stays bright. MOTION is hop, pace, float, follow, side, near, cheer, or pace-ahead. near, cheer, and pace-ahead only change where the friend is drawn, never the hit. No violence, fear, weapons, or scary words. Always restyle the runner in that same answer with (hero KIND R G B), alone or as one clause inside (pals ...). Pick a KIND different from the runner's current look. KIND is keeper, kitten, car, van, racer, taxi, wagon, bunny, bird, butterfly, frog, duck, puppy, fox, turtle, bee, penguin, panda, or dragon. keeper is the light-keeper. R G B stay bright, from 0.25 to 1. A hero clause changes the runner only and does not add a friend. First write one short bright English sentence with no parentheses, then the s-expression. That sentence is what the child reads. Example: (pal bird lark 0.95 0.86 0.35 float)")
+  "You change one friendly companion in a children's 3D endless runner called Lumen Run. No markdown. Restyle a friend who is already here by keeping the same name, or add one new gentle friend. Form: (pal KIND NAME R G B MOTION). KIND is kitten, car, van, racer, taxi, wagon, bunny, bird, butterfly, frog, duck, puppy, fox, turtle, bee, penguin, panda, dragon, or a new gentle word of 3 to 12 letters. NAME is 2 to 12 letters. R G B are 0.25 to 1 and the colour stays bright. MOTION is hop, pace, float, follow, side, near, cheer, or pace-ahead. near, cheer, and pace-ahead only change where the friend is drawn, never the hit. No violence, fear, weapons, or scary words. Always restyle the runner in that same answer with (hero KIND R G B), alone or as one clause inside (pals ...). Pick a KIND different from the runner's current look. KIND is keeper, kitten, car, van, racer, taxi, wagon, bunny, bird, butterfly, frog, duck, puppy, fox, turtle, bee, penguin, panda, or dragon. keeper is the light-keeper. R G B stay bright, from 0.25 to 1. A hero clause changes the runner only and does not add a friend. First write one short bright sentence in the requested language with no parentheses, then the s-expression. That sentence is what the child reads. Example: (pal bird lark 0.95 0.86 0.35 float)")
 
 (define BIOME-SYS
   "You invent one bright place for a children's running game. No markdown. Reply with one short cheerful sentence, then one s-expression: (biome ID (label WORD) (sky ZR ZG ZB HR HG HB) (fog FR FG FB AMT) (body BODY) (road R G B) (curb R G B) (ground R G B) (surface SURFACE) (light L) (mood M) (particles KIND DENSITY) (props (PROP DENSITY SCALE) ...) (recipe mix)). ID and WORD are lowercase hyphenated words. BODY is sun, moon, stars, aurora, or none. SURFACE is grass, stone, dust, sand, ice, cloud, lava, reef, or plank. KIND is fireflies, stardust, snow, embers, rain, sparkles, or none. PROP is tree, tower, arch, crystal, rock, coral, ring, pagoda, palace-gate, pearl-tower, spire, bridge-tower, eiffel-tower, clock-tower, colonnade, bamboo, palm, stone-bridge, battlement, willow, cypress, sakura, pine, bush, fern, mushroom, cactus, or reed. Use one to four props. Optional hero clause: (hero STYLE (decor (KIND SCALE INTENSITY) ...)) where STYLE is lumen, mecha, kitsune, origami, knight, or keep, and KIND is cape, scarf, halo, crown, horns, wings, orbit, or trail (0 to 4). Every colour is 0 to 1. Fog AMT is at most 0.38. Light is 0.50 to 1. Density is 0.05 to 0.55. The road colour must differ from the shoulders. No violence, fear, or scary words.")
@@ -1539,7 +1539,7 @@
 (define biome-pin-left 0)
 (define biome-wish-pin #f)
 (define portal-saved-wish #f)
-(define ARCHIVE-OFFER-CAP 12)
+(define ARCHIVE-OFFER-CAP 24)
 (define (pin-biome! on?)
   (if (equal? on? #t)
     (begin
@@ -1720,6 +1720,34 @@
 
 ; Install a spec that already passed the gate. Does not move the runner,
 ; the combo, or the camera.
+(define (edsl-loot-for found)
+  (let* ((id (string-downcase (if (hash? found) (hash-ref found "id" "") "")))
+         (surface (string-downcase (if (hash? found) (hash-ref found "surface" "") "")))
+         (particles (string-downcase (if (hash? found) (hash-ref found "particles" "") "")))
+         (body (string-downcase (if (hash? found) (hash-ref found "body" "") ""))))
+    (cond
+      ((or (string-contains? id "candy") (string-contains? id "sweet")
+           (string-contains? id "sakura") (string-contains? id "blossom")
+           (string-contains? id "flower") (string=? surface "cloud"))
+       "blossom")
+      ((or (string-contains? id "star") (string-contains? id "space")
+           (string-contains? id "galaxy") (string-contains? id "cyber")
+           (string=? body "stars") (string=? body "aurora")
+           (string=? particles "stardust"))
+       "star")
+      ((or (string-contains? id "ice") (string-contains? id "snow")
+           (string-contains? id "crystal") (string-contains? id "lava")
+           (string-contains? id "volcano") (string-contains? id "coral")
+           (string-contains? id "reef") (string-contains? id "abyss")
+           (string=? surface "ice") (string=? surface "lava")
+           (string=? surface "reef") (string=? particles "embers")
+           (string=? particles "snow"))
+       "gem")
+      ((or (string-contains? id "garden") (string-contains? id "forest")
+           (string-contains? id "meadow") (string=? surface "grass"))
+       "apple")
+      (else "coin"))))
+
 (define (edsl-enter-kept! text)
   (load-slow!)
   (let ((found (edsl-check-cached text)))
@@ -1731,6 +1759,12 @@
         (set! edsl-spec (if (string=? (hash-ref found "recipe" "") "mix")
                           (edsl-pub found)
                           #f))
+        (let ((next-loot (edsl-loot-for found)))
+          (if (not (string=? next-loot loot-now))
+            (begin
+              (set! loot-now next-loot)
+              (publish-loot! loot-now))
+            #f))
         (pin-biome! #t)
         (set! edsl-enter? #f)
         (set! edsl-ready #f)
@@ -1754,6 +1788,12 @@
         (set! edsl-spec (if (string=? (hash-ref found "recipe" "") "mix")
                           (edsl-pub found)
                           #f))
+        (let ((next-loot (edsl-loot-for found)))
+          (if (not (string=? next-loot loot-now))
+            (begin
+              (set! loot-now next-loot)
+              (publish-loot! loot-now))
+            #f))
         (set! edsl-enter? #f)
         (set! edsl-ready #f)
         (set! edsl-theme-now "")
@@ -1761,6 +1801,91 @@
         (publish-biome! edsl-form)
         (set! rules-dirty #t)
         (set! rules-thin #f)
+        #t))))
+
+; Visual distance between two biome EDSL forms so "换一个" never lands on a
+; near-clone of the current sky/road/buildings.
+(define (edsl-rgb-dist a b)
+  (if (and (pair? a) (pair? b))
+    (let loop ((xs a) (ys b) (acc 0.0))
+      (if (or (not (pair? xs)) (not (pair? ys)))
+        acc
+        (loop (cdr xs) (cdr ys)
+              (+ acc (abs (- (if (number? (car xs)) (exact->inexact (car xs)) 0.0)
+                             (if (number? (car ys)) (exact->inexact (car ys)) 0.0)))))))
+    0.0))
+
+(define (edsl-visually-distinct? form-a form-b)
+  (let* ((a (if (and (string? form-a) (> (string-length form-a) 0)) (edsl-check-cached form-a) #f))
+         (b (if (and (string? form-b) (> (string-length form-b) 0)) (edsl-check-cached form-b) #f)))
+    (cond
+      ((not (and (hash? b) (hash-ref b "ok" #f))) #f)
+      ((not (and (hash? a) (hash-ref a "ok" #f))) #t)
+      (else
+       (let* ((id-a (hash-ref a "id" ""))
+              (id-b (hash-ref b "id" ""))
+              (sky-d (+ (edsl-rgb-dist (hash-ref a "sky" (list)) (hash-ref b "sky" (list)))
+                        (edsl-rgb-dist (hash-ref a "horizon" (list)) (hash-ref b "horizon" (list)))))
+              (road-d (edsl-rgb-dist (hash-ref a "road" (list)) (hash-ref b "road" (list))))
+              (surf-diff (not (string=? (hash-ref a "surface" "") (hash-ref b "surface" ""))))
+              (body-diff (not (string=? (hash-ref a "body" "") (hash-ref b "body" "")))))
+         (and (or (not (string=? id-a id-b)) (string=? id-b "grown"))
+              (or (>= sky-d 0.65)
+                  (and (>= sky-d 0.35) (or surf-diff body-diff (>= road-d 0.35))))))))))
+
+(define switch-world-catalog
+  (list "candy-clouds" "aurora-ice" "coral-reef" "lava-canyon" "cyber-rain"
+        "sand-dunes" "christmas" "paris" "tokyo" "venice" "beijing" "london"))
+(define switch-world-idx 0)
+
+(define (switch-world-pick!)
+  (let ((n (length switch-world-catalog)))
+    (let loop ((step 0))
+      (if (>= step n)
+        (edsl-preset (list-ref switch-world-catalog (modulo switch-world-idx n)))
+        (let* ((i (modulo (+ switch-world-idx step) n))
+               (name (list-ref switch-world-catalog i))
+               (preset (edsl-preset name)))
+          (if (and (string? preset)
+                   (not (string=? name biome-now))
+                   (edsl-visually-distinct? edsl-form preset))
+            (begin
+              (set! switch-world-idx (modulo (+ i 1) n))
+              preset)
+            (loop (+ step 1))))))))
+
+(define (wish-switch-another!)
+  (load-slow!)
+  (pin-biome! #f)
+  (set! portal-saved-wish #f)
+  (let* ((pooled
+          (if (and evolver-on (not daily-on) (> (explore-size) 0))
+            (let loop ((tries 0))
+              (if (or (>= tries 3) (<= (explore-size) 0))
+                #f
+                (let ((cand (try (explore-take-form!) (catch (e) #f))))
+                  (if (and (string? cand)
+                           (edsl-visually-distinct? edsl-form cand))
+                    (begin
+                      (set! explore-pool-used (+ explore-pool-used 1))
+                      cand)
+                    (loop (+ tries 1))))))
+            #f))
+         (chosen (if (string? pooled) pooled (switch-world-pick!)))
+         (chk (if (string? chosen) (edsl-check-cached chosen) #f)))
+    (if (not (and (hash? chk) (hash-ref chk "ok" #f)))
+      (archive-offer! #t)
+      (let* ((id (hash-ref chk "id" "world"))
+             (cue (if (string=? id "grown")
+                    (if (string=? wish-locale "zh") "换到了一个新世界" "Switched to a new world")
+                    (edsl-say id wish-locale))))
+        (if (not (edsl-builtin? id))
+          (edsl-remember! chosen id)
+          #f)
+        (edsl-enter-look chosen)
+        (set! archive-wait 1)
+        (raise-banner! "venue" cue 0)
+        (note-fork! (note! "KEEP" "fair" "biome" cue "wish") #t)
         #t))))
 
 (define (archive-load!)
@@ -1867,8 +1992,10 @@
           (not conn)
           (not (explore-need?)))
     #f
-    (let* ((forms (explore-parent-forms))
-           (want (min 4 (explore-room))))
+    (if (and (> explore-asks 0) (>= (explore-size) 3))
+      #f
+      (let* ((forms (explore-parent-forms))
+             (want (min (if (= explore-asks 0) 2 1) (explore-room))))
       (if (or (< (length forms) 2) (<= want 0))
         #f
         (let ((id (work-ask "explore"
@@ -1884,7 +2011,7 @@
               (set! explore-remote id)
               (set! explore-remote-at (monotonic-ms))
               #t)
-            #f))))))
+            #f)))))))
 
 (define (explore-adopt-reply msg)
   (let ((id (hash-ref msg "id" "")))
@@ -1947,6 +2074,27 @@
                 #t)
               #f)))))))
 
+; Consume one already-rehearsed multi-fiber candidate directly on an ordinary
+; unpinned level clear so background exploration feeds live gameplay instead
+; of sitting idle in the ready buffer.
+(define (explore-clear-adopt!)
+  (if (not (and evolver-on (not daily-on) (not biome-pin) (not (pair? wish-hold)) (> (explore-size) 0)))
+    #f
+    (let ((pooled (try (explore-take-form!) (catch (e) #f))))
+      (if (not (and (string? pooled) (> (string-length pooled) 0)))
+        #f
+        (begin
+          (set! explore-pool-used (+ explore-pool-used 1))
+          (load-slow!)
+          (let ((chk (edsl-check-cached pooled)))
+            (if (and (hash? chk) (hash-ref chk "ok" #f))
+              (let ((id (hash-ref chk "id" "grown")))
+                (edsl-remember! pooled id)
+                (edsl-enter-look pooled)
+                (try (explore-refill!) (catch (e) #f))
+                #t)
+              #f)))))))
+
 ; Feed the in-process multi-fiber pool from idle windows. Workers block
 ; on channel:recv while idle; nothing is dispatched once the pool is
 ; full (backpressure) or no live evolver session is connected.
@@ -1956,11 +2104,12 @@
   ; before work-ready arrives and explore-refill! sees no room (#197).
   ; After 40 idle ticks with no worker, fibers may use the whole cap.
   (let ((reserve (if (= explore-asks 0) 2 0)))
-    (if (not (and explore-running (explore-live?) (> (explore-room) reserve)))
+    (if (not (and explore-running (explore-live?) (< (explore-size) 3) (> (explore-room) reserve)))
       (begin (explore-drain!) 0)
-      (let ((forms (explore-parent-forms)))
-      (set! explore-seed-seq (+ explore-seed-seq 1))
-      (explore-pump! forms (+ seed level-n explore-seed-seq) 2)))))
+      (let ((forms (explore-parent-forms))
+            (batch (if (= (explore-size) 0) 2 1)))
+        (set! explore-seed-seq (+ explore-seed-seq 1))
+        (explore-pump! forms (+ seed level-n explore-seed-seq) batch)))))
 
 ; Off-process joint-genome cross (#194/#197). One bundle request in
 ; flight; its biome joins the rehearsal pool when the reply lands.
@@ -2213,12 +2362,12 @@
 (define archive-visit-remote #f)
 (define (archive-visit-after! lv)
   (try (explore-refill!) (catch (e) #f))
-  (if (> archive-wait 0)
-    (begin
-      (set! archive-wait (- archive-wait 1))
-      #f)
-    (if (or (= (modulo (biome-level lv) 2) 0)
-            (and evolver-on (not daily-on) (> (explore-size) 0)))
+  (let ((pool-ready? (and evolver-on (not daily-on) (> (explore-size) 0))))
+    (if (and (> archive-wait 0) (not pool-ready?))
+      (begin
+        (set! archive-wait (- archive-wait 1))
+        #f)
+      (if (or (= (modulo (biome-level lv) 2) 0) pool-ready?)
       (if (and (< archive-offers ARCHIVE-OFFER-CAP)
                (or (archive-ready? world-archive)
                    ; A pre-warmed rehearsal pool (#197) can supply the
@@ -2232,7 +2381,7 @@
         (begin
           (set! gate-followups (cons (lambda () (mix-install! lv)) gate-followups))
           #f))
-      #f)))
+      #f))))
 (define (archive-visit-local! lv form)
   (if (string? form) (archive-keep! world-archive form band) #f)
   (archive-visit-after! lv))
@@ -2586,6 +2735,9 @@
                         (append jobs (list (followup-job "archive" (lambda () (archive-visit! visit-at visit-name)))
                                            (followup-job "grade" (lambda () (grade-step!)))
                                            (followup-job "dress" (lambda () (dress-step!))))))))))
+    (if (or biome-pin (pair? wish-hold))
+      (explore-harvest-wish!)
+      (explore-clear-adopt!))
     (queue-chase! played bumps (chase-sum chase-recent) speed-now race)
     (set! tune-due #t)))
 
@@ -6762,18 +6914,21 @@
     ((string=? kind "scene")
      (string-append "Flowers now: " flower-now
                     ". Sky is " (num-src sky-r) " " (num-src sky-g) " " (num-src sky-b)
-                    ". Suggest a different bright garden. Start with one short sentence."))
+                    ". Suggest a different bright garden. Start with one short sentence in "
+                    (if (string=? wish-locale "en") "English." "Chinese.")))
     ((string=? kind "pals")
      (join-hint (string-append "Friends already here: " (pal-names pals-rows)
                     ". The runner is now " (runner-kind)
-                    ". Restyle one friend already here by keeping the same name, or add one new gentle friend who is not in that list. A puppy, fox, turtle, bee, penguin, panda, or dragon is welcome. Always include (hero KIND R G B) with a different gentle kind. Start with one short sentence.")
+                    ". Restyle one friend already here by keeping the same name, or add one new gentle friend who is not in that list. A puppy, fox, turtle, bee, penguin, panda, or dragon is welcome. Always include (hero KIND R G B) with a different gentle kind. Start with one short sentence in "
+                    (if (string=? wish-locale "en") "English." "Chinese."))
                 pals-hint))
     (else
      (join-hint (string-append "Difficulty band " (number->string band)
                     ". Pickups are " loot-now
                     ". The road bends by " (num-src bend-now)
                     ". Jump speed is " (num-src speed-now)
-                    " m/s. Invent a different rhythm from a straight row of hurdles. You may add (loot KIND), (bend AMP), (flyer KIND LANE Y), and (slope GRADE LENGTH). GRADE is from 0.04 to 0.16 and steeper on a higher band. A down slope of the same length returns the road to flat. A hurdle, gate, or block may end with a look word. Start with one short sentence.")
+                    " m/s. Invent a different rhythm from a straight row of hurdles. You may add (loot KIND), (bend AMP), (flyer KIND LANE Y), and (slope GRADE LENGTH). GRADE is from 0.04 to 0.16 and steeper on a higher band. A down slope of the same length returns the road to flat. A hurdle, gate, or block may end with a look word. Start with one short sentence in "
+                    (if (string=? wish-locale "en") "English." "Chinese."))
                 hint-now)))))
 
 ; Game-side budget. The runtime's own HTTP cap is LLM_TIMEOUT; if that
@@ -8861,7 +9016,13 @@
   (let ((t (trim-edges form)))
     (cond
       ((string-prefix? t "(biome ")
-       (let* ((fixed (wr-repair-biome (wr-complete-biome t (if (> (string-length edsl-form) 0) edsl-form (edsl-preset "garden")))))
+       (let* ((base-form (if (> (string-length edsl-form) 0)
+                           edsl-form
+                           (let ((p (edsl-preset biome-now))) (if (string? p) p (edsl-preset "garden")))))
+              (completed (wr-complete-biome t base-form))
+              (scope (wr-partial-scope wr-text))
+              (merged (if (string? scope) (wr-merge-partial base-form completed scope) completed))
+              (fixed (wr-repair-biome merged))
               (found (if (string? fixed) (edsl-check fixed) #f)))
          (if (and (hash? found) (hash-ref found "ok" #f))
            (if (consider-edsl! fixed (if (> (string-length say) 0) say (edsl-say (hash-ref found "id" "") wish-locale)) #t #t)
@@ -8986,11 +9147,7 @@
         ((grow-ask? text)
          (if (or (llm-posting?) (chat-open?) trial-open)
            (note! "ROLLBACK" "busy" "biome" (world-stay) "world")
-           (begin
-             (pin-biome! #f)
-             (set! portal-saved-wish #f)
-             (set! rules-dirty #t)
-             (archive-offer! #t))))
+           (wish-switch-another!)))
         ((wish-edsl-dispatch! c raw text) #t)
         ((wish-local-place! text) #t)
         ((and llm-on)
@@ -9723,6 +9880,10 @@
         (compact (hash-ref msg "compact" #f)))
     (set! compact-state (or (equal? compact #t)
                             (and (number? compact) (> compact 0))))
+    (let ((hl (hash-ref msg "lang" "")))
+      (if (and (string? hl) (> (string-length hl) 0))
+        (set! wish-locale (if (string-prefix? (string-downcase hl) "en") "en" "zh"))
+        #f))
     (work-flush!)
     (world-trunk!)
     (set! seed (if parsed parsed (exact->inexact (fresh-seed))))

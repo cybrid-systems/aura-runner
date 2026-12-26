@@ -49,5 +49,19 @@
 ; 5. Spoken sentence extraction before the first form.
 (assert-true "say" (string=? (wr-say "A bright toy appears. (thing draw)") "A bright toy appears."))
 
+; 6. Partial-modification wishes preserve the current world's identity and ground.
+(assert-true "scope-sky" (string=? (wr-partial-scope "把天空变成紫色的星空") "sky"))
+(assert-true "scope-new-world-false" (not (wr-partial-scope "我想要一个火山世界")))
+(assert-true "scope-weather" (string=? (wr-partial-scope "现在下雪吧") "weather"))
+(assert-true "scope-road" (string=? (wr-partial-scope "把路面变成金色") "road"))
+(define volcano-base (edsl-preset "lava-canyon"))
+(define sky-incoming "(biome starlit-violet-sky (label Starlit-Violet-Sky) (sky 0.22 0.14 0.38 0.42 0.22 0.56) (fog 0.30 0.18 0.44 0.16) (body stars) (road 0.40 0.45 0.62) (curb 0.62 0.55 0.80) (ground 0.14 0.16 0.28) (surface stone) (light 0.72) (mood 0.35) (particles stardust 0.30) (props (tower 0.24 1.10)) (recipe mix))")
+(define merged-sky (wr-merge-partial volcano-base sky-incoming "sky"))
+(define merged-chk (edsl-check merged-sky))
+(assert-true "merge-sky-ok" (and (hash? merged-chk) (hash-ref merged-chk "ok" #f)))
+(assert-true "merge-sky-keeps-id" (string=? (hash-ref merged-chk "id" "") "lava-canyon"))
+(assert-true "merge-sky-keeps-surface" (string=? (hash-ref merged-chk "surface" "") "lava"))
+(assert-true "merge-sky-updates-body" (string=? (hash-ref merged-chk "body" "") "stars"))
+
 (display "wish-edsl-ok")
 (newline)

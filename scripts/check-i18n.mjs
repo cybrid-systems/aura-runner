@@ -1,7 +1,7 @@
 // The page speaks the child's language: English stays word for word,
 // Chinese covers the HUD, the toasts, and the end-of-run card.
 import assert from "node:assert/strict";
-import { bannerLine, challengeText, cueText, gradeName, saidLine, zh } from "../web/i18n.mjs";
+import { bannerLine, challengeText, cueText, gradeName, saidLine, worldDisplayName, zh } from "../web/i18n.mjs";
 import { hudText } from "../web/thinghud.mjs";
 import { gapLine } from "../web/over.mjs";
 import { pickLang } from "../web/ready.mjs";
@@ -83,4 +83,8 @@ assert.equal(zh("en", "restart", "Restart"), "Restart");
 }
 const missing = [...cues].filter((c) => cueText("zh", c) === c);
 assert.deepEqual(missing, [], "cues without Chinese: " + missing.join(", "));
+assert.equal(cueText("zh", "That shape drifted away"), "路上形状没换");
+assert.equal(saidLine("en", "That shape drifted away"), "Road shape unchanged");
+assert.equal(worldDisplayName("zh", "beijing", "Beijing"), "北京");
+assert.equal(worldDisplayName("zh", "grown", "Grown"), "演化新世界");
 console.log("i18n ok:", cues.size, "core cues have Chinese; English unchanged");

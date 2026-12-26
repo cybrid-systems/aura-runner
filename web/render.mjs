@@ -1921,28 +1921,27 @@ void main() {
   float vg = aboveFar * smoothstep(0.40, 0.54, uv.y) * (1.0 - smoothstep(0.97, 1.06, uv.y));
   float blueStroke = strokeA * (1.0 - goldA) + strokeB * (1.0 - goldB) + strokeC * (1.0 - goldC) * 0.75;
   float goldStroke = strokeA * goldA + strokeB * goldB + strokeC * goldC * 0.8;
-  vec3 vgBlue = vec3(0.07, 0.22, 0.64);
-  vec3 vgGold = vec3(1.0, 0.84, 0.18);
-  c = mix(c, vgBlue, clamp(blueStroke, 0.0, 1.0) * vg * 0.72 * clamp(uPaint.x, 0.0, 1.0));
-  c = mix(c, vgGold, clamp(goldStroke, 0.0, 1.0) * vg * mix(0.55, 0.78, daySky) * clamp(uPaint.x, 0.0, 1.0));
+  vec3 vgCool = mix(uSky0, uSky0 * vec3(0.76, 0.84, 1.06) + vec3(0.02, 0.04, 0.08), 0.55);
+  vec3 vgWarm = mix(uSky1, uSunCol, 0.42);
+  c = mix(c, vgCool, clamp(blueStroke, 0.0, 1.0) * vg * 0.14 * clamp(uPaint.x, 0.0, 1.0));
+  c = mix(c, vgWarm, clamp(goldStroke, 0.0, 1.0) * vg * mix(0.10, 0.14, daySky) * clamp(uPaint.x, 0.0, 1.0));
 
   // Raphael: balanced warm light. Gold gathers toward the sun side and
   // a cooler calm sits opposite, with a soft warm rim on the far crest.
   float sunSide = clamp(0.5 + (uSun.x - x) * 1.35, 0.0, 1.0);
-  vec3 warmLight = vec3(1.0, 0.90, 0.68);
-  vec3 coolLight = vec3(0.80, 0.88, 1.0);
+  vec3 warmLight = vec3(1.0, 0.94, 0.82);
+  vec3 coolLight = vec3(0.88, 0.93, 1.0);
   vec3 balanced = c * mix(coolLight, warmLight, sunSide);
-  c = mix(c, balanced, aboveFar * daySky * 0.42 * clamp(uPaint.w, 0.0, 1.0));
-  // Raphael: a visible warm-cool balance across the sky. The sun side
-  // gathers gold, the opposite side settles into cooler blue, and the
-  // transition stays gradual so the composition stays balanced.
-  vec3 warmSky = mix(c, vec3(1.0, 0.80, 0.42), 0.34);
-  vec3 coolSky = mix(c, vec3(0.30, 0.48, 0.86), 0.30);
-  c = mix(c, mix(coolSky, warmSky, sunSide), aboveFar * daySky * 0.62 * clamp(uPaint.w, 0.0, 1.0));
+  c = mix(c, balanced, aboveFar * daySky * 0.20 * clamp(uPaint.w, 0.0, 1.0));
+  // Raphael: a gentle warm-cool balance across the sky that preserves each
+  // biome's own palette instead of washing pink/blue/red skies to yellow.
+  vec3 warmSky = mix(c, mix(uSky1, vec3(1.0, 0.88, 0.66), 0.45), 0.22);
+  vec3 coolSky = mix(c, mix(uSky0, vec3(0.62, 0.74, 0.96), 0.35), 0.18);
+  c = mix(c, mix(coolSky, warmSky, sunSide), aboveFar * daySky * 0.18 * clamp(uPaint.w, 0.0, 1.0));
   // A calm warm glow around the sun, balanced by the cooler opposite sky.
   vec2 sunP = vec2((x - uSun.x) * aspect, uv.y - uSun.y);
   float sunGlow = smoothstep(0.62, 0.08, length(sunP));
-  c = mix(c, mix(c, vec3(1.0, 0.86, 0.52), 0.34), sunGlow * aboveFar * daySky * 0.55 * clamp(uPaint.w, 0.0, 1.0));
+  c = mix(c, mix(c, mix(uSunCol, vec3(1.0, 0.92, 0.72), 0.5), 0.24), sunGlow * aboveFar * daySky * 0.24 * clamp(uPaint.w, 0.0, 1.0));
   float crestLit = (1.0 - smoothstep(0.0, 0.016, abs(uv.y - back))) * step(uv.y, back + 0.004);
   c = mix(c, mix(c, warmLight, 0.42), crestLit * daySky * 0.55 * clamp(uPaint.w, 0.0, 1.0));
   // Raphael: harmonious light across the far range. Sun-facing distance
@@ -3111,6 +3110,8 @@ export function createRenderer(canvas, hooks) {
   const frameDriftB = {};
   const frameBlendScratch = {};
   let blendT = 1;
+  let blendFast = false;
+  let lastFastBlend = 0;
   let blendScenery = "";
   let blendProp = "";
   let worldFlash = 0;
@@ -3787,13 +3788,17 @@ export function createRenderer(canvas, hooks) {
     const alive = st.alive !== false;
     const bend = Number.isFinite(st.bend) ? st.bend : DEFAULT_BEND;
     const nowMs = Number.isFinite(st.now) ? st.now : 0;
-    const frameDt = shownAt > 0 ? Math.min(0.05, Math.max(0.001, (nowMs - shownAt) / 1000)) : 1 / 60;
+    const rawFrameDt = shownAt > 0 ? Math.max(0.001, (nowMs - shownAt) / 1000) : 1 / 60;
+    const frameDt = Math.min(0.05, rawFrameDt);
     if (nowMs > 0) shownAt = nowMs;
+    const fastSeq = Number(st.fastBlend) || 0;
     if (!blendTo) {
       blendTo = arrived;
       blendScenery = look.scenery;
       blendProp = look.propKey;
       blendT = 1;
+      blendFast = false;
+      lastFastBlend = fastSeq;
     } else if (look.scenery !== blendScenery || look.propKey !== blendProp) {
       const u = blendT * blendT * (3 - 2 * blendT);
       blendFrom = blendT < 1 && blendFrom ? transitionPalette(blendFrom, blendTo, u) : clonePalette(blendTo);
@@ -3802,15 +3807,25 @@ export function createRenderer(canvas, hooks) {
       blendScenery = look.scenery;
       blendProp = look.propKey;
       blendT = 0;
+      blendFast = fastSeq !== lastFastBlend;
+      lastFastBlend = fastSeq;
       if (flash) worldFlash = 1;
       if (st.reduced) worldFlash = 0;
     } else {
       blendTo = arrived;
+      if (fastSeq !== lastFastBlend) {
+        lastFastBlend = fastSeq;
+        if (blendT < 1) blendFast = true;
+      }
     }
-    const blendDur = st.reduced ? WORLD_BLEND_FAST : WORLD_BLEND_S;
+    const blendDur = (st.reduced || blendFast) ? WORLD_BLEND_FAST : WORLD_BLEND_S;
+    const blendStepDt = blendFast ? Math.min(0.25, rawFrameDt) : frameDt;
     if (blendT < 1) {
-      blendT = Math.min(1, blendT + frameDt / blendDur);
-      if (blendT >= 1) blendFrom = null;
+      blendT = Math.min(1, blendT + blendStepDt / blendDur);
+      if (blendT >= 1) {
+        blendFrom = null;
+        blendFast = false;
+      }
     }
     if (st.reduced) worldFlash = 0;
     else if (worldFlash > 0) worldFlash = Math.max(0, worldFlash - frameDt / 0.45);

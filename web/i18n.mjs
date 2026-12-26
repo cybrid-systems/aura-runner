@@ -72,8 +72,9 @@ const CHALLENGE_ZH = {
 // One beat. The picture already shows the bar, the friend, the colour.
 const CUES_ZH = {
   "Run over": "跑完啦",
+  "Level clear": "过关啦",
   "Slide under the bar": "滑过去",
-  "That shape drifted away": "没换成",
+  "That shape drifted away": "路上形状没换",
   "A rival is on the path": "对手来了",
   "A new friend came along": "新朋友",
   "A new shape bloomed": "新样子",
@@ -120,7 +121,7 @@ const SAID_ZH = {
   "没听清，再按一次": "没听清",
   "这一句先留着": "先这样",
   "想了较久，先跑着，过一会儿再试": "再跑跑",
-  "这次没变成路，再试一句": "没换成",
+  "这次没变成路，再试一句": "路上形状没换",
 };
 const SAID_EN = {
   "The picture is about to change.": "",
@@ -129,7 +130,7 @@ const SAID_EN = {
   "I didn't catch that. Press once more.": "Again",
   "I'll keep that sentence. The garden stays familiar.": "Kept",
   "That took a while. Keep running, and try again in a bit.": "Keep going",
-  "That shape drifted away": "Not this one",
+  "That shape drifted away": "Road shape unchanged",
 };
 
 const BECAME_ZH = {
@@ -174,7 +175,7 @@ export function saidLine(lang, text) {
   if (typeof text !== "string") return "";
   const table = isZh(lang) ? SAID_ZH : SAID_EN;
   if (Object.prototype.hasOwnProperty.call(table, text)) return table[text];
-  return text;
+  return isZh(lang) ? cueText(lang, text) : text;
 }
 
 const BANNER_SHORT = {
@@ -217,4 +218,56 @@ export function zh(lang, key, en, ...args) {
   const v = ZH[key];
   if (v === undefined) return en;
   return typeof v === "function" ? v(...args) : v;
+}
+
+const WORLD_ZH = {
+  garden: "花园",
+  city: "城市",
+  space: "太空",
+  coast: "海边",
+  beijing: "北京",
+  shanghai: "上海",
+  hangzhou: "杭州",
+  chengdu: "成都",
+  xian: "西安",
+  chongqing: "重庆",
+  hongkong: "香港",
+  newyork: "纽约",
+  sanfrancisco: "旧金山",
+  losangeles: "洛杉矶",
+  paris: "巴黎",
+  london: "伦敦",
+  rome: "罗马",
+  venice: "威尼斯",
+  tokyo: "东京",
+  "candy-clouds": "糖果云",
+  "candy-land": "糖果世界",
+  "lava-canyon": "火山峡谷",
+  volcano: "火山世界",
+  "aurora-ice": "极光冰原",
+  "coral-reef": "珊瑚礁",
+  "cyber-rain": "赛博雨夜",
+  "sand-dunes": "金色沙漠",
+  christmas: "圣诞雪夜",
+  halloween: "万圣之夜",
+  "crystal-abyss": "水晶地心",
+  "ember-hollow": "余烬溶洞",
+  "mirror-sea": "镜面之海",
+  "star-sanctum": "星辰圣殿",
+  grown: "演化新世界",
+};
+
+export function worldDisplayName(lang, id, rawLabel) {
+  const key = String(id || "").toLowerCase();
+  if (isZh(lang)) {
+    if (WORLD_ZH[key]) return WORLD_ZH[key];
+    if (key.includes("candy")) return "糖果世界";
+    if (key.includes("volcano") || key.includes("lava")) return "火山世界";
+    if (key.includes("star") || key.includes("galaxy")) return "星空世界";
+    if (key.includes("ice") || key.includes("snow")) return "冰雪世界";
+  } else if (key === "grown") {
+    return "Evolved World";
+  }
+  const clean = String(rawLabel || id || "garden").replace(/-/g, " ").trim();
+  return clean ? clean.replace(/\b[a-z]/g, (c) => c.toUpperCase()) : (isZh(lang) ? "花园" : "Garden");
 }
