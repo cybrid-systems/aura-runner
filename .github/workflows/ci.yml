@@ -139,6 +139,7 @@ jobs:
           node --check scripts/check-portal.mjs
           node --check scripts/check-feel-polish.mjs
           node --check scripts/check-vista.mjs
+          node --check scripts/check-render-occlusion.mjs
           node --check scripts/check-wish-edsl.mjs
           node --check scripts/check-otherworld.mjs
           node --check scripts/check-stall-coins.mjs
@@ -215,6 +216,8 @@ jobs:
         run: node scripts/check-feel-polish.mjs
       - name: Distant scenery and camera language
         run: node scripts/check-vista.mjs
+      - name: Pal fever argument, passed blocks, and popper bursts
+        run: node scripts/check-render-occlusion.mjs
 
   smoke:
     runs-on: ubuntu-latest

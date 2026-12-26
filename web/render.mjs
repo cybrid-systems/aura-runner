@@ -727,6 +727,45 @@ export function popperPulseMetrics(dist, time, fuse, phase, reduced = false) {
 }
 
 // Grounded plinth dimensions for block obstacles.
+
+// A block that has passed the hero travels toward the camera. Keep the
+// full silhouette while it is still ahead of the hero. Once it is behind
+// the hero, shrink it as the camera gap closes and drop it before the
+// near plane, so the column cannot fill the foreground.
+export function passedBlockScale(pieceZ, heroZ, cameraAhead) {
+  const behind = (Number(heroZ) || 0) - (Number(pieceZ) || 0);
+  // The near face of a lane block sits closer to the camera than its
+  // centre, so the column already covers the hero while the centres meet.
+  if (!(behind > -0.55)) return 1;
+  const ahead = Number(cameraAhead);
+  if (!(ahead > 1.15)) return 0;
+  if (ahead >= 6.2) return 1;
+  const t = (ahead - 1.15) / (6.2 - 1.15);
+  // Square the ease so the column is already small while it overlaps the hero.
+  const u = t * t * (3 - 2 * t);
+  return u * u;
+}
+
+// Popper detonation is a solid emissive sphere plus a ground shockwave.
+// It fires beside the hero, about one camera-back behind the eye, and the
+// sphere reads several times the hero. Keep a small burst, and fade it
+// once it has passed the hero and is closing on the camera.
+export function burstViewScale(pieceZ, heroZ, cameraAhead) {
+  const ahead = Number(cameraAhead);
+  if (!(ahead > 0.45)) return 0;
+  let scale = 1;
+  if (ahead < 10) {
+    const t = Math.max(0, Math.min(1, (ahead - 0.45) / (10 - 0.45)));
+    scale = 0.22 + 0.30 * (t * t * (3 - 2 * t));
+  }
+  const behind = (Number(heroZ) || 0) - (Number(pieceZ) || 0);
+  if (behind > 0.2) {
+    const fade = ahead >= 3.2 ? 1 : Math.max(0, (ahead - 0.45) / (3.2 - 0.45));
+    scale *= fade * fade * (3 - 2 * fade);
+  }
+  return scale;
+}
+
 export function blockBaseMetrics(sc = 1) {
   const s = Math.max(0.2, Number(sc) || 1);
   return { w: 1.06 * s, h: 0.11 * s, y: 0.055 * s };
@@ -3604,7 +3643,7 @@ export function createRenderer(canvas, hooks) {
     else drawFriend(x, y, z, rgb);
   }
 
-  function drawPals(list, pz, t, reduced) {
+  function drawPals(list, pz, t, reduced, fever) {
     if (!Array.isArray(list)) return;
     const nPals = Math.min(6, list.length);
     const looks = [];
@@ -3634,7 +3673,7 @@ export function createRenderer(canvas, hooks) {
       const plan = pal.plan || pal.kind;
       const look = carLook(plan, t, i, reduced);
       const isCar = CAR_LOOKS.includes(look);
-      const react = palReactBoost(z, pz, !!st.fever, t, reduced);
+      const react = palReactBoost(z, pz, !!fever, t, reduced);
       const showHop = isCar ? hop * 0.25 : hop + react.hopBoost;
       const blob = isCar ? 0.62 : 0.38;
       if (Math.abs(lat) <= DECK + 1.2) contactShadow(at.x, at.z, at.psi, showHop, blob);
@@ -5039,7 +5078,9 @@ export function createRenderer(canvas, hooks) {
       const pm = popperPulseMetrics(dist, (st.time || 0) + q[1] * 0.3, fuse, phase, reduced);
       if (pm.burst) {
         const life = Math.max(0, Math.min(1, fuse / 0.45));
-        const grow = (reduced ? 0.85 : 0.35 + (1 - life) * 1.15);
+        const view = burstViewScale(q[1] + q[2] * 0.5, pz, cameraAheadOf(here.x, 0.4, here.z));
+        if (!(view > 0.04)) return;
+        const grow = (reduced ? 0.85 : 0.35 + (1 - life) * 1.15) * view;
         const y = 0.55 * grow;
         const shape = style === 2 ? 0 : 1;
         const burstC = style === 1 ? [1, 0.48, 0.32] : style === 2 ? [1, 0.64, 0.22] : [1, 0.72, 0.28];
@@ -5047,7 +5088,7 @@ export function createRenderer(canvas, hooks) {
         push(here.x, y, here.z, 1.15 * grow, 1.15 * grow, 1.15 * grow, shape, burstC, 0.2, 0.85, yaw);
         push(here.x, y * 0.72, here.z, 0.7 * grow, 0.7 * grow, 0.7 * grow, shape, hotC, 0.15, 0.95, yaw);
         // Expanding ground shockwave torus ring.
-        push(here.x, 0.12, here.z, pm.ringScale, 0.16, pm.ringScale, 5, hotC, 0.18, pm.ringEmit, yaw);
+        push(here.x, 0.12, here.z, pm.ringScale * view, 0.16, pm.ringScale * view, 5, hotC, 0.18, pm.ringEmit, yaw);
         if (!q.puffed) {
           q.puffed = 1;
           burst(here.x, 0.6, here.z, style === 1 ? [1, 0.62, 0.35] : [1, 0.78, 0.3], 10, 0.12, 0, yaw);
@@ -5159,10 +5200,19 @@ export function createRenderer(canvas, hooks) {
       push(mid.x, 2.52, mid.z, 0.36, 0.28, 0.06, 0, [1, 0.84, 0.38], 0.25, 0.45, mid.psi);
     }
 
+    function cameraAheadOf(x, y, z) {
+      const dx = x - eye[0];
+      const dz = z - eye[2];
+      return dx * Math.sin(psi) + dz * Math.cos(psi);
+    }
+
     function drawBlock(q, zc, lane, sc, glow) {
       const look = variedLook(q, 7);
       const lat = laneX(lane < 0 ? 1 : lane);
       const here = onRoad(zc, lat);
+      const passScale = passedBlockScale(zc, pz, cameraAheadOf(here.x, 0.6 * sc, here.z));
+      if (!(passScale > 0.04)) return;
+      sc *= passScale;
       const yaw = here.psi;
       const alert = obstacleTelegraph(zc - pz, reduced);
       const cueGlow = glow + alert * 0.65;
@@ -5507,7 +5557,7 @@ export function createRenderer(canvas, hooks) {
       }
     }
 
-    drawPals(st.pals, drawS, st.time || 0, reduced);
+    drawPals(st.pals, drawS, st.time || 0, reduced, !!st.fever);
 
     const air = rel > 0.08;
     const sliding = st.slide > 0;
