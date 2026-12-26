@@ -104,9 +104,9 @@
 (expect "clean" (string=? (pace-nudge "breather" 0 0 1 2) "build"))
 (expect "hold" (string=? (pace-nudge "breather" 0 0 0 2) "breather"))
 (expect "scraped-rest" (string=? (pace-nudge "breather" 0 2 1 2) "breather"))
-(expect "table0" (= (length (pattern-table 0)) 3))
-(expect "table1" (= (length (pattern-table 1)) 2))
-(expect "table4" (= (length (pattern-table 4)) 2))
+(expect "table0" (= (length (pattern-table 0)) 5))
+(expect "table1" (= (length (pattern-table 1)) 4))
+(expect "table4" (= (length (pattern-table 4)) 4))
 
 (expect "off" (and (every-off? 1 0 4 8.0)
                    (every-off? 42 1 4 8.0)

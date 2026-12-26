@@ -369,20 +369,29 @@
            (>= (* n2 100) (* tot 20))
            (<= (* n2 100) (* tot 45))))))
 
-; Recorded from the form-0 low-score road for seeds 1 and 42. The two
-; seeds lay the same windows: coin positions match until late, and the
-; lane cap keeps the shares together. Totals are 32, 28, 24, 28.
+; Recorded from the form-0 low-score road for seeds 1 and 42, after
+; every third chunk started using one of the new rows. Totals are
+; 30, 24, 28, 24 for seed 1. Each window still keeps every lane
+; between a fifth and 45 percent.
 (define live-trace
-  (list (list 11 10 11)
-        (list 9 10 9)
+  (list (list 10 10 10)
         (list 9 8 7)
-        (list 10 8 10)))
+        (list 9 9 10)
+        (list 9 8 7)))
+
+; Seed 42 lays the same windows as seed 1 until the last one, where two
+; coins trade the centre and right lanes.
+(define live-trace-42
+  (list (list 10 10 10)
+        (list 9 8 7)
+        (list 9 9 10)
+        (list 9 7 8)))
 
 (define (trace-of seed)
   (car (cdr (cdr (live-road seed blank 12)))))
 
 (expect "trace-1" (equal? (trace-of 1) live-trace))
-(expect "trace-42" (equal? (trace-of 42) live-trace))
+(expect "trace-42" (equal? (trace-of 42) live-trace-42))
 
 (define (triple-ok? row)
   (let ((n0 (car row))

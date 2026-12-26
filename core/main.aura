@@ -3079,7 +3079,73 @@
 
 ; Build the next chunk without installing it. The live tick either
 ; builds or installs, never both, so layout does not stack on a step.
+(define surge-meter 1)
+(define surge-last -9)
+(define surge-clean 0)
+(define surge-hit-x (list))
+
+(define (surge-reset!)
+  (set! surge-meter 1)
+  (set! surge-last -9)
+  (set! surge-clean 0)
+  (set! surge-hit-x (list)))
+
+(define (surge-note-hit!)
+  (set! surge-hit-x (cons (player-x player) surge-hit-x))
+  (if (> (length surge-hit-x) 12)
+    (set! surge-hit-x (take-n surge-hit-x 12))
+    #f)
+  (set! surge-clean 0))
+
+(define (surge-recent-hits)
+  (let ((px (player-x player)))
+    (let loop ((xs surge-hit-x) (n 0))
+      (if (or (not (pair? xs)) (null? xs))
+        n
+        (loop (cdr xs)
+              (if (>= (car xs) (- px 180.0)) (+ n 1) n))))))
+
+(define (surge-phase)
+  (let ((ph (current-phase)))
+    (if (string=? ph "") "build" ph)))
+
+(define (dress-chunk ch)
+  (if (not (hash? ch))
+    ch
+    (hash-set ch "pieces" (biome-dress-pieces (hash-ref ch "pieces" (list)) biome-now))))
+
+; Replace an ordinary chunk with a sudden stretch when the meter allows.
+; The meter moves one step toward the target, so a rough patch eases
+; over the next stretches instead of dropping or spiking at once.
+(define (maybe-surge ch)
+  (let* ((origin (if (hash? ch) (hash-ref ch "origin" "") ""))
+         (ordinary (or (string=? origin "offline") (string=? origin "fallback") (string=? origin "")))
+         (phase (surge-phase))
+         (hits (+ (surge-recent-hits) (if (> level-bumps 0) 1 0)))
+         (target0 (surge-target hits run-hearts run-defeats surge-clean band (string=? phase "peak")))
+         (cap (cond ((<= band 0) 1) ((<= band 1) 2) (else 3)))
+         (target (min cap target0)))
+    (set! surge-meter (surge-step surge-meter target))
+    (if (and ordinary (surge-due? next-id surge-meter surge-last phase))
+      (let ((surge (surge-chunk band surge-meter speed-now)))
+        (if (and (hash? surge)
+                 (autopilot-clear? (hash-ref surge "pieces") (rules-hash))
+                 (<= (budget-violation (hash-ref surge "pieces")) 0.0))
+          (begin
+            (set! surge-last next-id)
+            (set! surge-clean (+ surge-clean 1))
+            surge)
+          (begin
+            (set! surge-clean (+ surge-clean 1))
+            ch)))
+      (begin
+        (set! surge-clean (+ surge-clean 1))
+        ch))))
+
 (define (make-next-chunk)
+  (dress-chunk (maybe-surge (make-next-chunk-base))))
+
+(define (make-next-chunk-base)
   (let ((why (choose-band)))
     (apply-feel! why)
     (if (and (pair? motif-pieces) (> motif-span 0.5) (= (modulo next-id 2) 1))
@@ -3364,6 +3430,7 @@
   (set! risk-on #f)
   (set! kids-on #f)
   (set! pressure-now 1)
+  (surge-reset!)
   (set! skill-seen 0.0)
   (set! run-mult 1)
   (set! chal-coins 0)
@@ -11815,7 +11882,10 @@
             (let ((ev (car (car xs))) (held (car (cdr (car xs)))))
               (watch-level! ev)
               (note-play! ev held)
-              (ease-watch! ev))
+              (ease-watch! ev)
+              (if (or (string=? ev "bump") (string=? ev "oops"))
+                (surge-note-hit!)
+                #f))
             (loop (cdr xs)))
           #f))
       #t)

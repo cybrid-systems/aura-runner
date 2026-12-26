@@ -158,12 +158,17 @@
     ((string=? kind "hurdle")
      (let ((hh (spec-num sp 1 0.5))
            (w (spec-num sp 2 0.7))
-           (style (named-style (spec-sym sp 3) hurdle-looks)))
+           (style (named-style (spec-sym sp 3) hurdle-looks))
+           ; Optional fifth word: one lane (0, 1 or 2). Missing stays
+           ; every lane, so an older phrase lays the same wide hurdle.
+           (lane-word (list-ref-or sp 4 #f))
+           (lane (if (number? lane-word) (exact->inexact lane-word) -1.0)))
        (if (or (not (positive-range? hh 0.15 3.0))
                (not (positive-range? w 0.35 2.2))
-               (< style 0.0))
+               (< style 0.0)
+               (and lane-word (not (and (number? lane-word) (lane-id? lane)))))
          #f
-         (list (list (piece 3.0 (+ x 0.25) w hh 0.0 -1.0 style)) (+ x w 1.05) h))))
+         (list (list (piece 3.0 (+ x 0.25) w hh 0.0 lane style)) (+ x w 1.05) h))))
     ((string=? kind "gate")
      (let ((bottom (spec-num sp 1 0.66))
            (w (spec-num sp 2 0.7))
@@ -374,7 +379,22 @@
           (list "coin-lane" 2.0 0.7) (list "ground" 1.2)
           (list "coin-lane" 2.0 0.7) (list "slope" 0.08 5.2) (list "slope" -0.08 5.2)
           (list "flyer" "lantern" 2.0 0.75) (list "ground" 10.4)
-          (list "hurdle" 0.34 0.6 "bloom") (list "ground" 10.4))))
+          (list "hurdle" 0.34 0.6 "bloom") (list "ground" 10.4))
+    (list (list "ground" 10.4) (list "gate" 0.82 0.8 "scarf") (list "ground" 4.8)
+          (list "ground" 10.4) (list "block" 1.0 1.0 "crate")
+          (list "coin-lane" 0.0 0.7) (list "ground" 10.4)
+          (list "hurdle" 0.38 0.6 "fence" 0.0) (list "ground" 4.8)
+          (list "slope" 0.08 5.2) (list "slope" -0.08 5.2)
+          (list "flyer" "leaf" 2.0 0.7) (list "ground" 4.8)
+          (list "hurdle" 0.34 0.6 "drum") (list "ground" 10.4))
+    (list (list "ground" 10.4) (list "gate" 0.80 0.85 "ribbon") (list "ground" 4.8)
+          (list "ground" 10.4) (list "block" 1.0 1.05 "stump")
+          (list "coin-lane" 2.0 0.7) (list "ground" 10.4)
+          (list "hurdle" 0.36 0.6 "bloom" 2.0) (list "ground" 4.8)
+          (list "slope" 0.08 5.2) (list "slope" -0.08 5.2)
+          (list "flyer" "ball" 0.0 0.68) (list "ground" 4.8)
+          (list "gap" 0.9) (list "ground" 10.4))
+    ))
 
 ; From band 1 the road climbs and comes back down. The pair replaces
 ; two grounds of the same authored length, so the hazards keep their
@@ -391,7 +411,20 @@
           (list "flyer" "ball" 2.0 0.68) (list "slope" -0.06 10.4)
           (list "gate" 0.72 0.8 "ribbon") (list "ground" 4.8) (list "block" 0.0 1.0 "stump")
           (list "ground" 10.4) (list "hurdle" 0.52 0.7 "log") (list "coin" 1.3)
-          (list "ground" 4.8))))
+          (list "ground" 4.8))
+    (list (list "ground" 10.4) (list "coin" 1.3) (list "hurdle" 0.46 0.7 "fence" 0.0) (list "ground" 4.8)
+          (list "block" 2.0 1.0 "bush") (list "ground" 10.4)
+          (list "gate" 0.74 0.75 "vine") (list "ground" 10.4)
+          (list "flyer" "lantern" 0.0 0.72) (list "ground" 4.8)
+          (list "hurdle" 0.42 0.65 "bloom" 2.0) (list "ground" 10.4)
+          (list "gap" 1.15) (list "ground" 4.8))
+    (list (list "slope" 0.06 10.4) (list "coin" 1.3) (list "block" 2.0 1.0 "crate") (list "slope" -0.06 10.4)
+          (list "hurdle" 0.44 0.7 "log" 1.0) (list "ground" 10.4)
+          (list "gate" 0.72 0.8 "lights") (list "ground" 4.8)
+          (list "block" 0.0 1.0 "stump") (list "ground" 10.4)
+          (list "flyer" "bubble" 2.0 0.66) (list "ground" 10.4)
+          (list "hurdle" 0.5 0.7 "drum") (list "ground" 4.8))
+    ))
 
 ; Recovery ground is a full beat, so a jump lands before the next hazard.
 (define patterns-2
@@ -406,7 +439,22 @@
           (list "slope" -0.08 10.4) (list "hurdle" 0.6 0.7 "bloom") (list "ground" 10.4)
           (list "flyer" "bubble" 1.0 0.66) (list "ground" 10.4)
           (list "gate" 0.64 0.7 "lights") (list "ground" 10.4) (list "gap" 1.55)
-          (list "ground" 4.8) (list "coin" 1.5) (list "ground" 4.8))))
+          (list "ground" 4.8) (list "coin" 1.5) (list "ground" 4.8))
+    (list (list "ground" 10.4) (list "hurdle" 0.52 0.7 "fence" 0.0)
+          (list "ground" 10.4)
+          (list "gate" 0.66 0.75 "scarf") (list "ground" 10.4)
+          (list "hurdle" 0.5 0.7 "log" 2.0) (list "ground" 10.4)
+          (list "flyer" "leaf" 1.0 0.7) (list "ground" 10.4)
+          (list "block" 0.0 1.0 "crate") (list "ground" 10.4)
+          (list "gap" 1.4) (list "ground" 4.8) (list "spring" 0.7) (list "ground" 4.8)
+          (list "coin" 1.4))
+    (list (list "slope" 0.08 10.4) (list "coin" 1.4) (list "block" 0.0 1.0 "stump") (list "block" 2.0 1.0 "bush")
+          (list "slope" -0.08 10.4) (list "hurdle" 0.56 0.7 "drum" 1.0) (list "ground" 10.4)
+          (list "gate" 0.64 0.7 "ribbon") (list "ground" 10.4)
+          (list "flyer" "lantern" 0.0 0.72) (list "ground" 4.8)
+          (list "hurdle" 0.48 0.65 "bloom") (list "ground" 10.4)
+          (list "gap" 1.45) (list "ground" 4.8))
+    ))
 
 (define patterns-3
   (list
@@ -422,7 +470,19 @@
           (list "flyer" "leaf" 0.0 0.74) (list "ground" 10.4)
           (list "gap" 1.7) (list "ground" 10.4) (list "hurdle" 0.75 0.7 "log")
           (list "ground" 4.8) (list "coin" 1.5) (list "spring" 0.7)
-          (list "ground" 4.8))))
+          (list "ground" 4.8))
+    (list (list "ground" 10.4) (list "hurdle" 0.66 0.7 "fence" 2.0)
+          (list "ground" 10.4) (list "block" 0.0 1.0 "crate") (list "ground" 10.4)
+          (list "gate" 0.64 0.7 "lights") (list "ground" 10.4)
+          (list "flyer" "ball" 1.0 0.7) (list "ground" 10.4)
+          (list "hurdle" 0.62 0.7 "log" 0.0) (list "ground" 4.8)
+          (list "gap" 1.55) (list "ground" 10.4) (list "spring" 0.7) (list "ground" 4.8) (list "coin" 1.5))
+    (list (list "slope" 0.08 10.4) (list "block" 0.0 1.0 "stump") (list "block" 2.0 1.05 "mushroom")
+          (list "slope" -0.08 10.4) (list "gate" 0.62 0.7 "vine") (list "ground" 10.4)
+          (list "hurdle" 0.7 0.7 "drum" 1.0) (list "ground" 10.4)
+          (list "flyer" "lantern" 0.0 0.68) (list "ground" 4.8)
+          (list "gap" 1.6) (list "ground" 4.8) (list "coin" 1.5) (list "ground" 4.8))
+    ))
 
 (define patterns-4
   (list
@@ -439,7 +499,20 @@
           (list "flyer" "bubble" 2.0 0.7) (list "ground" 10.4)
           (list "hurdle" 0.88 0.68 "drum")
           (list "ground" 4.8) (list "coin" 1.5) (list "spring" 0.7)
-          (list "ground" 4.8))))
+          (list "ground" 4.8))
+    (list (list "ground" 10.4) (list "hurdle" 0.78 0.68 "fence" 0.0)
+          (list "ground" 10.4) (list "block" 2.0 1.0 "crate") (list "ground" 10.4)
+          (list "gate" 0.62 0.68 "scarf") (list "ground" 10.4)
+          (list "flyer" "lantern" 1.0 0.7) (list "ground" 10.4)
+          (list "hurdle" 0.74 0.68 "drum" 2.0) (list "ground" 4.8)
+          (list "gap" 1.7) (list "ground" 2.4) (list "spring" 0.7) (list "ground" 1.6) (list "coin" 1.5))
+    (list (list "slope" 0.09 10.4) (list "coin" 1.5) (list "block" 2.0 1.0 "bush") (list "slope" -0.09 10.4)
+          (list "hurdle" 0.8 0.68 "log" 1.0) (list "ground" 10.4)
+          (list "gate" 0.6 0.66 "lights") (list "ground" 4.8)
+          (list "block" 0.0 1.0 "stump") (list "ground" 10.4)
+          (list "flyer" "bubble" 2.0 0.68) (list "ground" 10.4)
+          (list "gap" 1.75) (list "ground" 4.8))
+    ))
 
 (define (pick-pattern band rng)
   (let* ((table (pattern-table band))
@@ -448,6 +521,28 @@
          (idx (car draw))
          (rng2 (car (cdr draw))))
     (list (list-ref-or table idx (car table)) rng2)))
+
+; Raw draw for one chunk index. Same seed as the old pattern-chunk.
+(define (raw-pattern-index seed index band n)
+  (let* ((rng (make-random (modulo (+ seed (* index 9973) (* band 13)) 2147483646)))
+         (draw (random-range 0 n rng)))
+    (car draw)))
+
+
+(define (old-pattern-count band)
+  (cond ((= band 0) 3) (else 2)))
+
+; Keep the older draw on two of every three chunks, so a seed that
+; already had a fair opening keeps it. The third chunk uses one of the
+; new rows, and never the same row as the chunk before it.
+(define (pattern-row seed index band)
+  (let* ((table (pattern-table band))
+         (n (length table))
+         (old-n (min (old-pattern-count band) n)))
+    (if (and (> n old-n) (= (modulo index 3) 2))
+      (list-ref-or table (+ old-n (modulo (+ index band) (- n old-n))) (car table))
+      (let ((raw (raw-pattern-index seed index band old-n)))
+        (list-ref-or table raw (car table))))))
 
 (define (specs-of-form form)
   (if (or (not (pair? form)) (not (string? (car form)))
@@ -1050,8 +1145,7 @@
 (define (pattern-chunk seed index band . rest)
   (let ((speed (opt-speed rest)))
     (let* ((rng (make-random (modulo (+ seed (* index 9973) (* band 13)) 2147483646)))
-           (picked (pick-pattern band rng))
-           (specs (car picked))
+           (specs (pattern-row seed index band))
            (laid (layout-specs specs 0.0 speed)))
       (if (not laid)
         #f
@@ -1100,8 +1194,7 @@
 
 (define (offline-chunk seed index band rules)
   (let* ((rng (make-random (modulo (+ seed (* index 9973) (* band 13)) 2147483646)))
-         (picked (pick-pattern band rng))
-         (specs (car picked))
+         (specs (pattern-row seed index band))
          (laid (layout-specs specs 0.0 (pace-of rules))))
     (if (not laid)
       #f
@@ -1224,8 +1317,7 @@
 ; is refused by the same gate as any other motif.
 (define (pattern-form seed index band)
   (let* ((rng (make-random (modulo (+ seed (* index 9973) (* band 13)) 2147483646)))
-         (picked (pick-pattern band rng))
-         (specs (tune-slope-specs (car picked) seed index)))
+         (specs (tune-slope-specs (pattern-row seed index band) seed index)))
     (string-append "(seq" (specs-src specs) ")")))
 
 ; A pickup becomes a short string when the stretch is shown. Spacing is a
@@ -1571,7 +1663,10 @@
       ((string=? phase "breather")
        (laid-offline (breather-specs band) speed))
       ((string=? phase "peak")
-       (laid-offline (peak-specs band (chunk-rng seed index band)) speed))
+       ; Band 0's rows are one lesson each, so the peak stays the build draw.
+       (if (= band 0)
+         (pattern-chunk seed index band speed)
+         (laid-offline (peak-specs band (chunk-rng seed index band)) speed)))
       (else
        (pattern-chunk seed index band speed)))))
 
@@ -1691,3 +1786,140 @@
              (a3 (risk-add-row (risk-sample seed band 3) a0))
              (a6 (risk-add-row (risk-sample seed band 6) a3)))
         (loop-band (+ band 1) (cons (cons band a6) rows))))))
+
+; World flavour for obstacle looks. Collision stays on the piece; only
+; the look field changes, and it stays in 1..4 so the plain mesh is not
+; used. A wish world hashes its id, so two wishes do not share one skin.
+(define (biome-family biome)
+  (let ((b (if (string? biome) (string-downcase biome) "garden")))
+    (cond
+      ((or (string-contains? b "beijing") (string-contains? b "city")
+           (string-contains? b "palace") (string-contains? b "arena"))
+       1)
+      ((or (string-contains? b "candy") (string-contains? b "sweet")
+           (string-contains? b "sugar"))
+       2)
+      ((or (string-contains? b "lava") (string-contains? b "ember")
+           (string-contains? b "volcano") (string-contains? b "fire"))
+       3)
+      ((or (string-contains? b "ice") (string-contains? b "crystal")
+           (string-contains? b "snow") (string-contains? b "space")
+           (string-contains? b "mirror") (string-contains? b "abyss"))
+       4)
+      ((or (string-contains? b "coast") (string-contains? b "sea")
+           (string-contains? b "reef") (string-contains? b "beach"))
+       5)
+      ((or (string=? b "garden") (string-contains? b "garden"))
+       0)
+      (else (modulo (string-length b) 6)))))
+
+; hurdle looks: 1 log, 2 fence, 3 bloom, 4 drum
+; gate looks: 1 ribbon, 2 vine, 3 lights, 4 scarf
+; block looks: 1 stump, 2 mushroom, 3 crate, 4 bush
+(define (biome-look family k slot)
+  (let ((f (modulo (+ family slot) 2)))
+    (cond
+      ((= family 1)
+       (cond ((= k 3.0) (if (= f 0) 2.0 4.0)) ((= k 4.0) (if (= f 0) 3.0 1.0)) (else (if (= f 0) 3.0 1.0))))
+      ((= family 2)
+       (cond ((= k 3.0) (if (= f 0) 3.0 4.0)) ((= k 4.0) (if (= f 0) 1.0 4.0)) (else (if (= f 0) 2.0 4.0))))
+      ((= family 3)
+       (cond ((= k 3.0) (if (= f 0) 4.0 2.0)) ((= k 4.0) (if (= f 0) 3.0 4.0)) (else (if (= f 0) 3.0 1.0))))
+      ((= family 4)
+       (cond ((= k 3.0) (if (= f 0) 2.0 1.0)) ((= k 4.0) (if (= f 0) 3.0 2.0)) (else (if (= f 0) 1.0 3.0))))
+      ((= family 5)
+       (cond ((= k 3.0) (if (= f 0) 1.0 3.0)) ((= k 4.0) (if (= f 0) 2.0 1.0)) (else (if (= f 0) 4.0 2.0))))
+      (else
+       (cond ((= k 3.0) (if (= f 0) 3.0 1.0)) ((= k 4.0) (if (= f 0) 2.0 4.0)) (else (if (= f 0) 2.0 4.0)))))))
+
+(define (piece-set-look q look)
+  (if (< (length q) 7)
+    (if (= (length q) 6)
+      (append q (list look))
+      q)
+    (let loop ((xs q) (i 0) (acc (list)))
+      (if (null? xs)
+        (reverse acc)
+        (loop (cdr xs) (+ i 1) (cons (if (= i 6) look (car xs)) acc))))))
+
+(define (biome-dress-pieces pieces biome)
+  (let ((family (biome-family biome)))
+    (let loop ((xs pieces) (slot 0) (acc (list)))
+      (if (null? xs)
+        (reverse acc)
+        (let* ((q (car xs))
+               (k (piece-k q))
+               (dress? (or (= k 3.0) (= k 4.0) (= k 7.0))))
+          (loop (cdr xs)
+                (if dress? (+ slot 1) slot)
+                (cons (if dress? (piece-set-look q (biome-look family k slot)) q) acc)))))))
+
+; Sudden stretches. Each tier is a fair combination, denser than the
+; ordinary row but still starting and ending on ground.
+(define (surge-specs band tier)
+  (let ((b (if (and (number? band) (>= band 0)) (floor band) 0))
+        (t (if (and (number? tier) (>= tier 1)) (floor tier) 1)))
+    (cond
+      ((<= t 1)
+       (if (<= b 0)
+         (list (list "ground" 10.4) (list "hurdle" 0.36 0.6 "fence" 0.0) (list "ground" 10.4)
+               (list "gate" 0.82 0.8 "vine") (list "ground" 10.4))
+         (list (list "ground" 10.4) (list "hurdle" 0.46 0.65 "drum" 2.0) (list "ground" 10.4)
+               (list "block" 0.0 1.0 "crate") (list "ground" 10.4)
+               (list "gate" 0.72 0.75 "lights") (list "ground" 10.4))))
+      ((= t 2)
+       ; A rest between the lane hurdle and the block beside it, so each
+       ; move keeps its own beat.
+       (list (list "ground" 10.4) (list "hurdle" 0.5 0.7 "log" 0.0)
+             (list "ground" 4.8)
+             (list "block" 2.0 1.0 "stump") (list "ground" 10.4)
+             (list "gate" 0.68 0.75 "scarf") (list "ground" 10.4)
+             (list "hurdle" 0.48 0.65 "bloom" 1.0) (list "ground" 10.4)
+             (list "block" 0.0 1.0 "bush") (list "ground" 4.8)))
+      (else
+       (list (list "ground" 10.4) (list "block" 0.0 1.0 "crate") (list "block" 2.0 1.0 "mushroom")
+             (list "ground" 10.4) (list "hurdle" 0.58 0.7 "fence") (list "ground" 10.4)
+             (list "gate" 0.64 0.7 "ribbon") (list "ground" 10.4)
+             (list "hurdle" 0.52 0.65 "drum" 0.0) (list "ground" 10.4)
+             (list "gap" 1.35) (list "ground" 10.4))))))
+
+(define (surge-chunk band tier speed)
+  (let ((laid (layout-specs (surge-specs band tier) 0.0 speed)))
+    (if (not laid)
+      #f
+      (let ((pieces (car laid)))
+        (hash "pieces" pieces "x1" (car (cdr laid)) "origin" "surge"
+              "form" (string-append "(seq" (specs-src (surge-specs band tier)) ")")
+              "margin" (spare-time pieces (hash "speed" speed)))))))
+
+; Target tier from recent play. Smooth callers move at most one step.
+; hits are bumps still inside the recent window, hearts left, defeats.
+(define (surge-target hits hearts defeats clean band peak?)
+  (let ((h (if (number? hits) hits 0))
+        (hp (if (number? hearts) hearts 3))
+        (d (if (number? defeats) defeats 0))
+        (c (if (number? clean) clean 0))
+        (b (if (number? band) band 0)))
+    (cond
+      ((or (>= h 2) (<= hp 1) (>= d 1)) 0)
+      ((>= h 1) 1)
+      ((and (>= c 6) (>= b 2) peak?) 3)
+      ((>= c 4) 2)
+      (else 1))))
+
+(define (surge-step meter target)
+  (let ((m (if (number? meter) meter 1))
+        (t (if (number? target) target 1)))
+    (cond
+      ((> t m) (+ m 1))
+      ((< t m) (- m 1))
+      (else m))))
+
+; A surge is a short stretch, not every chunk. Opening chunks stay calm.
+; Breathers never surge. After a surge, the next chunk is ordinary.
+(define (surge-due? index meter last-surge phase)
+  (and (>= index 3)
+       (> meter 0)
+       (not (string=? phase "breather"))
+       (not (= last-surge (- index 1)))
+       (or (string=? phase "peak") (= (modulo index 4) 2))))

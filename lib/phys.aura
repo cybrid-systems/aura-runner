@@ -1719,8 +1719,14 @@
         (n (live-n st))
         (head (live-head st))
         (x1 (+ px 40.0)))
-    (let loop ((i (lower-x vec head n px)) (c 0))
-      (if (or (>= i n) (> (piece-x (vector-ref vec i)) x1))
+    ; A chunk appends its coins after its obstacles, and those coins sit
+    ; earlier on the road, so the static vector is not sorted by x across
+    ; a chunk's coin tail. A binary search from px could land past an
+    ; obstacle that is still ahead, and the road read as empty. Walk the
+    ; live range instead, to its end, since a later slot can still hold
+    ; an earlier x; it holds only a few chunks.
+    (let loop ((i head) (c 0))
+      (if (>= i n)
         (let mloop ((ms (live-movers st)) (c c))
           (if (null? ms)
             c
@@ -1734,7 +1740,7 @@
         (let ((q (vector-ref vec i)))
           (let ((k (piece-k q)))
             (loop (+ i 1)
-                  (if (and (> (piece-x q) px)
+                  (if (and (> (piece-x q) px) (<= (piece-x q) x1)
                            (or (= k 2.0) (= k 3.0) (= k 4.0) (= k 7.0)))
                     (+ c 1)
                     c))))))))
