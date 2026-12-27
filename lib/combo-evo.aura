@@ -256,7 +256,7 @@
       (let loop ((i 0) (p (make-player 0.4)) (sim pieces))
         (if (or (>= i limit) (not (player-alive? p)) (>= (player-x p) x-end))
           (and (player-alive? p) (>= (player-x p) (- x-end 0.05)))
-          (let ((step-res (autopilot-slice pieces r p sim i 2)))
+          (let ((step-res (autopilot-slice pieces r p sim i 1)))
             (try (fiber:yield) (catch (e) #f))
             (loop (car (cdr step-res)) (car (cdr (cdr step-res))) (car (cdr (cdr (cdr step-res)))))))))))
 

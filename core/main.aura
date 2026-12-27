@@ -3222,22 +3222,66 @@
         #f))))
 
 (define combo-orch-tick-seq 0)
+(define combo-orch-remote #f)
+(define combo-orch-remote-at 0.0)
+
+(define (combo-orch-adopt-reply! msg)
+  (let ((id (hash-ref msg "id" "")))
+    (if (and (string? combo-orch-remote) (string=? id combo-orch-remote))
+      (begin
+        (set! combo-orch-remote #f)
+        (set! combo-orch-remote-at 0.0)
+        (let ((ok (try (combo-orch-ingest-remote!
+                         (hash-ref msg "row" #f)
+                         (hash-ref msg "snap" #f))
+                       (catch (e) #f))))
+          (when ok (set! rules-dirty #t))
+          ok))
+      #f)))
+
+(define (combo-orch-request-any! s)
+  (cond
+    (work-on
+     (when combo-orch-running
+       (try (combo-orch-stop!) (catch (e) #f)))
+     (if (or combo-orch-remote (not conn) (>= (length combo-orch-ready) COMBO-ORCH-QUEUE-CAP))
+       #f
+       (let ((id (work-ask "combo-orch"
+                           (hash "seed" (inexact->exact (floor s))
+                                 "tier" diff-tier
+                                 "speed" (exact->inexact speed-now)
+                                 "bias" obstacle-bias
+                                 "hearts" run-hearts
+                                 "streak" level-streak))))
+         (if (string? id)
+           (begin
+             (set! combo-orch-offload #t)
+             (set! combo-orch-remote id)
+             (set! combo-orch-remote-at (monotonic-ms))
+             #t)
+           #f))))
+    (else
+     (when (not combo-orch-running)
+       (try (combo-orch-start!) (catch (e) #f)))
+     (try (combo-orch-request! s diff-tier speed-now obstacle-bias run-hearts level-streak)
+          (catch (e) #f)))))
+
 (define (combo-orch-tick!)
   (if (or rewind-quiet daily-on (env-on? "LUMEN_SKIP_ARM"))
     #f
     (begin
       (set! combo-orch-tick-seq (+ combo-orch-tick-seq 1))
-      (when (not combo-orch-running)
-        (try (combo-orch-start!) (catch (e) #f)))
-      (when combo-orch-running
+      (when (and combo-orch-remote (> (- (monotonic-ms) combo-orch-remote-at) 12000.0))
+        (set! combo-orch-remote #f)
+        (set! combo-orch-remote-at 0.0))
+      (when (and work-on combo-orch-running)
+        (try (combo-orch-stop!) (catch (e) #f)))
+      (when (and (not work-on) combo-orch-running)
         (let ((got (try (combo-orch-drain!) (catch (e) 0))))
           (when (> got 0)
-            (set! rules-dirty #t)))
-        (when (or (= combo-orch-tick-seq 16) (= (modulo combo-orch-tick-seq 30) 0))
-          (try (combo-orch-request!
-                 (+ seed next-id combo-orch-tick-seq)
-                 diff-tier speed-now obstacle-bias run-hearts level-streak)
-               (catch (e) #f)))))))
+            (set! rules-dirty #t))))
+      (when (or (= combo-orch-tick-seq 16) (= (modulo combo-orch-tick-seq 30) 0))
+        (combo-orch-request-any! (+ seed next-id combo-orch-tick-seq))))))
 
 (define (maybe-surge ch)
   (sync-dynamic-diff!)
@@ -3250,21 +3294,18 @@
          (target (min cap target0)))
     (set! surge-meter (surge-step surge-meter target))
     (if (and ordinary (rich-due? next-id diff-tier obstacle-bias))
-      (let* ((evolved (if (and combo-orch-running (not daily-on))
+      (let* ((evolved (if (and (not daily-on) (or combo-orch-running combo-orch-offload (pair? combo-orch-ready)))
                         (try (combo-orch-take! (rules-hash)) (catch (e) #f))
                         #f))
-             (_ (when combo-orch-running
-                  (try (combo-orch-request!
-                         (+ seed next-id rich-variant 37)
-                         diff-tier speed-now obstacle-bias run-hearts level-streak)
-                       (catch (e) #f))))
+             (_ (when (not daily-on)
+                  (combo-orch-request-any! (+ seed next-id rich-variant 37))))
              (rich (if (hash? evolved)
                      evolved
                      (rich-obstacle-chunk diff-tier obstacle-bias rich-variant speed-now))))
         (set! rich-variant (+ rich-variant 1))
         (if (and (hash? rich)
-                 (or (hash? evolved) (autopilot-clear? (hash-ref rich "pieces") (rules-hash)))
-                 (<= (budget-violation (hash-ref rich "pieces")) 0.0))
+                 (<= (budget-violation (hash-ref rich "pieces")) 0.0)
+                 (>= (spare-time (hash-ref rich "pieces") (rules-hash)) 0.20))
           (begin
             (set! surge-last next-id)
             (set! surge-clean (+ surge-clean 1))
@@ -4163,7 +4204,6 @@
         #f)
       (set! run-ms (+ run-ms (* PHYS-DT 1000.0)))
         (paint-tick! (* PHYS-DT 1000.0))
-        (combo-orch-tick!)
       (let* ((ev0 (car (cdr (cdr r))))
              (ward (ward-step ward-ready ward-left ev0 PHYS-DT))
              (held (car (cdr (cdr ward)))))
@@ -11197,7 +11237,8 @@
         (if (and (> (tick-force-ms) 0.0) (pair? tick-effects))
           (flush-tick-effects!)
           #f)
-        (flush-late-notes!)))
+        (flush-late-notes!)
+        (combo-orch-tick!)))
     (idle-trace!)
     #t))
 
@@ -11968,6 +12009,7 @@
        ((string=? kind "pals-tell") (pals-tell-adopt-reply msg))
        ((string=? kind "dream-walk") (dream-walk-adopt-reply msg))
        ((string=? kind "explore") (explore-adopt-reply msg))
+       ((string=? kind "combo-orch") (combo-orch-adopt-reply! msg))
        ((string=? kind "bundle") (bundle-adopt-reply msg))
        ((string=? kind "archive")
        (set! archive-pending #f)

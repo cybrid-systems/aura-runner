@@ -1,9 +1,6 @@
 #!/usr/bin/env node
-// Live E2E verification for multi-fiber obstacle combo evolution + std/orch director.
-// Boots core/main.aura with the sandbox on, drives real ticks over TCP, and verifies:
-//   1. Zero err ops and smooth tick latency (non-blocking background orch:spawn agent)
-//   2. Multi-fiber orch:parallel exploration triggers & produces fair winning combos
-//   3. Evolved combo chunks deploy into the live track alongside rich obstacles.
+// Live E2E verification for off-process core/work.aura multi-fiber obstacle combo
+// evolution + std/orch director, ensuring core/main.aura ticks stay silky smooth.
 import assert from "node:assert/strict";
 import net from "node:net";
 import { spawn } from "node:child_process";
@@ -20,16 +17,22 @@ const logFd = fs.openSync(logPath, "w");
 const env = { ...process.env, AURA_RUNNER_PORT: String(port), AURA_ARENA_MOVING_COMPACT: "0" };
 delete env.AURA_SANDBOX;
 
-const child = spawn("aura", ["--quiet", "--preset", "dev", "--grant", "network", "core/main.aura"], {
+const core = spawn("aura", ["--quiet", "--preset", "dev", "--grant", "network", "core/main.aura"], {
   cwd: root,
   env,
   stdio: ["ignore", logFd, logFd],
 });
 
+const worker = spawn("aura", ["--quiet", "--preset", "dev", "--grant", "network", "core/work.aura"], {
+  cwd: root,
+  env,
+  stdio: ["pipe", "pipe", "pipe"],
+});
+
 async function waitBoot(timeoutMs = 30000) {
   const end = Date.now() + timeoutMs;
   while (Date.now() < end) {
-    if (child.exitCode !== null) throw new Error(`core exited early: ${child.exitCode}`);
+    if (core.exitCode !== null) throw new Error(`core exited early: ${core.exitCode}`);
     const txt = fs.readFileSync(logPath, "utf8");
     if (txt.includes("PORT ")) return;
     await new Promise((r) => setTimeout(r, 150));
@@ -45,8 +48,31 @@ function connectTcp(p) {
 }
 
 try {
-  await waitBoot();
-  const sock = await connectTcp(port);
+  // Wait for both core/main.aura and off-process core/work.aura to boot
+  let workerReadyResolve;
+  const workerReadyP = new Promise((r) => { workerReadyResolve = r; });
+  let wBuf = "";
+  let sock = null;
+  const sendToCore = (obj) => { if (sock && !sock.destroyed) sock.write(JSON.stringify(obj) + "\n"); };
+
+  worker.stdout.on("data", (chunk) => {
+    wBuf += chunk.toString("utf8");
+    let nl;
+    while ((nl = wBuf.indexOf("\n")) >= 0) {
+      const line = wBuf.slice(0, nl).trim();
+      wBuf = wBuf.slice(nl + 1);
+      if (!line || !line.startsWith("{")) continue;
+      try {
+        const msg = JSON.parse(line);
+        if (msg.op === "work-ready") workerReadyResolve();
+        else if (msg.op === "work-reply") sendToCore(msg);
+      } catch {}
+    }
+  });
+
+  await Promise.all([waitBoot(), workerReadyP]);
+  sock = await connectTcp(port);
+
   let buf = "";
   const ops = {};
   const chunkOrigins = {};
@@ -63,6 +89,11 @@ try {
       const msg = JSON.parse(line);
       const op = msg.op || "?";
       ops[op] = (ops[op] || 0) + 1;
+      if (op === "work-ask") {
+        // Bridge work-ask directly to off-process core/work.aura (same as bridge/server.mjs)
+        worker.stdin.write(JSON.stringify({ ...msg, op: "work" }) + "\n");
+        continue;
+      }
       if (op === "chunk") {
         const orig = msg.origin || "?";
         chunkOrigins[orig] = (chunkOrigins[orig] || 0) + 1;
@@ -77,30 +108,29 @@ try {
     }
   });
 
-  const send = (obj) => sock.write(JSON.stringify(obj) + "\n");
-  const nextState = (timeoutMs = 1500) =>
+  const nextState = (timeoutMs = 2000) =>
     new Promise((resolve, reject) => {
       const t = setTimeout(() => reject(new Error("tick state timeout")), timeoutMs);
       stateWaiters.push((m) => { clearTimeout(t); resolve(m); });
     });
 
-  send({ op: "hello", seed: 77 });
+  // Notify core that off-process worker is ready (just like bridge/server.mjs)
+  sendToCore({ op: "work-ready", ready: true });
+  sendToCore({ op: "hello", seed: 77 });
   await new Promise((r) => setTimeout(r, 800));
 
   const latencies = [];
   const totalTicks = 280;
   for (let i = 0; i < totalTicks; i++) {
     const t0 = performance.now();
-    const p = nextState(5000).catch((e) => { console.error("TIMEOUT AT TICK", i, "ops:", ops, "chunks:", chunkOrigins, "snaps:", comboSnaps.length); throw e; });
-    send({ op: "tick", jump: 0, slide: 0, lane: 0 });
+    const p = nextState(2000);
+    sendToCore({ op: "tick", jump: 0, slide: 0, lane: 0 });
     await p;
-    const dt = performance.now() - t0;
-    if (dt > 50) console.log(`slow tick #${i}: ${dt.toFixed(1)}ms chunks=${JSON.stringify(chunkOrigins)} snaps=${comboSnaps.length}`);
-    latencies.push(dt);
+    latencies.push(performance.now() - t0);
     await new Promise((r) => setTimeout(r, 30));
   }
 
-  send({ op: "bye" });
+  sendToCore({ op: "bye" });
   sock.end();
 
   latencies.sort((a, b) => a - b);
@@ -113,23 +143,26 @@ try {
   console.log("chunkOrigins:", JSON.stringify(chunkOrigins));
   console.log(`tick_ms: count=${latencies.length} p50=${p50.toFixed(2)} p95=${p95.toFixed(2)} p99=${p99.toFixed(2)} max=${mx.toFixed(2)}`);
   console.log("comboOrch snapshots seen:", comboSnaps.length);
-  for (let k = 0; k < comboSnaps.length; k++) {
-    console.log(`snap[${k}]:`, JSON.stringify(comboSnaps[k]));
+  if (comboSnaps.length) {
+    console.log("latest comboOrch:", JSON.stringify(comboSnaps[comboSnaps.length - 1]));
   }
 
   assert.equal(ops.err || 0, 0, "expected zero err ops");
   assert.ok((ops.state || 0) >= totalTicks, "expected state for every tick");
-  assert.ok(comboSnaps.length > 0, "expected comboOrch to complete at least 1 evolution cycle");
+  assert.ok(comboSnaps.length > 0, "expected comboOrch to complete >= 1 evolution cycle");
   const last = comboSnaps[comboSnaps.length - 1];
+  assert.equal(last.offload, true, "expected off-process worker offload active");
   assert.ok(last.runs >= 1, "expected comboOrch runs >= 1");
   assert.ok(last.explored >= 12, "expected 4-fiber exploration >= 12 candidates");
   assert.ok(last.passed >= 1, "expected >= 1 fair passing candidate");
   assert.ok(typeof last.winner === "string" && last.winner.length > 0, "expected named winner");
   assert.ok((chunkOrigins["combo-orch"] || 0) >= 1, "expected at least 1 evolved combo-orch chunk deployed live");
-  assert.ok(p50 < 40, `expected smooth p50 tick latency < 40ms, got ${p50.toFixed(2)}ms`);
-  assert.ok(mx < 400, `expected max tick latency < 400ms (no blocking stall), got ${mx.toFixed(2)}ms`);
-  console.log("Live TCP combo-orch E2E: OK");
+  assert.ok(p50 < 30, `expected smooth p50 tick latency < 30ms, got ${p50.toFixed(2)}ms`);
+  assert.ok(p95 < 80, `expected smooth p95 tick latency < 80ms, got ${p95.toFixed(2)}ms`);
+  assert.ok(mx < 140, `expected no >140ms freeze spikes, got ${mx.toFixed(2)}ms`);
+  console.log("Live TCP off-process combo-orch E2E: OK");
 } finally {
-  child.kill("SIGTERM");
+  core.kill("SIGTERM");
+  worker.kill("SIGTERM");
   fs.closeSync(logFd);
 }

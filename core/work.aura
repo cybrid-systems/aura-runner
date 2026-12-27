@@ -440,6 +440,40 @@
       (reply (hash "op" "work-reply" "kind" "world" "id" (hash-ref msg "id" "")
                    "ok" #f)))))
 
+
+(define combo-orch-work-loaded #f)
+(define (combo-orch-do msg)
+  (when (not combo-orch-work-loaded)
+    (require "lib/combo-orch")
+    (set! combo-orch-work-loaded #t))
+  (let* ((id (hash-ref msg "id" ""))
+         (seed (hash-ref msg "seed" 17))
+         (tier (hash-ref msg "tier" 2))
+         (speed (exact->inexact (hash-ref msg "speed" 10.0)))
+         (bias (hash-ref msg "bias" ""))
+         (hearts (hash-ref msg "hearts" 3))
+         (streak (hash-ref msg "streak" 0))
+         (res (try (combo-orch-run-cycle seed tier speed bias hearts streak #f)
+                   (catch (e) #f)))
+         (snap (try (combo-orch-snapshot) (catch (e) #f))))
+    (if (and (hash? res) (hash-ref res "ok" #f))
+      (reply (hash "op" "work-reply" "kind" "combo-orch" "id" id
+                   "ok" #t
+                   "row" (hash "ok" #t
+                               "id" (hash-ref res "id" "")
+                               "name" (hash-ref res "name" "Evolved Combo")
+                               "gen" (hash-ref res "gen" 1)
+                               "lineage" (hash-ref res "lineage" "mutate")
+                               "score" (exact->inexact (hash-ref res "score" 0.0))
+                               "margin" (exact->inexact (hash-ref res "margin" 0.5))
+                               "x1" (exact->inexact (hash-ref res "x1" 40.0))
+                               "form" (hash-ref res "form" "")
+                               "specs" (hash-ref res "specs" (list))
+                               "tags" (hash-ref res "tags" (list)))
+                   "snap" snap))
+      (reply (hash "op" "work-reply" "kind" "combo-orch" "id" id
+                   "ok" #f "snap" snap)))))
+
 (define (handle line)
   (let ((msg (try (json-parse line) (catch (e) #f))))
     (if (hash? msg)
@@ -450,6 +484,7 @@
           ((string=? kind "thing") (thing-do msg))
           ((string=? kind "archive") (archive-do msg))
           ((string=? kind "explore") (explore-do msg))
+          ((string=? kind "combo-orch") (combo-orch-do msg))
           ((string=? kind "bundle") (bundle-do msg))
           ((string=? kind "world") (world-do msg))
           ((string=? kind "gate") (gate-do msg))

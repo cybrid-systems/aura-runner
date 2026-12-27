@@ -24,6 +24,7 @@
 (define COMBO-ORCH-RECENT-CAP 8)
 
 (define combo-orch-running #f)
+(define combo-orch-offload #f)
 (define combo-orch-roles-ready #f)
 (define combo-orch-req-ch #f)
 (define combo-orch-res-ch #f)
@@ -534,9 +535,37 @@
                     "combo-gen" (hash-ref row "gen" 1)))
             #f))))))
 
+; Ingest a verified winning combo + snapshot produced off-process by core/work.aura.
+; Keeps core/main.aura completely free of background exploration CPU & GC load.
+(define (combo-orch-ingest-remote! row snap)
+  (set! combo-orch-offload #t)
+  (when (hash? snap)
+    (set! combo-orch-runs (hash-ref snap "runs" (+ combo-orch-runs 1)))
+    (set! combo-orch-success (hash-ref snap "success" (+ combo-orch-success 1)))
+    (set! combo-orch-fallbacks (hash-ref snap "fallbacks" combo-orch-fallbacks))
+    (set! combo-orch-explored (hash-ref snap "explored" combo-orch-explored))
+    (set! combo-orch-passed (hash-ref snap "passed" combo-orch-passed))
+    (set! combo-orch-rejected (hash-ref snap "rejected" combo-orch-rejected))
+    (set! combo-orch-gen (hash-ref snap "gen" combo-orch-gen))
+    (set! combo-orch-last-ms (hash-ref snap "lastMs" combo-orch-last-ms))
+    (set! combo-orch-last-winner (hash-ref snap "winner" combo-orch-last-winner))
+    (set! combo-orch-last-lineage (hash-ref snap "lineage" combo-orch-last-lineage))
+    (set! combo-orch-last-score (exact->inexact (hash-ref snap "score" combo-orch-last-score)))
+    (let ((obs (hash-ref snap "obstacles" #f)))
+      (when (pair? obs) (set! combo-orch-last-obstacles obs))))
+  (if (and (hash? row) (pair? (hash-ref row "specs" (list))))
+    (begin
+      (set! combo-orch-ready
+            (combo-orch-trim (append combo-orch-ready (list row)) COMBO-ORCH-QUEUE-CAP))
+      #t)
+    #f))
+
 (define (combo-orch-snapshot)
-  (let ((st (try (orch:status "combo-director") (catch (e) #f))))
-    (hash "running" combo-orch-running
+  (let ((st (if combo-orch-offload
+              "worker-offload"
+              (try (orch:status "combo-director") (catch (e) #f)))))
+    (hash "running" (or combo-orch-running combo-orch-offload)
+          "offload" combo-orch-offload
           "agentStatus" (if (string? st) st (if combo-orch-running "active" "idle"))
           "fibers" COMBO-ORCH-FIBERS
           "runs" combo-orch-runs
