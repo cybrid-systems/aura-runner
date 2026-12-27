@@ -124,6 +124,7 @@ export function installMotifHud(opts) {
   let lastCue = new Map();
   let items = [];
   let lifecycle = null;
+  let comboOrch = null;
   let activeMotif = "";
   let cueTimer = 0;
   let shownCue = null;
@@ -216,12 +217,28 @@ export function installMotifHud(opts) {
     } else {
       lifeEl.innerHTML = "";
     }
+    const appendComboOrch = () => {
+      if (!comboOrch || typeof comboOrch !== "object") return;
+      const co = makeEl(doc, "div", "life-meta");
+      const gen = Number(comboOrch.gen) || 0;
+      const fibers = Number(comboOrch.fibers) || 4;
+      const explored = Number(comboOrch.explored) || 0;
+      const passed = Number(comboOrch.passed) || 0;
+      const winner = typeof comboOrch.winner === "string" && comboOrch.winner ? comboOrch.winner : "-";
+      const lineage = typeof comboOrch.lineage === "string" && comboOrch.lineage ? comboOrch.lineage : "";
+      const tags = Array.isArray(comboOrch.obstacles) ? comboOrch.obstacles.slice(0, 4).join(" / ") : "";
+      co.textContent = lang === "zh"
+        ? `Orch 导演 Gen#${gen} · ${fibers} Fiber 探索 ${explored}（公平通过 ${passed}）· 胜出：${winner}${lineage ? " [" + lineage + "]" : ""}${tags ? " · " + tags : ""}`
+        : `Orch Director Gen#${gen} · ${fibers} Fibers explored ${explored} (${passed} fair) · Winner: ${winner}${lineage ? " [" + lineage + "]" : ""}${tags ? " · " + tags : ""}`;
+      lifeEl.appendChild(co);
+    };
     if (!lifecycle || typeof lifecycle !== "object") {
       const empty = makeEl(doc, "p", "motif-empty");
       empty.textContent = lang === "zh"
         ? "生命周期账本待命中（等待首段学习句型）"
         : "Lifecycle ledger idle (waiting for first learned motif)";
       lifeEl.appendChild(empty);
+      appendComboOrch();
       return;
     }
     const counts = lifecycle.counts || {};
@@ -284,6 +301,7 @@ export function installMotifHud(opts) {
       }
       lifeEl.appendChild(ul);
     }
+    appendComboOrch();
   }
 
   function render() {
@@ -372,6 +390,11 @@ export function installMotifHud(opts) {
     renderLifecycle();
   }
 
+  function setComboOrch(next) {
+    comboOrch = next && typeof next === "object" ? next : null;
+    renderLifecycle();
+  }
+
   function setActive(name) {
     const n = typeof name === "string" ? name : "";
     if (n !== activeMotif) {
@@ -385,6 +408,7 @@ export function installMotifHud(opts) {
     lastCue = new Map();
     items = [];
     lifecycle = null;
+    comboOrch = null;
     activeMotif = "";
     hideCue();
     render();
@@ -396,6 +420,7 @@ export function installMotifHud(opts) {
     showLifecycleCue,
     setItems,
     setLifecycle,
+    setComboOrch,
     setActive,
     render,
     reset,

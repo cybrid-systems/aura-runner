@@ -1,0 +1,556 @@
+; Multi-fiber obstacle combo exploration + Aura std/orch Director orchestration.
+;
+; Orchestrates a 4-stage workflow via std/orch (orch:define-role, orch:conduct,
+; orch:if, orch:retry, orch:parallel, orch:spawn):
+;   1. combo-propose    — build context from tier, bias, player state & elite archive
+;   2. combo-explore    — fan out 4 concurrent explorer fibers via orch:parallel
+;                         with timeout budget (mutate / crossover / novelty / adaptive),
+;                         exploring 12 candidates in parallel via combo-fast-gate
+;   3. combo-gate       — hard physics passability gate (autopilot-clear-sliced?) on
+;                         top ranked winners with orch:if + orch:retry safe fallback
+;   4. combo-publish    — update elite archive, novelty ledger & publish to ready queue
+;
+; In live runs, the orchestrator runs in a background orch:spawn agent fiber and
+; communicates with the 60 Hz main simulation tick via buffered channel:send and
+; non-blocking channel:try-recv with flat-list payloads so main ticks never stall.
+(require "std/orch" all:)
+(require "lib/combo-evo")
+(require "std/string" all:)
+
+(define COMBO-ORCH-FIBERS 4)
+(define COMBO-ORCH-TIMEOUT-S 4.0)
+(define COMBO-ORCH-QUEUE-CAP 2)
+(define COMBO-ORCH-ARCHIVE-CAP 6)
+(define COMBO-ORCH-RECENT-CAP 8)
+
+(define combo-orch-running #f)
+(define combo-orch-roles-ready #f)
+(define combo-orch-req-ch #f)
+(define combo-orch-res-ch #f)
+(define combo-orch-in-flight 0)
+
+(define combo-orch-ready (list))
+(define combo-orch-archive (list))
+(define combo-orch-recent (list))
+
+; Telemetry counters exposed to frontend HUD & automated tests.
+(define combo-orch-runs 0)
+(define combo-orch-success 0)
+(define combo-orch-fallbacks 0)
+(define combo-orch-explored 0)
+(define combo-orch-passed 0)
+(define combo-orch-rejected 0)
+(define combo-orch-taken 0)
+(define combo-orch-gen 0)
+(define combo-orch-last-ms 0)
+(define combo-orch-last-winner "")
+(define combo-orch-last-lineage "")
+(define combo-orch-last-score 0.0)
+(define combo-orch-last-obstacles (list))
+
+(define (combo-orch-reset!)
+  (set! combo-orch-ready (list))
+  (set! combo-orch-archive (list))
+  (set! combo-orch-recent (list))
+  (set! combo-orch-in-flight 0)
+  (set! combo-orch-runs 0)
+  (set! combo-orch-success 0)
+  (set! combo-orch-fallbacks 0)
+  (set! combo-orch-explored 0)
+  (set! combo-orch-passed 0)
+  (set! combo-orch-rejected 0)
+  (set! combo-orch-taken 0)
+  (set! combo-orch-gen 0)
+  (set! combo-orch-last-ms 0)
+  (set! combo-orch-last-winner "")
+  (set! combo-orch-last-lineage "")
+  (set! combo-orch-last-score 0.0)
+  (set! combo-orch-last-obstacles (list))
+  #t)
+
+(define (combo-orch-trim xs cap)
+  (let loop ((ys xs) (k cap) (acc (list)))
+    (if (or (<= k 0) (not (pair? ys)) (null? ys))
+      (reverse acc)
+      (loop (cdr ys) (- k 1) (cons (car ys) acc)))))
+
+; Insert candidate hash descending by score.
+(define (insert-ranked xs item)
+  (let ((sc (exact->inexact (hash-ref item "score" 0.0))))
+    (let loop ((ys xs) (head (list)))
+      (if (or (not (pair? ys)) (null? ys)
+              (>= sc (exact->inexact (hash-ref (car ys) "score" 0.0))))
+        (append (reverse head) (cons item ys))
+        (loop (cdr ys) (cons (car ys) head))))))
+
+; Fast-evaluate a batch of candidate genomes inside one explorer fiber (~12ms for 3 cands).
+(define (eval-candidate-batch strategy cands speed rules recent-sigs tier bias hearts streak)
+  (let loop ((xs cands) (best #f) (best-sc -1.0) (ex 0) (pa 0) (re 0))
+    (if (or (not (pair? xs)) (null? xs))
+      (hash "strategy" strategy "best" best "explored" ex "passed" pa "rejected" re)
+      (let* ((g (car xs))
+             (gate (combo-fast-gate g speed rules)))
+        (try (fiber:yield) (catch (e) #f))
+        (if (and (hash? gate) (hash-ref gate "ok" #f))
+          (let ((sc (combo-score g gate recent-sigs tier bias hearts streak)))
+            (if (> sc best-sc)
+              (loop (cdr xs)
+                    (hash "genome" g "gate" gate "score" sc "strategy" strategy)
+                    sc (+ ex 1) (+ pa 1) re)
+              (loop (cdr xs) best best-sc (+ ex 1) (+ pa 1) re)))
+          (loop (cdr xs) best best-sc (+ ex 1) pa (+ re 1)))))))
+
+; Build the 4 parallel explorer worker functions for orch:parallel (3 candidates each = 12 explored/cycle).
+(define (make-explorer-workers)
+  (list
+    ; Fiber 0: Mutation Explorer
+    (lambda (ctx)
+      (let* ((tier (hash-ref ctx "tier" 2))
+             (speed (hash-ref ctx "speed" 10.0))
+             (bias (hash-ref ctx "bias" ""))
+             (seed (hash-ref ctx "seed" 17))
+             (rules (hash-ref ctx "rules"))
+             (parents (hash-ref ctx "parents" (list)))
+             (recent (hash-ref ctx "recent" (list)))
+             (hearts (hash-ref ctx "hearts" 3))
+             (streak (hash-ref ctx "streak" 0))
+             (p0 (if (pair? parents) (car parents) (car (combo-seed-library tier bias))))
+             (c1 (combo-mutate p0 (+ seed 101) tier bias))
+             (c2 (combo-mutate p0 (+ seed 211) tier bias))
+             (c3 (combo-mutate p0 (+ seed 313) tier bias)))
+        (eval-candidate-batch "mutate" (list c1 c2 c3) speed rules recent tier bias hearts streak)))
+
+    ; Fiber 1: Crossover Explorer
+    (lambda (ctx)
+      (let* ((tier (hash-ref ctx "tier" 2))
+             (speed (hash-ref ctx "speed" 10.0))
+             (bias (hash-ref ctx "bias" ""))
+             (seed (hash-ref ctx "seed" 17))
+             (rules (hash-ref ctx "rules"))
+             (parents (hash-ref ctx "parents" (list)))
+             (recent (hash-ref ctx "recent" (list)))
+             (hearts (hash-ref ctx "hearts" 3))
+             (streak (hash-ref ctx "streak" 0))
+             (seeds (combo-seed-library tier bias))
+             (pa (if (pair? parents) (car parents) (car seeds)))
+             (pb (if (and (pair? parents) (pair? (cdr parents)))
+                   (car (cdr parents))
+                   (list-ref seeds (modulo (+ seed 1) (length seeds)))))
+             (pc (list-ref seeds (modulo (+ seed 3) (length seeds))))
+             (c1 (combo-crossover pa pb (+ seed 307) tier))
+             (c2 (combo-crossover pb pa (+ seed 409) tier))
+             (c3 (combo-crossover pa pc (+ seed 521) tier)))
+        (eval-candidate-batch "crossover" (list c1 c2 c3) speed rules recent tier bias hearts streak)))
+
+    ; Fiber 2: Novelty Explorer
+    (lambda (ctx)
+      (let* ((tier (hash-ref ctx "tier" 2))
+             (speed (hash-ref ctx "speed" 10.0))
+             (bias (hash-ref ctx "bias" ""))
+             (seed (hash-ref ctx "seed" 17))
+             (rules (hash-ref ctx "rules"))
+             (recent (hash-ref ctx "recent" (list)))
+             (hearts (hash-ref ctx "hearts" 3))
+             (streak (hash-ref ctx "streak" 0))
+             (c1 (combo-novelty-variant (+ seed 503) tier bias))
+             (c2 (combo-novelty-variant (+ seed 607) tier (if (> (string-length bias) 0) bias "plasma")))
+             (c3 (combo-novelty-variant (+ seed 719) tier (if (> (string-length bias) 0) bias "drop"))))
+        (eval-candidate-batch "novelty" (list c1 c2 c3) speed rules recent tier bias hearts streak)))
+
+    ; Fiber 3: Adaptive Explorer
+    (lambda (ctx)
+      (let* ((tier (hash-ref ctx "tier" 2))
+             (speed (hash-ref ctx "speed" 10.0))
+             (bias (hash-ref ctx "bias" ""))
+             (seed (hash-ref ctx "seed" 17))
+             (rules (hash-ref ctx "rules"))
+             (recent (hash-ref ctx "recent" (list)))
+             (hearts (hash-ref ctx "hearts" 3))
+             (streak (hash-ref ctx "streak" 0))
+             (eff-tier (if (<= hearts 1) (max 1 (- tier 1))
+                         (if (>= streak 5) (min 8 (+ tier 1)) tier)))
+             (seeds (combo-seed-library eff-tier bias))
+             (base (list-ref seeds (modulo (+ seed 2) (length seeds))))
+             (c1 (combo-mutate base (+ seed 709) eff-tier bias))
+             (c2 (combo-novelty-variant (+ seed 811) eff-tier (if (> (string-length bias) 0) bias "comet")))
+             (c3 (combo-mutate base (+ seed 919) eff-tier bias)))
+        (eval-candidate-batch "adaptive" (list c1 c2 c3) speed rules recent eff-tier bias hearts streak)))))
+
+; Stage 1: propose context
+(define (stage-propose ctx)
+  (let* ((tier (clamp-int (hash-ref ctx "tier" 2) 1 8))
+         (sp (exact->inexact (hash-ref ctx "speed" 10.0)))
+         (bias (if (string? (hash-ref ctx "bias" "")) (hash-ref ctx "bias" "") ""))
+         (parents (if (pair? combo-orch-archive)
+                    combo-orch-archive
+                    (combo-seed-library tier bias))))
+    (hash "seed" (hash-ref ctx "seed" 17)
+          "tier" tier
+          "speed" sp
+          "bias" bias
+          "hearts" (hash-ref ctx "hearts" 3)
+          "streak" (hash-ref ctx "streak" 0)
+          "rules" (combo-rules-for sp (hash-ref ctx "rules" #f))
+          "parents" parents
+          "recent" combo-orch-recent
+          "t0" (monotonic-ms))))
+
+; Stage 2: multi-fiber parallel exploration via std/orch orch:parallel
+(define (stage-explore-parallel ctx)
+  (let* ((workers (make-explorer-workers))
+         (raw (try (orch:parallel workers ctx COMBO-ORCH-TIMEOUT-S)
+                   (catch (e) (list)))))
+    (let loop ((rs raw) (ranked (list)) (ex 0) (pa 0) (re 0))
+      (if (or (not (pair? rs)) (null? rs))
+        (hash "ctx" ctx
+              "ranked" ranked
+              "verified" #f
+              "explored" ex
+              "passed" pa
+              "rejected" re
+              "fallback" #f)
+        (let ((r (car rs)))
+          (if (hash? r)
+            (let ((b (hash-ref r "best" #f)))
+              (loop (cdr rs)
+                    (if (hash? b) (insert-ranked ranked b) ranked)
+                    (+ ex (hash-ref r "explored" 0))
+                    (+ pa (hash-ref r "passed" 0))
+                    (+ re (hash-ref r "rejected" 0))))
+            (loop (cdr rs) ranked ex pa re)))))))
+
+; Stage 3: hard physics passability gate (autopilot-clear-sliced?) on top ranked candidates
+(define (stage-verify-gate state)
+  (let* ((ctx (hash-ref state "ctx"))
+         (rules (hash-ref ctx "rules"))
+         (ranked (hash-ref state "ranked" (list))))
+    (let loop ((xs ranked) (extra-re 0))
+      (if (or (not (pair? xs)) (null? xs) (>= extra-re 1))
+        (hash "ctx" ctx
+              "ranked" (list)
+              "verified" #f
+              "explored" (hash-ref state "explored" 0)
+              "passed" (hash-ref state "passed" 0)
+              "rejected" (+ (hash-ref state "rejected" 0) extra-re)
+              "fallback" #f)
+        (let* ((cand (car xs))
+               (gate (hash-ref cand "gate"))
+               (pieces (hash-ref gate "pieces"))
+               (clear? (try (combo-autopilot-clear? pieces rules 600) (catch (e) #f))))
+          (if clear?
+            (hash "ctx" ctx
+                  "ranked" ranked
+                  "verified" cand
+                  "explored" (hash-ref state "explored" 0)
+                  "passed" (hash-ref state "passed" 0)
+                  "rejected" (+ (hash-ref state "rejected" 0) extra-re)
+                  "fallback" #f)
+            (loop (cdr xs) (+ extra-re 1))))))))
+
+; Stage 3 fallback (invoked via orch:if + orch:retry if all parallel winners fail physics gate)
+(define (stage-safe-fallback state)
+  (let* ((ctx (hash-ref state "ctx"))
+         (tier (hash-ref ctx "tier" 2))
+         (speed (hash-ref ctx "speed" 10.0))
+         (bias (hash-ref ctx "bias" ""))
+         (rules (hash-ref ctx "rules"))
+         (seeds (combo-seed-library tier bias)))
+    (let loop ((xs seeds))
+      (if (null? xs)
+        (let* ((g (car seeds))
+               (fg (combo-fast-gate g speed rules)))
+          (if (and (hash? fg) (hash-ref fg "ok" #f))
+            (hash "ctx" ctx
+                  "verified" (hash "genome" g "gate" fg "score" 5.0 "strategy" "fallback")
+                  "explored" (+ (hash-ref state "explored" 0) 1)
+                  "passed" (+ (hash-ref state "passed" 0) 1)
+                  "rejected" (hash-ref state "rejected" 0)
+                  "fallback" #t)
+            #f))
+        (let* ((g (car xs))
+               (gate (combo-fair-gate g speed rules)))
+          (if (and (hash? gate) (hash-ref gate "ok" #f))
+            (hash "ctx" ctx
+                  "verified" (hash "genome" g "gate" gate "score" 5.0 "strategy" "fallback")
+                  "explored" (+ (hash-ref state "explored" 0) 1)
+                  "passed" (+ (hash-ref state "passed" 0) 1)
+                  "rejected" (hash-ref state "rejected" 0)
+                  "fallback" #t)
+            (loop (cdr xs))))))))
+
+; Stage 4: package winning candidate & compute elapsed time
+(define (stage-select-publish state)
+  (if (not (hash? state))
+    #f
+    (let* ((ctx (hash-ref state "ctx"))
+           (best (hash-ref state "verified" #f))
+           (elapsed (max 0 (- (monotonic-ms) (hash-ref ctx "t0" (monotonic-ms))))))
+      (if (not (hash? best))
+        #f
+        (let* ((g (hash-ref best "genome"))
+               (gate (hash-ref best "gate"))
+               (sc (exact->inexact (hash-ref best "score" 0.0)))
+               (tags (combo-obstacle-tags (hash-ref g "beats" (list))))
+               (sig (combo-signature g)))
+          (hash "ok" #t
+                "genome" g
+                "id" (hash-ref g "id" "combo")
+                "name" (hash-ref g "name" "Evolved Combo")
+                "gen" (hash-ref g "gen" 1)
+                "lineage" (hash-ref g "lineage" "mutate")
+                "strategy" (hash-ref best "strategy" "mutate")
+                "score" sc
+                "margin" (exact->inexact (hash-ref gate "margin" 0.5))
+                "x1" (exact->inexact (hash-ref gate "x1" 40.0))
+                "form" (hash-ref gate "form" "")
+                "specs" (combo->specs g)
+                "pieces" (hash-ref gate "pieces" (list))
+                "tags" tags
+                "sig" sig
+                "explored" (hash-ref state "explored" 0)
+                "passed" (hash-ref state "passed" 0)
+                "rejected" (hash-ref state "rejected" 0)
+                "fallback" (hash-ref state "fallback" #f)
+                "elapsed" elapsed))))))
+
+(define (combo-orch-ensure-roles!)
+  (try (load-coins!) (catch (e) #f))
+  (if combo-orch-roles-ready
+    #t
+    (begin
+      (orch:define-role "combo-propose" (orch:role stage-propose))
+      (orch:define-role "combo-explore" (orch:role stage-explore-parallel))
+      (orch:define-role "combo-gate" (orch:role stage-verify-gate))
+      (orch:define-role "combo-fallback" (orch:role stage-safe-fallback))
+      (orch:define-role "combo-publish" (orch:role stage-select-publish))
+      (set! combo-orch-roles-ready #t)
+      #t)))
+
+(define (combo-orch-record-result! res)
+  (set! combo-orch-runs (+ combo-orch-runs 1))
+  (if (and (hash? res) (hash-ref res "ok" #f))
+    (let* ((g (hash-ref res "genome" #f))
+           (sig (hash-ref res "sig" "")))
+      (set! combo-orch-success (+ combo-orch-success 1))
+      (when (hash-ref res "fallback" #f)
+        (set! combo-orch-fallbacks (+ combo-orch-fallbacks 1)))
+      (set! combo-orch-explored (+ combo-orch-explored (hash-ref res "explored" 0)))
+      (set! combo-orch-passed (+ combo-orch-passed (hash-ref res "passed" 0)))
+      (set! combo-orch-rejected (+ combo-orch-rejected (hash-ref res "rejected" 0)))
+      (set! combo-orch-gen (max (+ combo-orch-gen 1) (hash-ref res "gen" 1)))
+      (set! combo-orch-last-ms (hash-ref res "elapsed" 0))
+      (set! combo-orch-last-winner (hash-ref res "name" ""))
+      (set! combo-orch-last-lineage (hash-ref res "lineage" ""))
+      (set! combo-orch-last-score (exact->inexact (hash-ref res "score" 0.0)))
+      (set! combo-orch-last-obstacles (hash-ref res "tags" (list)))
+      (when (hash? g)
+        (set! combo-orch-archive (combo-orch-trim (cons g combo-orch-archive) COMBO-ORCH-ARCHIVE-CAP)))
+      (when (and (string? sig) (> (string-length sig) 0))
+        (set! combo-orch-recent (combo-orch-trim (cons sig combo-orch-recent) COMBO-ORCH-RECENT-CAP)))
+      #t)
+    #f))
+
+; Synchronous 4-stage orch:conduct cycle (used by background agent & unit tests).
+(define (combo-orch-run-cycle seed tier speed bias hearts streak rules)
+  (combo-orch-ensure-roles!)
+  (let* ((sp (exact->inexact speed))
+         (init (hash "seed" seed
+                     "tier" tier
+                     "speed" sp
+                     "bias" (if (string? bias) bias "")
+                     "hearts" hearts
+                     "streak" streak
+                     "rules" (combo-rules-for sp rules)))
+         (res (orch:conduct
+                (list
+                  "combo-propose"
+                  "combo-explore"
+                  "combo-gate"
+                  (orch:if (lambda (st) (and (hash? st) (hash? (hash-ref st "verified" #f))))
+                           (lambda (st) st)
+                           (orch:retry "combo-fallback" 2))
+                  "combo-publish")
+                init)))
+    (combo-orch-record-result! res)
+    res))
+
+; ---- Non-blocking background orch:spawn Director Agent ----
+(define (combo-orch-pack-res res)
+  (list "combo-res"
+        (hash-ref res "id" "")
+        (hash-ref res "name" "")
+        (hash-ref res "gen" 1)
+        (hash-ref res "lineage" "")
+        (hash-ref res "score" 0.0)
+        (hash-ref res "margin" 0.5)
+        (hash-ref res "x1" 40.0)
+        (hash-ref res "form" "")
+        (string-join (hash-ref res "tags" (list)) ",")
+        (hash-ref res "explored" 0)
+        (hash-ref res "passed" 0)
+        (hash-ref res "rejected" 0)
+        (if (hash-ref res "fallback" #f) 1 0)
+        (hash-ref res "elapsed" 0)
+        (hash-ref res "specs" (list))))
+
+(define (combo-orch-unpack-res msg)
+  (if (and (pair? msg) (string? (car msg)) (string=? (car msg) "combo-res"))
+    (let* ((tags-s (list-ref-or msg 9 ""))
+           (tags (if (> (string-length tags-s) 0) (string-split tags-s ",") (list))))
+      (hash "ok" #t
+            "id" (list-ref-or msg 1 "")
+            "name" (list-ref-or msg 2 "Evolved Combo")
+            "gen" (list-ref-or msg 3 1)
+            "lineage" (list-ref-or msg 4 "mutate")
+            "score" (exact->inexact (list-ref-or msg 5 0.0))
+            "margin" (exact->inexact (list-ref-or msg 6 0.5))
+            "x1" (exact->inexact (list-ref-or msg 7 40.0))
+            "form" (list-ref-or msg 8 "")
+            "tags" tags
+            "explored" (list-ref-or msg 10 0)
+            "passed" (list-ref-or msg 11 0)
+            "rejected" (list-ref-or msg 12 0)
+            "fallback" (= (list-ref-or msg 13 0) 1)
+            "elapsed" (list-ref-or msg 14 0)
+            "specs" (list-ref-or msg 15 (list))))
+    #f))
+
+(define (combo-orch-handle-req msg)
+  (if (and (pair? msg) (string? (car msg)) (string=? (car msg) "run"))
+    (let* ((seed (list-ref-or msg 1 17))
+           (tier (list-ref-or msg 2 2))
+           (speed (exact->inexact (list-ref-or msg 3 10.0)))
+           (bias (list-ref-or msg 4 ""))
+           (hearts (list-ref-or msg 5 3))
+           (streak (list-ref-or msg 6 0))
+           (rules (combo-rules-for speed #f))
+           (res (try (combo-orch-run-cycle seed tier speed bias hearts streak rules)
+                     (catch (e) #f))))
+      (if (and (hash? res) (hash-ref res "ok" #f))
+        (combo-orch-pack-res res)
+        (list "combo-err")))
+    (list "combo-err")))
+
+(define (combo-orch-start!)
+  (if combo-orch-running
+    #t
+    (begin
+      (combo-orch-ensure-roles!)
+      ; Spawn a real std/orch local actor ("combo-director") for status/lifecycle
+      ; and bridge via buffered req/res channels so main tick send/recv never blocks.
+      (set! combo-orch-req-ch (channel:create 8))
+      (set! combo-orch-res-ch (channel:create 8))
+      (try (orch:spawn "combo-director" combo-orch-handle-req) (catch (e) #f))
+      (let ((req-ch combo-orch-req-ch)
+            (res-ch combo-orch-res-ch))
+        (try
+          (orch:spawn
+            (lambda ()
+              (let loop ()
+                (let ((msg (channel:recv req-ch)))
+                  (if (or (not msg) (and (string? msg) (string=? msg "stop")))
+                    "stopped"
+                    (let ((reply (try (orch:ask "combo-director" msg 20)
+                                      (catch (e) (list "combo-err")))))
+                      (try (channel:send res-ch reply) (catch (e) #f))
+                      (loop)))))))
+          (catch (e) #f)))
+      (set! combo-orch-running #t)
+      #t)))
+
+(define (combo-orch-stop!)
+  (when combo-orch-running
+    (set! combo-orch-running #f)
+    (when combo-orch-req-ch
+      (try (channel:send combo-orch-req-ch "stop") (catch (e) #f)))
+    (try (orch:stop "combo-director") (catch (e) #f)))
+  #t)
+
+; Non-blocking request from main tick (buffered channel, only sends when in-flight == 0).
+(define (combo-orch-request! seed tier speed bias hearts streak)
+  (if (or (not combo-orch-running)
+          (not combo-orch-req-ch)
+          (>= (+ (length combo-orch-ready) combo-orch-in-flight) COMBO-ORCH-QUEUE-CAP)
+          (> combo-orch-in-flight 0))
+    #f
+    (let ((ok (try (channel:send combo-orch-req-ch
+                     (list "run"
+                           (inexact->exact (floor (if (number? seed) seed 17)))
+                           (clamp-int tier 1 8)
+                           (exact->inexact (if (number? speed) speed 10.0))
+                           (if (string? bias) bias "")
+                           (clamp-int hearts 1 5)
+                           (max 0 (inexact->exact (floor (if (number? streak) streak 0))))))
+                   (catch (e) #f))))
+      (if ok
+        (begin
+          (set! combo-orch-in-flight (+ combo-orch-in-flight 1))
+          #t)
+        #f))))
+
+; Non-blocking drain on main tick (O(1), never blocks).
+(define (combo-orch-drain!)
+  (if (or (not combo-orch-running) (not combo-orch-res-ch))
+    0
+    (let loop ((n 0))
+      (let ((msg (try (channel:try-recv combo-orch-res-ch) (catch (e) #f))))
+        (if (not msg)
+          n
+          (begin
+            (set! combo-orch-in-flight (max 0 (- combo-orch-in-flight 1)))
+            (let ((row (combo-orch-unpack-res msg)))
+              (when (hash? row)
+                (set! combo-orch-ready
+                      (combo-orch-trim (append combo-orch-ready (list row)) COMBO-ORCH-QUEUE-CAP))))
+            (loop (+ n 1))))))))
+
+; Pop one ready evolved combo and compile its verified EDSL form against live rules.
+(define (combo-orch-take! rules-in)
+  (combo-orch-drain!)
+  (if (not (pair? combo-orch-ready))
+    #f
+    (let* ((rules (combo-rules-for (if (hash? rules-in) (hash-ref rules-in "speed" 10.0) 10.0) rules-in))
+           (row (car combo-orch-ready))
+           (rest (cdr combo-orch-ready))
+           (sp (exact->inexact (hash-ref rules "speed" 10.0)))
+           (form (hash-ref row "form" ""))
+           (specs (hash-ref row "specs" (list))))
+      (set! combo-orch-ready rest)
+      (if (not (pair? specs))
+        #f
+        (let ((laid (try (layout-specs specs 0.0 sp) (catch (e) #f))))
+          (if (and (pair? laid)
+                   (pair? (car laid))
+                   (<= (budget-violation (car laid)) 0.0))
+            (begin
+              (set! combo-orch-taken (+ combo-orch-taken 1))
+              (hash "pieces" (car laid)
+                    "x1" (car (cdr laid))
+                    "origin" "combo-orch"
+                    "form" form
+                    "margin" (spare-time (car laid) rules)
+                    "combo-name" (hash-ref row "name" "Evolved Combo")
+                    "combo-lineage" (hash-ref row "lineage" "mutate")
+                    "combo-gen" (hash-ref row "gen" 1)))
+            #f))))))
+
+(define (combo-orch-snapshot)
+  (let ((st (try (orch:status "combo-director") (catch (e) #f))))
+    (hash "running" combo-orch-running
+          "agentStatus" (if (string? st) st (if combo-orch-running "active" "idle"))
+          "fibers" COMBO-ORCH-FIBERS
+          "runs" combo-orch-runs
+          "success" combo-orch-success
+          "fallbacks" combo-orch-fallbacks
+          "explored" combo-orch-explored
+          "passed" combo-orch-passed
+          "rejected" combo-orch-rejected
+          "taken" combo-orch-taken
+          "gen" combo-orch-gen
+          "queue" (length combo-orch-ready)
+          "inFlight" combo-orch-in-flight
+          "lastMs" combo-orch-last-ms
+          "winner" combo-orch-last-winner
+          "lineage" combo-orch-last-lineage
+          "score" (/ (round (* combo-orch-last-score 100.0)) 100.0)
+          "obstacles" combo-orch-last-obstacles)))

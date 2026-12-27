@@ -1472,6 +1472,10 @@ function applyPaint(msg) {
     syncDiffBadge(msg.diffTier, msg.diffDynamic !== false);
     window.__lumen = Object.assign(window.__lumen || {}, { diffTier: msg.diffTier, obstacleBias: msg.obstacleBias || "" });
   }
+  if (msg.comboOrch && typeof msg.comboOrch === "object") {
+    motifHud.setComboOrch(msg.comboOrch);
+    window.__lumen = Object.assign(window.__lumen || {}, { comboOrch: msg.comboOrch });
+  }
   if (!Array.isArray(msg.paint) || msg.paint.length < 4) return;
   const next = setPaintMix(msg.paint);
   window.__lumen = Object.assign(window.__lumen || {}, { paint: next });
@@ -2191,6 +2195,10 @@ function connect() {
     } else if (msg.op === "motifs") {
       motifHud.setItems(Array.isArray(msg.items) ? msg.items : []);
       if (msg.lifecycle) motifHud.setLifecycle(msg.lifecycle);
+      if (msg.comboOrch) {
+        motifHud.setComboOrch(msg.comboOrch);
+        window.__lumen = Object.assign(window.__lumen || {}, { comboOrch: msg.comboOrch });
+      }
     } else if (msg.op === "lifecycle-cue") {
       motifHud.showLifecycleCue(msg.cue);
     } else if (msg.op === "state") {

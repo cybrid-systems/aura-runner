@@ -1,0 +1,522 @@
+; Evolvable obstacle combos (乐段 / sequences) with hard passability & fairness invariants.
+;
+; A combo genome is a structured sequence of rhythmic obstacle beats that
+; compiles into canonical Aura EDSL (seq ...) source and laid-out pieces via
+; lib/gen.aura, and must pass combo-fair-gate (structural triple-wall check,
+; autopilot-clear? physics passability, budget-violation, and reaction margin)
+; before it can be scored as eligible or published to the live run.
+(require "lib/gen")
+(require "std/string" all:)
+
+(define COMBO-HURDLE-POOL (list "laser-bar" "saw" "plasma-arc"))
+(define COMBO-GATE-POOL (list "laser-gate" "pendulum" "prism-arch" "phase-gate"))
+(define COMBO-BLOCK-POOL (list "boulder" "barrier" "shock-pillar" "drop-beacon"))
+(define COMBO-FLYER-POOL (list "drone" "meteor" "comet-orb" "volt-glider"))
+
+(define COMBO-NEW-LOOKS
+  (list "plasma-arc" "prism-arch" "phase-gate" "shock-pillar" "drop-beacon"
+        "comet-orb" "volt-glider"))
+
+; Deterministic lightweight LCG helper so parallel fibers & tests are reproducible.
+(define (combo-lcg s)
+  (let ((n (if (integer? s) s (if (number? s) (inexact->exact (floor s)) 17))))
+    (modulo (+ (* (abs n) 1103515245) 12345) 2147483647)))
+
+(define (combo-pick xs s)
+  (if (or (not (pair? xs)) (null? xs))
+    ""
+    (list-ref xs (modulo (abs (combo-lcg s)) (length xs)))))
+
+(define (combo-member-str? s xs)
+  (let loop ((ys xs))
+    (if (or (not (pair? ys)) (null? ys))
+      #f
+      (if (and (string? (car ys)) (string=? s (car ys)))
+        #t
+        (loop (cdr ys))))))
+
+(define (combo-unique-strs xs)
+  (let loop ((ys xs) (acc (list)))
+    (if (or (not (pair? ys)) (null? ys))
+      (reverse acc)
+      (let ((x (car ys)))
+        (if (or (not (string? x)) (= (string-length x) 0) (combo-member-str? x acc))
+          (loop (cdr ys) acc)
+          (loop (cdr ys) (cons x acc)))))))
+
+(define (combo-pad-for tier)
+  (let ((t (clamp-int tier 1 8)))
+    (cond ((>= t 6) 7.6)
+          ((>= t 4) 8.2)
+          ((>= t 2) 8.8)
+          (else 9.4))))
+
+(define (combo-hh-for tier)
+  (let ((t (clamp-int tier 1 8)))
+    (min 0.60 (+ 0.44 (* (- t 1) 0.022)))))
+
+(define (combo-gb-for tier)
+  (let ((t (clamp-int tier 1 8)))
+    (max 0.60 (- 0.76 (* (- t 1) 0.020)))))
+
+(define (combo-gw-for tier)
+  (let ((t (clamp-int tier 1 8)))
+    (min 1.50 (+ 1.05 (* (- t 1) 0.065)))))
+
+; Action modality of a beat for rhythm/alternation scoring.
+(define (beat-modality b)
+  (if (not (pair? b))
+    "none"
+    (let ((tag (car b)))
+      (cond
+        ((string=? tag "hurdle") "jump")
+        ((string=? tag "gate") "slide")
+        ((or (string=? tag "block1") (string=? tag "squeeze")) "lane")
+        ((string=? tag "flyer") "aerial")
+        ((string=? tag "spring") "vault")
+        ((string=? tag "gap") "leap")
+        (else "other")))))
+
+; Extract visual obstacle names from a beat.
+(define (beat-looks b)
+  (if (not (pair? b))
+    (list)
+    (let ((tag (car b)))
+      (cond
+        ((or (string=? tag "hurdle") (string=? tag "gate")
+             (string=? tag "block1") (string=? tag "flyer"))
+         (if (pair? (cdr b)) (list (car (cdr b))) (list)))
+        ((string=? tag "squeeze")
+         (if (and (pair? (cdr b)) (pair? (cdr (cdr b))))
+           (list (car (cdr b)) (car (cdr (cdr b))))
+           (list)))
+        ((string=? tag "spring") (list "spring"))
+        ((string=? tag "gap") (list "gap"))
+        (else (list))))))
+
+(define (combo-obstacle-tags beats)
+  (let loop ((bs beats) (acc (list)))
+    (if (or (not (pair? bs)) (null? bs))
+      (combo-unique-strs acc)
+      (loop (cdr bs) (append acc (beat-looks (car bs)))))))
+
+(define (combo-signature genome)
+  (let* ((beats (hash-ref genome "beats" (list)))
+         (tags (combo-obstacle-tags beats))
+         (mods (let loop ((bs beats) (acc (list)))
+                 (if (null? bs) (reverse acc)
+                   (loop (cdr bs) (cons (beat-modality (car bs)) acc))))))
+    (string-append (string-join tags "+") "|" (string-join mods "-"))))
+
+; Compile one beat into layout-specs entries (preceded by ground pad by caller).
+(define (beat->specs b tier)
+  (if (not (pair? b))
+    (list)
+    (let ((tag (car b))
+          (hh (combo-hh-for tier))
+          (gb (combo-gb-for tier))
+          (gw (combo-gw-for tier)))
+      (cond
+        ((string=? tag "hurdle")
+         (let ((look (list-ref-or b 1 "plasma-arc"))
+               (lane (list-ref-or b 2 -1.0)))
+           (if (>= lane 0.0)
+             (list (list "hurdle" hh 0.68 look lane))
+             (list (list "hurdle" hh 0.68 look)))))
+        ((string=? tag "gate")
+         (let ((look (list-ref-or b 1 "prism-arch")))
+           (list (list "gate" gb 0.78 look))))
+        ((string=? tag "block1")
+         (let* ((look (list-ref-or b 1 "shock-pillar"))
+                (lane (exact->inexact (clamp-int (list-ref-or b 2 1.0) 0 2)))
+                (coin-lane (if (= lane 1.0) 0.0 1.0)))
+           (list (list "block" lane 1.05 look)
+                 (list "coin-lane" coin-lane 0.75))))
+        ((string=? tag "squeeze")
+         (let* ((look1 (list-ref-or b 1 "shock-pillar"))
+                (look2 (list-ref-or b 2 "drop-beacon"))
+                (open-l (clamp-int (list-ref-or b 3 1) 0 2))
+                (l1 (cond ((= open-l 0) 1.0) ((= open-l 1) 0.0) (else 0.0)))
+                (l2 (cond ((= open-l 0) 2.0) ((= open-l 1) 2.0) (else 1.0))))
+           (list (list "block" l1 1.05 look1)
+                 (list "block" l2 1.05 look2)
+                 (list "coin-lane" (exact->inexact open-l) 0.75))))
+        ((string=? tag "flyer")
+         (let ((vis (list-ref-or b 1 "comet-orb"))
+               (lane (exact->inexact (clamp-int (list-ref-or b 2 1) 0 2)))
+               (y (exact->inexact (list-ref-or b 3 0.70))))
+           (list (list "flyer" vis lane y))))
+        ((string=? tag "spring")
+         (let ((cy (exact->inexact (list-ref-or b 1 2.0))))
+           (list (list "spring" 0.85)
+                 (list "coin" cy))))
+        ((string=? tag "gap")
+         (list (list "gap" gw)))
+        (else (list))))))
+
+; Compile a combo genome to layout-specs list (always starting & ending on ground).
+(define (combo->specs genome)
+  (let* ((tier (clamp-int (hash-ref genome "tier" 2) 1 8))
+         (pad (exact->inexact (max 6.8 (min 10.4 (hash-ref genome "pad" (combo-pad-for tier))))))
+         (beats (hash-ref genome "beats" (list))))
+    (let loop ((bs beats) (acc (list)))
+      (if (or (not (pair? bs)) (null? bs))
+        (append acc (list (list "ground" 8.2)))
+        (let ((seg (beat->specs (car bs) tier)))
+          (loop (cdr bs)
+                (append acc (cons (list "ground" pad) seg))))))))
+
+(define (combo->form genome)
+  (let ((specs (combo->specs genome)))
+    (string-append "(seq" (specs-src specs) ")")))
+
+; Structural hard invariant: no longitudinal window may block all 3 lanes {0,1,2}.
+(define (specs-has-triple-wall? specs)
+  (let loop ((xs specs) (b0 #f) (b1 #f) (b2 #f))
+    (if (or (not (pair? xs)) (null? xs))
+      (and b0 b1 b2)
+      (let* ((sp (car xs))
+             (k (if (pair? sp) (car sp) "")))
+        (cond
+          ((and (string? k) (string=? k "ground"))
+           (if (and b0 b1 b2)
+             #t
+             (loop (cdr xs) #f #f #f)))
+          ((and (string? k) (string=? k "block"))
+           (let ((ln (if (pair? (cdr sp)) (inexact->exact (floor (car (cdr sp)))) -1)))
+             (let ((n0 (or b0 (= ln 0)))
+                   (n1 (or b1 (= ln 1)))
+                   (n2 (or b2 (= ln 2))))
+               (if (and n0 n1 n2)
+                 #t
+                 (loop (cdr xs) n0 n1 n2)))))
+          (else (loop (cdr xs) b0 b1 b2)))))))
+
+; Hard passability & fairness gate.
+; Verifies:
+;   1. Non-empty specs with no triple-lane wall
+;   2. Successful layout-specs compilation
+;   3. Autopilot physics passability (autopilot-clear? returns #t)
+;   4. Budget violation <= 0.0
+;   5. Reaction spare-time >= min-margin (0.15s)
+; Ensure rules hash always carries full physics parameters (gravity, jump, slide, speed).
+(define (combo-rules-for speed rules)
+  (let* ((sp (if (and (number? speed) (> speed 0.1)) (exact->inexact speed) 10.0))
+         (band (cond ((>= sp 13.5) 4) ((>= sp 12.5) 3) ((>= sp 11.2) 2) ((>= sp 9.5) 1) (else 0))))
+    (if (and (hash? rules) (number? (hash-ref rules "gravity" #f)) (number? (hash-ref rules "jump" #f)))
+      rules
+      (let* ((base (feel-rules band))
+             (g (hash-ref base "gravity" 31.4))
+             (jv (hash-ref base "jump" 11.5))
+             (sl (hash-ref base "slide" 0.50)))
+        (rules-of g jv sp sl FEEL-COYOTE FEEL-FORGIVE 25.0 0.0 0.0
+                  FEEL-PICKUP-PAD FEEL-JUMP-BUFFER FEEL-SLIDE-BUFFER)))))
+
+; Fast O(1) structural & geometric fairness pre-gate (~4ms per candidate) for multi-fiber exploration.
+(define (combo-fast-gate genome speed rules)
+  (let* ((specs (combo->specs genome))
+         (sp (if (and (number? speed) (> speed 0.1)) (exact->inexact speed) 10.0))
+         (r (combo-rules-for sp rules)))
+    (cond
+      ((or (not (pair? specs)) (null? specs))
+       (hash "ok" #f "reason" "empty-specs"))
+      ((specs-has-triple-wall? specs)
+       (hash "ok" #f "reason" "triple-wall"))
+      (else
+       (let ((laid (try (layout-specs specs 0.0 sp) (catch (e) #f))))
+         (if (not (pair? laid))
+           (hash "ok" #f "reason" "layout-fail")
+           (let* ((pieces (car laid))
+                  (x1 (car (cdr laid)))
+                  (bv (try (budget-violation pieces) (catch (e) 99.0)))
+                  (fg (try (flyer-geom pieces) (catch (e) 1.0)))
+                  (margin (try (spare-time pieces r) (catch (e) 0.0))))
+             (cond
+               ((> bv 0.0)
+                (hash "ok" #f "reason" "budget-fail" "margin" margin))
+               ((> fg 0.0)
+                (hash "ok" #f "reason" "flyer-sealed" "margin" margin))
+               ((< margin 0.20)
+                (hash "ok" #f "reason" "margin-low" "margin" margin))
+               (else
+                (hash "ok" #t
+                      "reason" "fast-ok"
+                      "pieces" pieces
+                      "x1" x1
+                      "form" (string-append "(seq" (specs-src specs) ")")
+                      "margin" margin))))))))))
+
+; Ultra-smooth cooperative autopilot for background fibers: runs 2 physics steps per slice
+; (~3-5ms) and yields/sleeps briefly so the 60 Hz main game tick stays under ~15ms.
+(define (combo-autopilot-clear? pieces rules limit)
+  (if (not (pair? pieces))
+    #f
+    (let ((r (strict-rules rules))
+          (x-end (chunk-end pieces)))
+      (let loop ((i 0) (p (make-player 0.4)) (sim pieces))
+        (if (or (>= i limit) (not (player-alive? p)) (>= (player-x p) x-end))
+          (and (player-alive? p) (>= (player-x p) (- x-end 0.05)))
+          (let ((step-res (autopilot-slice pieces r p sim i 2)))
+            (try (fiber:yield) (catch (e) #f))
+            (loop (car (cdr step-res)) (car (cdr (cdr step-res))) (car (cdr (cdr (cdr step-res)))))))))))
+
+; Full hard passability & fairness gate (structural + budget + margin + sliced physics autopilot).
+; Uses autopilot-clear-sliced? so background fibers yield every 6 physics steps and never stall ticks.
+(define (combo-fair-gate genome speed rules)
+  (let ((fast (combo-fast-gate genome speed rules)))
+    (if (not (and (hash? fast) (hash-ref fast "ok" #f)))
+      fast
+      (let* ((sp (if (and (number? speed) (> speed 0.1)) (exact->inexact speed) 10.0))
+             (r (combo-rules-for sp rules))
+             (pieces (hash-ref fast "pieces"))
+             (clear? (try (combo-autopilot-clear? pieces r 600) (catch (e) #f))))
+        (if (not clear?)
+          (hash "ok" #f "reason" "autopilot-fail" "margin" (hash-ref fast "margin" 0.0))
+          (hash "ok" #t
+                "reason" "ok"
+                "pieces" pieces
+                "x1" (hash-ref fast "x1")
+                "form" (hash-ref fast "form")
+                "margin" (hash-ref fast "margin")))))))
+
+; Curated seed combo library covering all rich & newly introduced obstacle types.
+(define (combo-seed-library tier bias)
+  (let ((t (clamp-int tier 1 8))
+        (pad (combo-pad-for tier)))
+    (list
+      (hash "id" "seed-plasma-weave" "name" "Plasma Prism Weave" "gen" 1 "lineage" "seed"
+            "tier" t "pad" pad
+            "beats" (list (list "hurdle" "plasma-arc" -1.0)
+                          (list "gate" "prism-arch")
+                          (list "squeeze" "shock-pillar" "shock-pillar" 1)
+                          (list "flyer" "volt-glider" 1 0.72)))
+      (hash "id" "seed-drop-shutter" "name" "Orbital Drop Shutter" "gen" 1 "lineage" "seed"
+            "tier" t "pad" pad
+            "beats" (list (list "block1" "drop-beacon" 1)
+                          (list "gate" "phase-gate")
+                          (list "squeeze" "drop-beacon" "shock-pillar" 2)
+                          (list "flyer" "comet-orb" 2 0.68)))
+      (hash "id" "seed-spring-comet" "name" "Luminous Spring Vault" "gen" 1 "lineage" "seed"
+            "tier" t "pad" pad
+            "beats" (list (list "spring" 2.0)
+                          (list "gate" "prism-arch")
+                          (list "hurdle" "plasma-arc" 1.0)
+                          (list "block1" "drop-beacon" 2)
+                          (list "flyer" "comet-orb" 0 0.70)))
+      (hash "id" "seed-laser-corridor" "name" "Laser Drone Corridor" "gen" 1 "lineage" "seed"
+            "tier" t "pad" pad
+            "beats" (list (list "hurdle" "laser-bar" -1.0)
+                          (list "gate" "laser-gate")
+                          (list "squeeze" "barrier" "shock-pillar" 1)
+                          (list "flyer" "drone" 1 0.70)))
+      (hash "id" "seed-pendulum-rhythm" "name" "Pendulum Saw Rhythm" "gen" 1 "lineage" "seed"
+            "tier" t "pad" pad
+            "beats" (list (list "hurdle" "saw" -1.0)
+                          (list "gate" "pendulum")
+                          (list "block1" "boulder" 1)
+                          (list "gap" 1.25)))
+      (hash "id" "seed-phase-gauntlet" "name" "Phase Pillar Gauntlet" "gen" 1 "lineage" "seed"
+            "tier" t "pad" pad
+            "beats" (list (list "squeeze" "shock-pillar" "drop-beacon" 0)
+                          (list "hurdle" "plasma-arc" -1.0)
+                          (list "gate" "phase-gate")
+                          (list "flyer" "volt-glider" 2 0.70))))))
+
+; Mutate a single beat cleanly while respecting lane bounds & fair types.
+(define (mutate-beat b s)
+  (let* ((s1 (combo-lcg s))
+         (s2 (combo-lcg s1))
+         (tag (if (pair? b) (car b) "hurdle")))
+    (cond
+      ((string=? tag "hurdle")
+       (let ((look (combo-pick COMBO-HURDLE-POOL s1))
+             (lane (if (= (modulo s2 3) 0)
+                     (exact->inexact (modulo s1 3))
+                     -1.0)))
+         (list "hurdle" look lane)))
+      ((string=? tag "gate")
+       (list "gate" (combo-pick COMBO-GATE-POOL s1)))
+      ((string=? tag "block1")
+       (list "block1" (combo-pick COMBO-BLOCK-POOL s1) (modulo s2 3)))
+      ((string=? tag "squeeze")
+       (list "squeeze"
+             (combo-pick COMBO-BLOCK-POOL s1)
+             (combo-pick COMBO-BLOCK-POOL s2)
+             (modulo (+ s1 s2) 3)))
+      ((string=? tag "flyer")
+       (list "flyer"
+             (combo-pick COMBO-FLYER-POOL s1)
+             (modulo s2 3)
+             (if (= (modulo s1 2) 0) 0.68 0.74)))
+      ((string=? tag "spring")
+       (list "spring" (if (= (modulo s1 2) 0) 2.0 2.2)))
+      ((string=? tag "gap")
+       (list "gap" 1.25))
+      (else (list "hurdle" "plasma-arc" -1.0)))))
+
+(define (list-replace-at xs idx val)
+  (let loop ((ys xs) (i 0) (acc (list)))
+    (if (null? ys)
+      (reverse acc)
+      (loop (cdr ys) (+ i 1) (cons (if (= i idx) val (car ys)) acc)))))
+
+(define (list-take-n xs n)
+  (let loop ((ys xs) (k n) (acc (list)))
+    (if (or (<= k 0) (null? ys))
+      (reverse acc)
+      (loop (cdr ys) (- k 1) (cons (car ys) acc)))))
+
+(define (list-drop-n xs n)
+  (let loop ((ys xs) (k n))
+    (if (or (<= k 0) (null? ys))
+      ys
+      (loop (cdr ys) (- k 1)))))
+
+; Evolutionary Mutation operator: mutates 1-2 beats, adjusts pad tempo, increments gen.
+(define (combo-mutate genome s tier bias)
+  (let* ((beats (hash-ref genome "beats" (list)))
+         (n (length beats))
+         (s1 (combo-lcg s))
+         (s2 (combo-lcg s1))
+         (s3 (combo-lcg s2))
+         (idx1 (if (> n 0) (modulo s1 n) 0))
+         (b1 (if (> n 0) (mutate-beat (list-ref beats idx1) s2) (list "hurdle" "plasma-arc" -1.0)))
+         (beats1 (if (> n 0) (list-replace-at beats idx1 b1) (list b1)))
+         (beats2 (if (and (> n 2) (= (modulo s3 2) 0))
+                   (let* ((idx2 (modulo (+ idx1 1) n))
+                          (b2 (mutate-beat (list-ref beats1 idx2) (+ s3 7))))
+                     (list-replace-at beats1 idx2 b2))
+                   beats1))
+         (base-pad (exact->inexact (hash-ref genome "pad" (combo-pad-for tier))))
+         (dp (cond ((= (modulo s2 3) 0) -0.35)
+                   ((= (modulo s2 3) 1) 0.35)
+                   (else 0.0)))
+         (new-pad (max 7.4 (min 9.8 (+ base-pad dp))))
+         (gen (+ 1 (hash-ref genome "gen" 1)))
+         (base-name (hash-ref genome "name" "Evolved Combo")))
+    (hash "id" (string-append "mut-g" (number->string gen) "-" (number->string (modulo s1 997)))
+          "name" (string-append base-name " · M" (number->string gen))
+          "gen" gen
+          "lineage" "mutate"
+          "tier" (clamp-int tier 1 8)
+          "pad" new-pad
+          "beats" beats2)))
+
+; Evolutionary Crossover / Recombination operator: splices prefix of A with suffix of B.
+(define (combo-crossover pa pb s tier)
+  (let* ((ba (hash-ref pa "beats" (list)))
+         (bb (hash-ref pb "beats" (list)))
+         (na (length ba))
+         (nb (length bb))
+         (cut-a (max 1 (min (max 1 (- na 1)) (quotient (+ na 1) 2))))
+         (cut-b (max 0 (min (max 0 (- nb 1)) (quotient nb 2))))
+         (child-beats (list-take-n (append (list-take-n ba cut-a) (list-drop-n bb cut-b)) 5))
+         (pad-a (exact->inexact (hash-ref pa "pad" (combo-pad-for tier))))
+         (pad-b (exact->inexact (hash-ref pb "pad" (combo-pad-for tier))))
+         (pad (/ (+ pad-a pad-b) 2.0))
+         (gen (+ 1 (max (hash-ref pa "gen" 1) (hash-ref pb "gen" 1))))
+         (s1 (combo-lcg s)))
+    (hash "id" (string-append "xov-g" (number->string gen) "-" (number->string (modulo s1 997)))
+          "name" (string-append "Hybrid X" (number->string gen) " Combo")
+          "gen" gen
+          "lineage" "crossover"
+          "tier" (clamp-int tier 1 8)
+          "pad" (max 7.4 (min 9.8 pad))
+          "beats" child-beats)))
+
+; Novelty explorer: crafts a fresh rhythmic combo featuring new obstacle archetypes.
+(define (combo-novelty-variant s tier bias)
+  (let* ((s1 (combo-lcg s))
+         (s2 (combo-lcg s1))
+         (s3 (combo-lcg s2))
+         (s4 (combo-lcg s3))
+         (t (clamp-int tier 1 8))
+         (b (if (string? bias) bias ""))
+         (h-look (cond ((string=? b "laser") "laser-bar")
+                       ((string=? b "pendulum") "saw")
+                       (else (combo-pick (list "plasma-arc" "plasma-arc" "saw" "laser-bar") s1))))
+         (g-look (cond ((string=? b "laser") "laser-gate")
+                       ((string=? b "pendulum") "pendulum")
+                       ((string=? b "drop") "phase-gate")
+                       (else (combo-pick (list "prism-arch" "phase-gate" "pendulum" "laser-gate") s2))))
+         (blk1 (cond ((string=? b "drop") "drop-beacon")
+                     ((string=? b "pit") "boulder")
+                     (else (combo-pick (list "shock-pillar" "drop-beacon" "barrier" "boulder") s3))))
+         (blk2 (combo-pick (list "drop-beacon" "shock-pillar" "barrier") s4))
+         (f-vis (cond ((string=? b "comet") "comet-orb")
+                      ((string=? b "plasma") "volt-glider")
+                      (else (combo-pick (list "comet-orb" "volt-glider" "drone" "meteor") (+ s1 s3)))))
+         (open-l (modulo s4 3))
+         (beats (cond
+                  ((= (modulo s1 3) 0)
+                   (list (list "hurdle" h-look -1.0)
+                         (list "gate" g-look)
+                         (list "squeeze" blk1 blk2 open-l)
+                         (list "flyer" f-vis open-l 0.70)))
+                  ((= (modulo s1 3) 1)
+                   (list (list "spring" 2.0)
+                         (list "gate" g-look)
+                         (list "block1" blk1 (modulo s2 3))
+                         (list "hurdle" h-look (exact->inexact (modulo s3 3)))
+                         (list "flyer" f-vis (modulo s4 3) 0.72)))
+                  (else
+                   (list (list "squeeze" blk1 blk2 open-l)
+                         (list "hurdle" h-look -1.0)
+                         (list "gate" g-look)
+                         (list "flyer" f-vis (modulo (+ open-l 1) 3) 0.68))))))
+    (hash "id" (string-append "nov-" (number->string (modulo s1 997)))
+          "name" (cond ((string=? b "plasma") "Plasma Arc Weave")
+                       ((string=? b "drop") "Orbital Drop Sequence")
+                       ((string=? b "comet") "Comet Glider Surge")
+                       (else "Luminous Novelty Phrase"))
+          "gen" 1
+          "lineage" "novelty"
+          "tier" t
+          "pad" (combo-pad-for t)
+          "beats" beats)))
+
+; Multi-objective fitness scorer for verified combos.
+; Rewards:
+;   - variety: distinct obstacle looks + bonus for new obstacle designs
+;   - rhythm: alternation between jump / slide / lane / aerial / vault
+;   - fairness sweet-spot: exciting yet comfortable reaction margin
+;   - novelty: bonus when signature hasn't been played recently
+;   - adaptive bias fit: alignment with obstacle-bias & player hearts/streak
+(define (combo-score genome gate-res recent-sigs tier bias hearts streak)
+  (let* ((beats (hash-ref genome "beats" (list)))
+         (tags (combo-obstacle-tags beats))
+         (n-tags (length tags))
+         (new-cnt (let loop ((ts tags) (c 0))
+                    (if (null? ts) c
+                      (loop (cdr ts) (if (combo-member-str? (car ts) COMBO-NEW-LOOKS) (+ c 1) c)))))
+         ; Action modality alternation ratio
+         (rhythm-pts
+          (let loop ((bs beats) (prev "") (sw 0) (tot 0))
+            (if (null? bs)
+              (if (> tot 0) (* 2.4 (/ (exact->inexact sw) (exact->inexact tot))) 0.0)
+              (let ((m (beat-modality (car bs))))
+                (loop (cdr bs) m (if (and (> (string-length prev) 0) (not (string=? m prev))) (+ sw 1) sw) (+ tot 1))))))
+         ; Fairness margin sweet spot (ideally 0.45..1.35s, slightly wider if hearts <= 1)
+         (margin (exact->inexact (hash-ref gate-res "margin" 0.5)))
+         (target-m (if (<= hearts 1) 1.05 (if (>= streak 6) 0.55 0.78)))
+         (diff-m (abs-num (- margin target-m)))
+         (fair-pts (max 0.0 (- 2.5 (* diff-m 1.8))))
+         ; Novelty bonus
+         (sig (combo-signature genome))
+         (novel-pts (if (combo-member-str? sig recent-sigs) 0.25 1.85))
+         ; Bias alignment bonus
+         (b (if (string? bias) bias ""))
+         (bias-pts
+          (cond
+            ((= (string-length b) 0) 0.4)
+            ((and (string=? b "plasma") (or (combo-member-str? "plasma-arc" tags) (combo-member-str? "prism-arch" tags))) 1.5)
+            ((and (string=? b "drop") (or (combo-member-str? "drop-beacon" tags) (combo-member-str? "phase-gate" tags))) 1.5)
+            ((and (string=? b "comet") (or (combo-member-str? "comet-orb" tags) (combo-member-str? "volt-glider" tags))) 1.5)
+            ((and (string=? b "laser") (or (combo-member-str? "laser-bar" tags) (combo-member-str? "laser-gate" tags))) 1.5)
+            ((and (string=? b "pendulum") (or (combo-member-str? "pendulum" tags) (combo-member-str? "saw" tags))) 1.5)
+            ((and (string=? b "spring") (combo-member-str? "spring" tags)) 1.5)
+            (else 0.2)))
+         (variety-pts (+ (* (exact->inexact n-tags) 0.95) (* (exact->inexact new-cnt) 0.65)))
+         (lineage (hash-ref genome "lineage" "seed"))
+         (evo-bonus (if (or (string=? lineage "crossover") (string=? lineage "mutate")) 0.45 0.0)))
+    (+ variety-pts rhythm-pts fair-pts novel-pts bias-pts evo-bonus)))

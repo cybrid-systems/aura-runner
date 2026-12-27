@@ -89,6 +89,9 @@
       ((or (string=? s "pit") (string=? s "gap") (string=? s "boulder") (string=? s "trap")) "pit")
       ((or (string=? s "patrol") (string=? s "rival") (string=? s "mover")) "patrol")
       ((or (string=? s "spring") (string=? s "bounce")) "spring")
+      ((or (string=? s "plasma") (string=? s "prism") (string=? s "arc")) "plasma")
+      ((or (string=? s "drop") (string=? s "beacon") (string=? s "anvil")) "drop")
+      ((or (string=? s "comet") (string=? s "glider") (string=? s "volt")) "comet")
       ((or (string=? s "sparse") (string=? s "less") (string=? s "fewer")) "sparse")
       (else #f))))
 
@@ -104,6 +107,9 @@
       ((string=? bias "pit") (if zh "塌陷深坑与落石强化" "Collapse Pits & Boulders"))
       ((string=? bias "patrol") (if zh "巡逻追兵与窄门强化" "Patrol Rivals & Narrow Gates"))
       ((string=? bias "spring") (if zh "高弹跳板组合强化" "Spring Pad Combos"))
+      ((string=? bias "plasma") (if zh "等离子光弧与棱镜门强化" "Plasma Arcs & Prism Arches"))
+      ((string=? bias "drop") (if zh "预警落体与相位门强化" "Drop Beacons & Phase Gates"))
+      ((string=? bias "comet") (if zh "彗星光球与电弧滑翔体强化" "Comet Orbs & Volt Gliders"))
       ((string=? bias "sparse") (if zh "障碍减少" "Fewer Obstacles"))
       (else (if zh "均衡障碍" "Balanced Obstacles")))))
 

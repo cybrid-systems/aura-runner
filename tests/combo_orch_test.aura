@@ -1,0 +1,116 @@
+; Tests for richer obstacles, evolvable obstacle combos, hard passability gate,
+; multi-fiber exploration, and Aura std/orch director orchestration.
+(require "lib/combo-orch")
+(require "lib/wish-intent")
+
+(define failures 0)
+(define (expect label cond)
+  (if cond
+    #t
+    (begin
+      (set! failures (+ failures 1))
+      (display (string-append "FAIL: " label))
+      (newline))))
+
+(define (has-kind-look? pieces k look)
+  (let loop ((ps pieces))
+    (if (null? ps)
+      #f
+      (let ((q (car ps)))
+        (if (and (= (piece-k q) k) (= (piece-nth q 6 0.0) look))
+          #t
+          (loop (cdr ps)))))))
+
+; 1. New obstacle look & flyer registrations
+(expect "look-plasma-arc" (string=? (look-name 3.0 7.0) "plasma-arc"))
+(expect "look-prism-arch" (string=? (look-name 4.0 7.0) "prism-arch"))
+(expect "look-phase-gate" (string=? (look-name 4.0 8.0) "phase-gate"))
+(expect "look-shock-pillar" (string=? (look-name 7.0 7.0) "shock-pillar"))
+(expect "look-drop-beacon" (string=? (look-name 7.0 8.0) "drop-beacon"))
+(expect "flyer-comet-orb" (and (= (flyer-code "comet-orb") 7.0) (string=? (flyer-kind-name 7.0) "comet-orb")))
+(expect "flyer-volt-glider" (and (= (flyer-code "volt-glider") 8.0) (string=? (flyer-kind-name 8.0) "volt-glider")))
+(expect "bias-plasma-canon" (string=? (obstacle-bias-canon "plasma") "plasma"))
+(expect "bias-drop-canon" (string=? (obstacle-bias-canon "drop") "drop"))
+(expect "bias-comet-canon" (string=? (obstacle-bias-canon "comet") "comet"))
+
+; 2. New rich obstacle variants (5, 6, 7) compile cleanly & pass physics autopilot
+(define v5 (rich-obstacle-chunk 2 "plasma" 5 10.2))
+(define v6 (rich-obstacle-chunk 3 "drop" 6 11.1))
+(define v7 (rich-obstacle-chunk 3 "comet" 7 11.1))
+(expect "rich-v5-looks" (and (hash? v5)
+                             (has-kind-look? (hash-ref v5 "pieces") 3.0 7.0)
+                             (has-kind-look? (hash-ref v5 "pieces") 4.0 7.0)
+                             (has-kind-look? (hash-ref v5 "pieces") 7.0 7.0)
+                             (has-kind-look? (hash-ref v5 "pieces") 8.0 8.0)))
+(expect "rich-v6-looks" (and (hash? v6)
+                             (has-kind-look? (hash-ref v6 "pieces") 4.0 8.0)
+                             (has-kind-look? (hash-ref v6 "pieces") 7.0 8.0)
+                             (has-kind-look? (hash-ref v6 "pieces") 8.0 7.0)))
+(expect "rich-v7-looks" (and (hash? v7)
+                             (has-kind-look? (hash-ref v7 "pieces") 3.0 7.0)
+                             (has-kind-look? (hash-ref v7 "pieces") 4.0 7.0)
+                             (has-kind-look? (hash-ref v7 "pieces") 7.0 8.0)
+                             (has-kind-look? (hash-ref v7 "pieces") 8.0 7.0)))
+
+; 3. Hard passability invariant: triple-lane wall must be rejected
+(define wall-specs
+  (list (list "ground" 8.8)
+        (list "block" 0.0 1.05 "shock-pillar")
+        (list "block" 1.0 1.05 "drop-beacon")
+        (list "block" 2.0 1.05 "barrier")
+        (list "ground" 8.8)))
+(expect "triple-wall-rejected" (specs-has-triple-wall? wall-specs))
+
+; 4. Evolutionary operators (mutate, crossover, novelty) produce valid passing combos
+(define seeds (combo-seed-library 2 ""))
+(define s0 (car seeds))
+(define s1 (car (cdr seeds)))
+(define m0 (combo-mutate s0 1337 2 ""))
+(define x0 (combo-crossover s0 s1 2026 2))
+(define n0 (combo-novelty-variant 4242 3 "plasma"))
+(expect "mutate-gen-inc" (> (hash-ref m0 "gen" 0) (hash-ref s0 "gen" 0)))
+(expect "crossover-lineage" (string=? (hash-ref x0 "lineage" "") "crossover"))
+(expect "novelty-lineage" (string=? (hash-ref n0 "lineage" "") "novelty"))
+(expect "mutate-fair-gate" (hash-ref (combo-fair-gate m0 10.2 (feel-rules 1)) "ok" #f))
+(expect "crossover-fair-gate" (hash-ref (combo-fair-gate x0 10.2 (feel-rules 1)) "ok" #f))
+(expect "novelty-fair-gate" (hash-ref (combo-fair-gate n0 11.1 (feel-rules 2)) "ok" #f))
+
+; 5. Multi-fiber orch:conduct + orch:parallel evolution across 2 generations
+(combo-orch-reset!)
+(define r1 (combo-orch-run-cycle 101 2 10.2 "" 3 2 (feel-rules 1)))
+(define r2 (combo-orch-run-cycle 202 3 11.1 "plasma" 3 6 (feel-rules 2)))
+(expect "orch-r1-ok" (and (hash? r1) (hash-ref r1 "ok" #f) (> (hash-ref r1 "score" 0.0) 5.0)))
+(expect "orch-r2-ok" (and (hash? r2) (hash-ref r2 "ok" #f) (> (hash-ref r2 "score" 0.0) 5.0)))
+(define snap1 (combo-orch-snapshot))
+(expect "orch-4-fibers-explored" (>= (hash-ref snap1 "explored" 0) 24))
+(expect "orch-zero-fallback" (= (hash-ref snap1 "fallbacks" 1) 0))
+(expect "orch-gen-advanced" (>= (hash-ref snap1 "gen" 0) 2))
+
+; 6. Non-blocking background orch:spawn Director Agent lifecycle
+(combo-orch-reset!)
+(combo-orch-start!)
+(expect "bg-agent-running" (string=? (orch:status "combo-director") "running"))
+(expect "bg-request-dispatched" (combo-orch-request! 555 3 11.0 "drop" 3 4))
+(define max-drain-ms 0)
+(define drained 0)
+(let wait ((i 0))
+  (let* ((t0 (monotonic-ms))
+         (got (combo-orch-drain!))
+         (dt (- (monotonic-ms) t0)))
+    (when (> dt max-drain-ms) (set! max-drain-ms dt))
+    (set! drained (+ drained got))
+    (if (or (> drained 0) (> i 600))
+      #t
+      (begin (fiber:sleep 5) (wait (+ i 1))))))
+(expect "bg-drained-result" (> drained 0))
+(expect "bg-drain-nonblocking" (<= max-drain-ms 10))
+(define chunk (combo-orch-take! (feel-rules 2)))
+(expect "bg-taken-valid-chunk" (and (hash? chunk)
+                                    (string=? (hash-ref chunk "origin" "") "combo-orch")
+                                    (pair? (hash-ref chunk "pieces" (list)))
+                                    (> (hash-ref chunk "x1" 0.0) 20.0)))
+(combo-orch-stop!)
+
+(if (= failures 0)
+  (begin (display "combo-orch-test ok") (newline))
+  (error (string-append "combo-orch-test failed: " (number->string failures))))

@@ -5375,6 +5375,25 @@ export function createRenderer(canvas, hooks) {
           push(bAt.x, hh * 0.54, bAt.z, r * 0.42, r * 0.42, 0.18, 1, [0.98, 0.24, 0.22], 0.2, 0.72 + cueGlow, bAt.psi);
         }
         push(bar.x, topCue.y, bar.z, wide ? span * 0.9 : 1.18 * sc, topCue.thick, 0.12, 0, [1.0, 0.62, 0.22], 0.2, 0.65 + cueGlow, bar.psi);
+      } else if (look === 7) {
+        // Luminous plasma arc hurdle with twin angled prism coils & oscillating spark core.
+        const t = st.time || 0;
+        const pulse = reduced ? 0.88 : 0.76 + 0.24 * Math.sin(t * 18 + zc * 0.5);
+        const halfS = wide ? span * 0.46 : 0.58 * sc;
+        // Ground jump-line warning strip
+        push(bar.x, 0.03, bar.z, halfS * 2.04, 0.025, 0.26, 0, [0.18, 0.94, 1.0], 0.12, 0.58 + cueGlow, bar.psi);
+        for (const side of [-1, 1]) {
+          const post = onRoad(zc, lat0 + side * halfS);
+          push(post.x, hh * 0.55, post.z, 0.20, hh * 1.12, 0.20, 3, [0.16, 0.20, 0.30], 0.24, 0.22, post.psi);
+          push(post.x, hh * 1.05, post.z, 0.26, 0.18, 0.26, 1, [0.24, 0.96, 1.0], 0.08, 0.98 * pulse, post.psi);
+        }
+        // Dual plasma filaments + traveling spark node
+        push(bar.x, Math.max(0.14, hh * 0.46), bar.z, halfS * 2, 0.07, 0.07, 0, [0.18, 0.94, 1.0], 0.06, 0.98 * pulse + alert * 0.4, bar.psi);
+        push(bar.x, Math.max(0.20, hh * 0.78), bar.z, halfS * 1.96, 0.06, 0.06, 0, [0.96, 0.28, 0.92], 0.06, 0.94 * pulse + cueGlow, bar.psi);
+        const sparkLat = lat0 + (reduced ? 0 : Math.sin(t * 9.0 + zc * 0.4) * halfS * 0.8);
+        const sp = onRoad(zc, sparkLat);
+        push(sp.x, hh * 0.62, sp.z, 0.20, 0.20, 0.20, 1, [1.0, 0.96, 0.65], 0.05, 1.0, sp.psi);
+        push(bar.x, topCue.y, bar.z, halfS * 2, topCue.thick, 0.10, 0, [0.36, 0.98, 1.0], 0.08, 0.92 + cueGlow, bar.psi);
       } else {
         const coreH = Math.max(0.14, hh - topCue.thick);
         push(bar.x, coreH * 0.5, bar.z, wide ? span : 1.22 * sc, coreH, thick * sc * 0.88, 0, pal.hurdle, 0.38, 0.42 + cueGlow, bar.psi);
@@ -5486,6 +5505,28 @@ export function createRenderer(canvas, hooks) {
         const pAt = onRoad(zc, swing);
         push(pAt.x, gy + 0.38, pAt.z, 0.14, 0.78, 0.14, 3, [0.78, 0.64, 0.34], 0.25, 0.28, pAt.psi);
         push(pAt.x, gy - 0.02, pAt.z, 0.52, 0.22, 0.22, 1, [1.0, 0.48, 0.16], 0.18, 0.78 + cueGlow, pAt.psi);
+      } else if (look === 7) {
+        // Segmented crystalline prism arch (slide under!) with rotating shards & floor slide chevrons.
+        const t = st.time || 0;
+        const pulse = reduced ? 0.86 : 0.75 + 0.25 * Math.sin(t * 11 + zc * 0.35);
+        gateBar(gate.x, gy + barH * sc * 0.26, gate.z, span, barH * sc * 0.38, solid * 0.84, [0.18, 0.24, 0.38], 0.26, 0.28, gate.psi);
+        for (const sx of [-1.8, -0.6, 0.6, 1.8]) {
+          const sh = onRoad(zc, sx);
+          const bob = reduced ? 0 : Math.sin(t * 6.5 + sx * 1.4) * 0.06;
+          push(sh.x, gy - barH * sc * 0.06 + bob, sh.z, 0.42, 0.30, 0.30, 1, [0.34, 0.92, 1.0], 0.08, 0.92 * pulse + cueGlow, sh.psi + (reduced ? 0 : t * 2.2 + sx));
+        }
+        // Subtle floor slide-zone telegraph strip
+        push(gate.x, 0.03, gate.z, span * 0.86, 0.02, 0.36, 0, [0.34, 0.92, 1.0], 0.12, 0.45 + cueGlow, gate.psi);
+      } else if (look === 8) {
+        // Sweeping harmonic phase-gate (slide under!) with counter-sliding light shutters.
+        const t = st.time || 0;
+        const sweep = reduced ? 0 : Math.sin(t * 4.8 + zc * 0.25) * 0.65;
+        const pulse = reduced ? 0.88 : 0.78 + 0.22 * Math.cos(t * 13);
+        gateBar(gate.x, gy + barH * sc * 0.22, gate.z, span, barH * sc * 0.46, solid * 0.86, [0.22, 0.16, 0.32], 0.3, 0.22, gate.psi);
+        const sL = onRoad(zc, -1.25 + sweep);
+        const sR = onRoad(zc, 1.25 - sweep);
+        push(sL.x, gy - barH * sc * 0.12, sL.z, 1.85, Math.max(0.10, barH * sc * 0.32), solid * 0.52, 0, [0.98, 0.56, 0.18], 0.08, 0.95 * pulse + cueGlow, sL.psi);
+        push(sR.x, gy - barH * sc * 0.12, sR.z, 1.85, Math.max(0.10, barH * sc * 0.32), solid * 0.52, 0, [0.76, 0.34, 1.0], 0.08, 0.95 * pulse + cueGlow, sR.psi);
       } else {
         gateBar(gate.x, gy, gate.z, span, barH * sc, solid, pal.gate, 0.28, 0.72 + cueGlow, gate.psi);
       }
@@ -5720,6 +5761,33 @@ export function createRenderer(canvas, hooks) {
         push(here.x, 0.44 * sc, here.z, 1.06 * sc, 0.18 * sc, 0.82 * sc, 0, [1.0, 0.80, 0.14], 0.24, 0.52 + cueGlow, yaw);
         push(here.x, 0.92 * sc, here.z, 1.06 * sc, 0.18 * sc, 0.82 * sc, 0, [1.0, 0.80, 0.14], 0.24, 0.52 + cueGlow, yaw);
         push(here.x, 1.42 * sc, here.z, 0.24 * sc, 0.22 * sc, 0.24 * sc, 1, [1.0, 0.18, 0.22], 0.12, 0.96 * pulse, yaw);
+      } else if (look === 7) {
+        // Luminous shock-pillar resonance monolith with orbiting plasma ring & ground danger halo.
+        const t = st.time || 0;
+        const pulse = reduced ? 0.85 : 0.72 + 0.28 * Math.sin(t * 14 + zc * 0.6);
+        const ringY = (0.72 + (reduced ? 0 : Math.sin(t * 5.2 + zc) * 0.26)) * sc;
+        push(here.x, 0.06 * sc, here.z, 1.24 * sc, 0.05 * sc, 1.24 * sc, 3, [0.22, 0.92, 1.0], 0.12, 0.78 + cueGlow, yaw);
+        push(here.x, 0.84 * sc, here.z, 0.66 * sc, 1.56 * sc, 0.66 * sc, 3, [0.16, 0.22, 0.34], 0.28, 0.22 + alert * 0.3, yaw);
+        push(here.x, 0.88 * sc, here.z, 0.34 * sc, 1.42 * sc, 0.34 * sc, 3, [0.28, 0.96, 1.0], 0.08, 0.94 * pulse, yaw);
+        push(here.x, ringY, here.z, 1.12 * sc, 0.12 * sc, 1.12 * sc, 3, [0.96, 0.30, 0.88], 0.08, 0.95 * pulse + cueGlow, yaw + (reduced ? 0 : t * 2.5));
+      } else if (look === 8) {
+        // Telegraphed drop-beacon: pulsing target reticle + crystal core descending smoothly as runner approaches.
+        const t = st.time || 0;
+        const pulse = reduced ? 0.88 : 0.70 + 0.30 * Math.sin(t * 16 + zc);
+        const ahead = Math.max(0, q[1] - pz);
+        const dropT = reduced ? 0 : Math.max(0, Math.min(1, (ahead - 11.0) / 14.0));
+        const lift = dropT * dropT * 2.4 * sc;
+        // Ground target lock reticle
+        push(here.x, 0.05 * sc, here.z, 1.28 * sc, 0.04 * sc, 1.28 * sc, 3, [1.0, 0.26, 0.32], 0.12, 0.88 * pulse + cueGlow, yaw);
+        push(here.x, 0.07 * sc, here.z, 0.66 * sc, 0.05 * sc, 0.66 * sc, 3, [1.0, 0.84, 0.26], 0.10, 0.95 * pulse, yaw);
+        // Vertical lock-on laser beam while descending
+        if (lift > 0.15) {
+          push(here.x, (0.68 + lift * 0.5) * sc, here.z, 0.10 * sc, (1.2 + lift) * sc, 0.10 * sc, 3, [1.0, 0.32, 0.28], 0.08, 0.75 * pulse, yaw);
+        }
+        // Descending prism-anvil core
+        push(here.x, 0.72 * sc + lift, here.z, 0.92 * sc, 1.18 * sc, 0.92 * sc, 0, [0.24, 0.18, 0.28], 0.34, 0.20 + alert * 0.3, yaw + dropT * 0.8);
+        push(here.x, 0.72 * sc + lift, here.z, 1.02 * sc, 0.20 * sc, 1.02 * sc, 0, [1.0, 0.44, 0.18], 0.08, 0.94 * pulse + cueGlow, yaw);
+        push(here.x, 1.38 * sc + lift, here.z, 0.36 * sc, 0.32 * sc, 0.36 * sc, 1, [1.0, 0.86, 0.30], 0.08, 0.98 * pulse, yaw);
       } else {
         const pot = 0.94 * sc;
         push(here.x, 0.52 * sc, here.z, pot, 0.86 * sc, pot, 3, pal.pot, 0.36, 0.46 + cueGlow, yaw);
@@ -5900,6 +5968,18 @@ export function createRenderer(canvas, hooks) {
           // Blazing falling meteor core.
           push(here.x, fy, here.z, 0.44 * sc, 0.44 * sc, 0.44 * sc, 1, [0.36, 0.24, 0.22], 0.55, 0.35, yaw);
           push(here.x, fy, here.z, 0.34 * sc, 0.34 * sc, 0.56 * sc, 1, [1.0, 0.46, 0.12], 0.12, 0.95, yaw);
+        } else if (vis === 7) {
+          // Blazing luminous comet-orb with trailing plasma tail.
+          const tail = onRoad(zc + 0.55, lat);
+          push(here.x, fy, here.z, 0.40 * sc, 0.40 * sc, 0.40 * sc, 1, [0.34, 0.96, 1.0], 0.06, 1.0, yaw);
+          push(here.x, fy, here.z, 0.56 * sc, 0.16 * sc, 0.56 * sc, 3, [1.0, 0.88, 0.32], 0.08, 0.92, yaw + (reduced ? 0 : (st.time || 0) * 6));
+          push(tail.x, fy, tail.z, 0.24 * sc, 0.24 * sc, 0.72 * sc, 1, [0.96, 0.34, 0.92], 0.08, 0.85, tail.psi);
+        } else if (vis === 8) {
+          // Sleek V-wing volt-glider with oscillating electric wingtips.
+          const wingTilt = reduced ? 0 : Math.sin((st.time || 0) * 11 + zc) * 0.14;
+          push(here.x, fy, here.z, 0.30 * sc, 0.16 * sc, 0.64 * sc, 0, [0.16, 0.22, 0.34], 0.24, 0.28, yaw);
+          push(here.x, fy + wingTilt * 0.2, here.z, 1.12 * sc, 0.06 * sc, 0.28 * sc, 0, [0.24, 0.92, 1.0], 0.08, 0.94, yaw);
+          push(here.x, fy + 0.06 * sc, here.z, 0.18 * sc, 0.14 * sc, 0.26 * sc, 1, [1.0, 0.86, 0.28], 0.06, 0.98, yaw);
         } else {
           push(here.x, fy, here.z, 0.64 * sc, 0.06 * sc, 0.22 * sc, 0, [0.94, 0.97, 1], 0.3, 0.18, yaw);
           push(here.x, fy, here.z, 0.16 * sc, 0.08 * sc, 0.48 * sc, 0, [0.45, 0.72, 0.95], 0.28, 0.12, yaw);

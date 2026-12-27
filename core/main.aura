@@ -59,6 +59,7 @@
   (require "lib/fork")
   (boot-note! 18 "正在读规则")
   (require "lib/gen")
+  (require "lib/combo-orch")
 (require "lib/wish-intent")
   (require "lib/live")
   (boot-note! 36 "正在铺路")
@@ -385,9 +386,10 @@
          (now (current-jiffy))
          (items (if (hash? life-st) (life-enrich-public life-st base now) base))
          (life (if (hash? life-st) (life-public-summary life-st now) #f)))
-    (if (hash? life)
-      (hash "op" "motifs" "items" items "lifecycle" life)
-      (hash "op" "motifs" "items" items))))
+    (let ((co (try (combo-orch-snapshot) (catch (e) #f))))
+      (if (hash? life)
+        (hash "op" "motifs" "items" items "lifecycle" life "comboOrch" co)
+        (hash "op" "motifs" "items" items "comboOrch" co)))))
 
 (define (motif-corpus-forms)
   (let ((corpus (if (hash? pain-st) (pain-corpus pain-st) (list))))
@@ -3219,6 +3221,24 @@
             #f))
         #f))))
 
+(define combo-orch-tick-seq 0)
+(define (combo-orch-tick!)
+  (if (or rewind-quiet daily-on (env-on? "LUMEN_SKIP_ARM"))
+    #f
+    (begin
+      (set! combo-orch-tick-seq (+ combo-orch-tick-seq 1))
+      (when (not combo-orch-running)
+        (try (combo-orch-start!) (catch (e) #f)))
+      (when combo-orch-running
+        (let ((got (try (combo-orch-drain!) (catch (e) 0))))
+          (when (> got 0)
+            (set! rules-dirty #t)))
+        (when (or (= combo-orch-tick-seq 16) (= (modulo combo-orch-tick-seq 30) 0))
+          (try (combo-orch-request!
+                 (+ seed next-id combo-orch-tick-seq)
+                 diff-tier speed-now obstacle-bias run-hearts level-streak)
+               (catch (e) #f)))))))
+
 (define (maybe-surge ch)
   (sync-dynamic-diff!)
   (let* ((origin (if (hash? ch) (hash-ref ch "origin" "") ""))
@@ -3230,10 +3250,20 @@
          (target (min cap target0)))
     (set! surge-meter (surge-step surge-meter target))
     (if (and ordinary (rich-due? next-id diff-tier obstacle-bias))
-      (let ((rich (rich-obstacle-chunk diff-tier obstacle-bias rich-variant speed-now)))
+      (let* ((evolved (if (and combo-orch-running (not daily-on))
+                        (try (combo-orch-take! (rules-hash)) (catch (e) #f))
+                        #f))
+             (_ (when combo-orch-running
+                  (try (combo-orch-request!
+                         (+ seed next-id rich-variant 37)
+                         diff-tier speed-now obstacle-bias run-hearts level-streak)
+                       (catch (e) #f))))
+             (rich (if (hash? evolved)
+                     evolved
+                     (rich-obstacle-chunk diff-tier obstacle-bias rich-variant speed-now))))
         (set! rich-variant (+ rich-variant 1))
         (if (and (hash? rich)
-                 (autopilot-clear? (hash-ref rich "pieces") (rules-hash))
+                 (or (hash? evolved) (autopilot-clear? (hash-ref rich "pieces") (rules-hash)))
                  (<= (budget-violation (hash-ref rich "pieces")) 0.0))
           (begin
             (set! surge-last next-id)
@@ -3786,7 +3816,7 @@
         "level" level-n "goal" level-x1 "level0" level-x0
         "phase" wave-phase
         "paintEvo" (paint-round paint-evo) "paintGen" paint-gen
-        "mult" run-mult "biome" biome-now "mood" mood-now "spec" edsl-spec "paint" (edsl-live-paint) "paintBg" paint-bg-now "paintAuto" (if paint-auto? #t #f) "diffTier" diff-tier "diffDynamic" diff-dynamic? "obstacleBias" obstacle-bias
+        "mult" run-mult "biome" biome-now "mood" mood-now "spec" edsl-spec "paint" (edsl-live-paint) "paintBg" paint-bg-now "paintAuto" (if paint-auto? #t #f) "diffTier" diff-tier "diffDynamic" diff-dynamic? "obstacleBias" obstacle-bias "comboOrch" (try (combo-orch-snapshot) (catch (e) #f))
         "biomePin" (if biome-pin #t #f) "wishPin" (if biome-wish-pin #t #f)
         "grade" grade-now
         "dress" dress-now
@@ -4133,6 +4163,7 @@
         #f)
       (set! run-ms (+ run-ms (* PHYS-DT 1000.0)))
         (paint-tick! (* PHYS-DT 1000.0))
+        (combo-orch-tick!)
       (let* ((ev0 (car (cdr (cdr r))))
              (ward (ward-step ward-ready ward-left ev0 PHYS-DT))
              (held (car (cdr (cdr ward)))))
