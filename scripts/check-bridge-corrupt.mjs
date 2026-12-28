@@ -1,7 +1,7 @@
-// A garbled core line (a bad nightly string, an embedded newline) used
-// to be forwarded to the page and ignored, while the bridge's one tick
-// in flight stayed armed forever: the core went idle and the picture
-// froze. The page must be dropped so its reconnect resyncs instead.
+// Issue #222: A garbled core line (invalid JSON, embedded newline, or missing
+// op) must be logged as structured JSON to stderr and discarded without
+// dropping the page connection, while releasing any in-flight tick so the
+// game loop keeps advancing instead of freezing.
 import { spawn } from "node:child_process";
 import net from "node:net";
 import path from "node:path";
@@ -46,7 +46,7 @@ const core = net.createServer((sock) => {
         ticks += 1;
         if (ticks === 2) {
           badSent += 1;
-          sock.write('{"op":"state","x":2,"scene":"(garden\n');
+          sock.write('{"op":"state","x":2,"rng":{0:285959716}}\n');
         } else if (ticks === 4) {
           badSent += 1;
           sock.write(JSON.stringify({ op: "", x: 4 }) + "\n");
@@ -72,8 +72,9 @@ const bridge = spawn(process.execPath, ["bridge/server.mjs"], {
   stdio: ["ignore", "pipe", "pipe"],
 });
 let blog = "";
+let berr = "";
 bridge.stdout.on("data", (c) => { blog += c.toString(); });
-bridge.stderr.on("data", (c) => { blog += c.toString(); });
+bridge.stderr.on("data", (c) => { berr += c.toString(); blog += c.toString(); });
 
 function open() {
   return new Promise((resolve, reject) => {
@@ -107,51 +108,58 @@ function open() {
   });
 }
 
-async function dropped(conn) {
-  let closed = false;
-  conn.ws.onclose = () => { closed = true; };
-  if (conn.ws.readyState === 3) closed = true;
-  for (let i = 0; i < 40 && !closed; i++) await sleep(50);
-  return closed;
-}
-
 let failed = false;
 let a = null;
-let b = null;
-let c = null;
 try {
   for (let i = 0; i < 100 && !blog.includes("Lumen Run"); i++) await sleep(50);
   if (!blog.includes("Lumen Run")) throw new Error("bridge did not start: " + blog);
 
   a = await open();
+  let closed = false;
+  a.ws.onclose = () => { closed = true; };
+
   a.send({ op: "hello", seed: 1 });
   if ((await a.next((m) => m.op === "state")).x !== 0) throw new Error("opening state");
+
   a.send({ op: "tick", dt: 50 });
   if ((await a.next((m) => m.op === "state")).x !== 1) throw new Error("first tick state");
+
+  // Tick 2 triggers invalid JSON line from core; connection must stay open
+  // and tick 3 must advance normally without freezing.
   a.send({ op: "tick", dt: 50 });
-  if (!(await dropped(a))) throw new Error("page stayed open after a garbled core line");
+  await sleep(150);
+  if (closed || a.ws.readyState !== 1) throw new Error("page was dropped on invalid JSON line");
   if (badSent !== 1) throw new Error("garbled line was never sent");
 
-  b = await open();
-  b.send({ op: "resync" });
-  await b.next((m) => m.op === "state");
-  b.send({ op: "tick", dt: 50 });
-  if ((await b.next((m) => m.op === "state")).x !== 3) throw new Error("tick after resync");
-  b.send({ op: "tick", dt: 50 });
-  if (!(await dropped(b))) throw new Error("page stayed open after a line with no op");
+  a.send({ op: "tick", dt: 50 });
+  if ((await a.next((m) => m.op === "state")).x !== 3) throw new Error("tick 3 failed after invalid JSON");
+
+  // Tick 4 triggers missing-op line; connection must stay open and tick 5 succeeds.
+  a.send({ op: "tick", dt: 50 });
+  await sleep(150);
+  if (closed || a.ws.readyState !== 1) throw new Error("page was dropped on missing-op line");
   if (badSent !== 2) throw new Error("op-less line was never sent");
 
-  c = await open();
-  c.send({ op: "resync" });
-  await c.next((m) => m.op === "state");
-  console.log("bridge corrupt-line resync ok");
+  a.send({ op: "tick", dt: 50 });
+  if ((await a.next((m) => m.op === "state")).x !== 5) throw new Error("tick 5 failed after missing-op line");
+
+  const logEntries = berr
+    .split("\n")
+    .map((l) => { try { return JSON.parse(l); } catch { return null; } })
+    .filter((o) => o && o.event === "bridge-bad-core-line");
+  if (logEntries.length !== 2) {
+    throw new Error("expected 2 structured bridge-bad-core-line logs, got " + logEntries.length + ": " + berr);
+  }
+  if (logEntries[0].reason !== "invalid-json" || logEntries[1].reason !== "missing-op") {
+    throw new Error("unexpected log reasons: " + JSON.stringify(logEntries));
+  }
+
+  console.log("bridge corrupt-line resilient drop ok");
 } catch (err) {
   failed = true;
   console.error("FAIL " + err.message);
 } finally {
-  for (const conn of [a, b, c]) {
-    try { conn && conn.ws.close(); } catch { /* closed */ }
-  }
+  try { a && a.ws.close(); } catch { /* closed */ }
   for (const sock of coreSockets) {
     try { sock.destroy(); } catch { /* closed */ }
   }

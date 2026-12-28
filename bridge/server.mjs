@@ -436,15 +436,21 @@ function attachSocket(ws) {
       if (!line.length) continue;
       let msg = null;
       try { msg = JSON.parse(line); } catch { msg = null; }
-      // Every core line is one JSON object with a non-empty op. A
-      // truncated or garbled line (a bad nightly string, a newline inside
-      // a value) has no reply the page can use; the page ignores it, and
-      // if it was the state for the one tick in flight, tickFlight would
-      // stay armed forever and the picture freezes. Drop both sockets
-      // instead: the page reconnects and resyncs the road and state.
+      // Issue #222: Every core line should be one JSON object with a non-empty
+      // op. On a truncated or garbled line (e.g., invalid JSON or missing op),
+      // log a structured error, discard the bad line, and release any in-flight
+      // tick so the page stays connected and ticks keep flowing without freezing.
       if (!msg || typeof msg !== "object" || typeof msg.op !== "string" || !msg.op) {
-        dropBoth(true);
-        return;
+        const preview = line.length > 200 ? line.slice(0, 200) + "..." : line;
+        process.stderr.write(JSON.stringify({
+          event: "bridge-bad-core-line",
+          reason: !msg ? "invalid-json" : "missing-op",
+          bytes: Buffer.byteLength(line, "utf8"),
+          tickFlight,
+          preview,
+        }) + "\n");
+        if (tickFlight) releaseTick();
+        continue;
       }
       if (msg.op === "work-ask") {
         askWorker(line, msg);
