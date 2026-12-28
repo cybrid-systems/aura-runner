@@ -5970,7 +5970,7 @@ export function createRenderer(canvas, hooks) {
           push(here.x, fy, here.z, 0.34 * sc, 0.34 * sc, 0.56 * sc, 1, [1.0, 0.46, 0.12], 0.12, 0.95, yaw);
         } else if (vis === 7) {
           // Blazing luminous comet-orb with trailing plasma tail.
-          const tail = onRoad(zc + 0.55, lat);
+          const tail = onRoad(zc + 0.55, laneX(lane < 0 ? 1 : lane));
           push(here.x, fy, here.z, 0.40 * sc, 0.40 * sc, 0.40 * sc, 1, [0.34, 0.96, 1.0], 0.06, 1.0, yaw);
           push(here.x, fy, here.z, 0.56 * sc, 0.16 * sc, 0.56 * sc, 3, [1.0, 0.88, 0.32], 0.08, 0.92, yaw + (reduced ? 0 : (st.time || 0) * 6));
           push(tail.x, fy, tail.z, 0.24 * sc, 0.24 * sc, 0.72 * sc, 1, [0.96, 0.34, 0.92], 0.08, 0.85, tail.psi);

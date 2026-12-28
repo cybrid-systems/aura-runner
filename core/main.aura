@@ -3294,7 +3294,11 @@
          (target (min cap target0)))
     (set! surge-meter (surge-step surge-meter target))
     (if (and ordinary (rich-due? next-id diff-tier obstacle-bias))
-      (let* ((evolved (if (and (not daily-on) (or combo-orch-running combo-orch-offload (pair? combo-orch-ready)))
+      ; Evolved combos and the generated rich stretch share the rich slots in
+      ; turn, so origin "rich" keeps appearing next to origin "combo-orch".
+      (let* ((evolved (if (and (not daily-on)
+                               (= (modulo rich-variant 2) 0)
+                               (or combo-orch-running combo-orch-offload (pair? combo-orch-ready)))
                         (try (combo-orch-take! (rules-hash)) (catch (e) #f))
                         #f))
              (_ (when (not daily-on)
