@@ -169,6 +169,14 @@ function chunkIds(batch) {
   return batch.filter((m) => m.op === "chunk").map((m) => m.id);
 }
 
+function chunkEnd(batch) {
+  let end = 0;
+  for (const m of batch) {
+    if (m.op === "chunk" && Number.isFinite(m.x1)) end = Math.max(end, m.x1);
+  }
+  return end;
+}
+
 function sawGate(batch) {
   for (const m of batch) {
     if (m.op !== "chunk" || !Array.isArray(m.pieces)) continue;
@@ -220,6 +228,7 @@ await withAura({
       throw new Error("reconnect did not resend chunks " + firstIds + " vs " + secondIds);
     }
     const samples = [];
+    let roadEnd = Math.max(chunkEnd(hello), chunkEnd(again));
     let nextSample = 30000;
     let run = 0;
     let ticks = 0;
@@ -227,19 +236,26 @@ await withAura({
       io2.send({ op: "tick", jump: 0, slide: 0, lane: 0 });
       const batch = await readUntil(io2, (m) => m.op === "state", 40);
       ticks++;
+      roadEnd = Math.max(roadEnd, chunkEnd(batch));
       const state = batch.find((m) => m.op === "state");
       if (!state) throw new Error("missing state");
       run = state.run || 0;
       if (run >= nextSample) {
-        if (!(state.ahead > 0)) throw new Error("empty road at run " + run + " ahead " + state.ahead);
-        samples.push(state.ahead);
+        // Rich and evolved chunks scale their rest grounds with pace, so a
+        // legitimate 40 m window can have no hazard while the road is still
+        // laid far ahead. Check the sent road itself, not hazard density.
+        const roadAhead = roadEnd - Number(state.x || 0);
+        if (!(roadAhead > 40)) {
+          throw new Error("road ran out at run " + run + " x " + state.x + " end " + roadEnd);
+        }
+        samples.push(roadAhead);
         nextSample += 30000;
       }
     }
     if (run < 600000) throw new Error("simulated run only reached " + run);
     if (samples.length < 20) throw new Error("samples " + samples.length + " " + samples.join(","));
     io2.send({ op: "bye" });
-    console.log(`ten minutes ok run ${run} samples ${samples.length} minAhead ${Math.min(...samples)} ticks ${ticks} wall ${Date.now() - t0}ms`);
+    console.log(`ten minutes ok run ${run} samples ${samples.length} minRoadAhead ${Math.min(...samples).toFixed(1)} ticks ${ticks} wall ${Date.now() - t0}ms`);
   } finally {
     sock2.destroy();
   }
