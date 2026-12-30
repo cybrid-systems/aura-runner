@@ -60,6 +60,7 @@
   (boot-note! 18 "正在读规则")
   (require "lib/gen")
   (require "lib/combo-orch")
+  (require "lib/embodied-evo")
   (require "lib/embodied")
 (require "lib/wish-intent")
   (require "lib/live")
@@ -3107,8 +3108,8 @@
                    0))
          (coins (if ready?
                   pieces
-                  (string-pickups pieces b span pressure-now (loot-worth loot-now)
-                                  (coin-chunk-seed seed next-id b) coin-params)))
+                  (string-pickups-embodied pieces b span pressure-now (loot-worth loot-now)
+                                           (coin-chunk-seed seed next-id b) coin-params evo-guide-st)))
          (risked (coin-risk-attach coins b next-id risk-on kids-on
                                    (feel-speed (feel-for b))))
          (placed (begin
@@ -3334,6 +3335,43 @@
           (set! surge-clean (+ surge-clean 1))
           ch)))))
 
+; Embodied coin & obstacle evolution state (chunk-generation time ONLY; zero per-tick calls).
+(define evo-guide-st #f)
+(define evo-guide-seen-coins 0)
+(define evo-guide-seen-bumps 0)
+(define evo-guide-seen-nears 0)
+(define evo-guide-last-kind "hurdle")
+
+(define (evo-guide-reset!)
+  (set! evo-guide-seen-coins 0)
+  (set! evo-guide-seen-bumps 0)
+  (set! evo-guide-seen-nears 0)
+  (set! evo-guide-last-kind "hurdle")
+  (set! evo-guide-st (try (embodied-evo-make (monotonic-ms)) (catch (e) #f))))
+
+(define (evo-guide-sync!)
+  (if (not (embodied-evo-available?))
+    #f
+    (begin
+      (if (not (hash? evo-guide-st)) (evo-guide-reset!) #f)
+      (let* ((now (monotonic-ms))
+             (dc (max 0 (- level-coins evo-guide-seen-coins)))
+             (db (max 0 (- level-bumps evo-guide-seen-bumps)))
+             (dn (max 0 (- level-near evo-guide-seen-nears)))
+             (st0 evo-guide-st)
+             (st1 (if (> dc 0) (embodied-evo-note-coin st0 1 "flat" #t now) st0))
+             (st2 (if (> db 0)
+                    (embodied-evo-note-obstacle st1 evo-guide-last-kind "crash" now)
+                    (if (> dn 0)
+                      (embodied-evo-note-obstacle st1 evo-guide-last-kind "near" now)
+                      (embodied-evo-note-obstacle st1 evo-guide-last-kind "clean" now))))
+             (st3 (embodied-evo-step st2 now)))
+        (set! evo-guide-seen-coins level-coins)
+        (set! evo-guide-seen-bumps level-bumps)
+        (set! evo-guide-seen-nears level-near)
+        (set! evo-guide-st st3)
+        st3))))
+
 (define (make-next-chunk)
   (dress-chunk (maybe-surge (make-next-chunk-base))))
 
@@ -3352,9 +3390,11 @@
         (if (hash? learned)
           learned
           (let ((ch (chunk-or-fallback
-                      (course-chunk wave-on seed next-id band speed-now
-                                    level-n level-bumps level-near level-overtakes
-                                    level-streak)
+                      (begin
+                        (try (evo-guide-sync!) (catch (e) #f))
+                        (course-chunk-embodied wave-on seed next-id band speed-now
+                                               level-n level-bumps level-near level-overtakes
+                                               level-streak evo-guide-st))
                       speed-now)))
             (if ch
               ch
@@ -10440,6 +10480,8 @@
          (catch (e) #f))
     (wave-sync! msg)
     (risk-sync! msg)
+    (try (evo-guide-reset!) (catch (e) #f))
+    (try (evo-guide-reset!) (catch (e) #f))
     (try (embodied-live-reset! (monotonic-ms)) (catch (e) #f))
     (try (if (hash? edsl-spec) #f (sky-advance! #f)) (catch (e) #f))
     (send-welcome! c)
@@ -12205,6 +12247,10 @@
                      "available" (embodied-available?)
                      "snapshot" (embodied-live-snapshot)
                      "mermaid" (embodied-live-mermaid))))
+      ((string=? op "embodied-evo-stats")
+       (send c (hash "op" "embodied-evo-stats"
+                     "available" (embodied-evo-available?)
+                     "snapshot" (embodied-evo-snapshot evo-guide-st))))
       ((string=? op "save-biome") (begin (persist-biomes! #t) (flush-notes! c)))
       ((string=? op "hello") (on-hello c msg))
       ((string=? op "restart") (on-restart c msg))

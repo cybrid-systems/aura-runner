@@ -520,3 +520,47 @@
          (lineage (hash-ref genome "lineage" "seed"))
          (evo-bonus (if (or (string=? lineage "crossover") (string=? lineage "mutate")) 0.45 0.0)))
     (+ variety-pts rhythm-pts fair-pts novel-pts bias-pts evo-bonus)))
+
+; Embodied safety-envelope & temporal-lead gate wrapping combo-fast-gate.
+(define (combo-embodied-gate genome speed rules evo-state)
+  (let ((fast (combo-fast-gate genome speed rules)))
+    (if (or (not (and (hash? fast) (hash-ref fast "ok" #f)))
+            (not (embodied-evo-available?))
+            (not (hash? evo-state))
+            (not (hash-ref evo-state "available" #f)))
+      fast
+      (let* ((min-lead (hash-ref evo-state "min-lead-s" 0.50))
+             (chk (embodied-evo-check-stretch (hash-ref fast "pieces" (list)) speed min-lead)))
+        (if (hash-ref chk "safe" #f)
+          (hash-set fast "embodied-min-gap-s" (hash-ref chk "min-gap-s" 0.50))
+          (hash "ok" #f "reason" (string-append "embodied-" (hash-ref chk "reason" "unsafe"))
+                "margin" (hash-ref fast "margin" 0.0)))))))
+
+; Embodied kid-friendly combo mutation: avoids obstacle kinds the player keeps crashing on
+; and widens pad spacing when easing off.
+(define (combo-mutate-embodied genome s tier bias evo-state)
+  (let ((mut (combo-mutate genome s tier bias)))
+    (if (or (not (hash? mut))
+            (not (embodied-evo-available?))
+            (not (hash? evo-state))
+            (not (hash-ref evo-state "available" #f)))
+      mut
+      (let* ((avoid (hash-ref evo-state "avoid-kinds" (list)))
+             (sp-scale (hash-ref evo-state "spacing-scale" 1.0))
+             (pad0 (hash-ref mut "pad" (combo-pad-for tier)))
+             (pad1 (if (> sp-scale 1.01) (min 12.0 (* pad0 sp-scale)) pad0))
+             (beats0 (hash-ref mut "beats" (list)))
+             (beats1 (let loop ((bs beats0) (acc (list)))
+                       (if (null? bs)
+                         (reverse acc)
+                         (let* ((b (car bs))
+                                (tag (if (and (pair? b) (string? (car b))) (car b) "")))
+                           (cond
+                             ((and (string=? tag "flyer") (member "flyer" avoid))
+                              (loop (cdr bs) (cons (list "gate" "prism-arch") acc)))
+                             ((and (string=? tag "gap") (member "gap" avoid))
+                              (loop (cdr bs) (cons (list "hurdle" "plasma-arc" -1.0) acc)))
+                             ((and (string=? tag "hurdle") (member "hurdle" avoid))
+                              (loop (cdr bs) (cons (list "gate" "prism-arch") acc)))
+                             (else (loop (cdr bs) (cons b acc)))))))))
+        (hash-set (hash-set mut "pad" pad1) "beats" beats1)))))

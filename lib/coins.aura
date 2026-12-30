@@ -14,6 +14,7 @@
 ; shape "" is the blank: the weights still pick, and arc 0.34 still
 ; lifts by 0. A kept zig, switch, or stagger is what the placer follows.
 (require "lib/phys")
+(require "lib/embodied-evo")
 (require "std/random" all:)
 (require "std/math" all:)
 
@@ -1481,3 +1482,22 @@
     (if (null? ps)
       n
       (loop (cdr ps) (if (coin-risk? (car ps)) (+ n 1) n)))))
+
+; Embodied safe-path guide coin layout (chunk-generation time only).
+; Uses std/spatial safety envelopes + std/temporal-guard reaction lead,
+; validated against coin-spot-ok? so every existing review/reachability gate holds.
+; Gracefully falls back to coin-lay when embodied stdlib is unavailable or evo-state is #f.
+(define (coin-lay-embodied pieces pace span step cap params seed evo-state)
+  (if (or (not (pair? pieces)) (not (number? span)) (<= span 1.0))
+    pieces
+    (if (or (not (embodied-evo-available?)) (not (hash? evo-state)) (not (hash-ref evo-state "available" #f)))
+      (coin-lay pieces pace span step cap params seed)
+      (let* ((hazards (coin-drop pieces))
+             (sp (if (and (number? pace) (> pace 0.1)) pace 8.0))
+             (table (coin-reach-table hazards span sp))
+             (spot-fn (lambda (x lane y) (coin-spot-ok? hazards sp table x lane y "line")))
+             (res (embodied-evo-guide-coins hazards sp span evo-state spot-fn))
+             (guide (hash-ref res "coins" (list))))
+        (if (>= (length guide) 2)
+          (append hazards guide)
+          (coin-place pieces hazards sp span step cap params seed table))))))

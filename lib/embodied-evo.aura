@@ -1,0 +1,905 @@
+; Embodied coin & obstacle evolution for aura-runner.
+; Uses Aura v0.3.17 embodied stdlib ONLY at chunk/segment generation time
+; (never on the 60 Hz player tick hot path):
+;   - std/spatial        (3D AABB safety envelopes + capsule corridor checks)
+;   - std/temporal-guard (kid-friendly reaction lead guard >= 0.50 s)
+;   - std/world-state    (timestamped, decaying per-lane/shape/obstacle stats)
+;   - std/reasoner       (symbolic coin & obstacle adaptation + explanations)
+;
+; Gracefully degrades when run on an Aura binary older than v0.3.17
+; (embodied-evo-available? returns #f).
+
+(require "lib/phys")
+
+(define embodied-evo-stdlib-loaded
+  (try
+    (begin
+      (require "std/world-state" all:)
+      (require "std/reasoner" all:)
+      (require "std/spatial" all:)
+      (require "std/temporal-guard" all:)
+      #t)
+    (catch (e) #f)))
+
+(define (embodied-evo-available?) embodied-evo-stdlib-loaded)
+
+; Constants matching lib/phys.aura geometry (LANE-W = 1.8).
+(define EVO-LANE-W 1.8)
+(define EVO-KID-LEAD-S 0.50)
+(define EVO-EASE-LEAD-S 0.62)
+(define EVO-FACT-TTL-MS 45000)
+(define EVO-DECAY-HALF-MS 20000.0)
+(define EVO-COIN-Y-FLAT 0.58)
+(define EVO-COIN-Y-SLIDE 0.45)
+(define EVO-COIN-Y-ARC-HI 1.24)
+(define EVO-COIN-Y-ARC-LO 1.02)
+(define EVO-COIN-STEP-M 1.35)
+
+(define (evo-lane-z lane)
+  (* (- (exact->inexact lane) 1.0) EVO-LANE-W))
+
+(define (evo-clamp x lo hi)
+  (cond ((< x lo) lo) ((> x hi) hi) (else x)))
+
+(define (evo-num v d)
+  (if (number? v) (exact->inexact v) d))
+
+(define (evo-kind-name k)
+  (cond
+    ((= k 2.0) "gap")
+    ((= k 3.0) "hurdle")
+    ((= k 4.0) "gate")
+    ((= k 7.0) "block")
+    ((= k 8.0) "flyer")
+    ((= k 9.0) "popper")
+    ((= k 10.0) "rival")
+    (else "none")))
+
+(define (evo-kind-zh name)
+  (cond
+    ((string=? name "hurdle") "栏架")
+    ((string=? name "gap") "断崖")
+    ((string=? name "gate") "低门")
+    ((string=? name "block") "箱子")
+    ((string=? name "flyer") "飞行物")
+    ((string=? name "popper") "弹跳球")
+    ((string=? name "rival") "对手")
+    (else name)))
+
+(define (evo-shape-zh name)
+  (cond
+    ((string=? name "high-arc") "高弧线")
+    ((string=? name "low-slide") "低滑铲线")
+    ((string=? name "flat") "平铺引导线")
+    ((string=? name "switch") "变道引导线")
+    (else name)))
+
+(define (evo-hazard? k)
+  (or (= k 2.0) (= k 3.0) (= k 4.0) (= k 7.0) (= k 8.0) (= k 9.0) (= k 10.0)))
+
+; ============================================================================
+; 1. Spatial Safety Envelopes (std/spatial)
+; ============================================================================
+
+(define (evo-track-corridor)
+  (sp:aabb (sp:vec3 -1000000.0 -0.5 -2.7)
+           (sp:vec3 1000000.0 5.0 2.7)))
+
+; Build a 3D keep-out AABB for one hazard piece in (x, y, z) world coordinates.
+; Gate (k=4) is an overhead bar so y0 sits above slide height (0.45 m).
+; Gap (k=2) and Hurdle (k=3) block the ground so y1 forces a jump arc.
+; Block (k=7), Flyer (k=8), Popper (k=9), Rival (k=10) block their lane.
+(define (evo-hazard-envelope q)
+  (let* ((k (piece-k q))
+         (x (piece-x q))
+         (w (max 0.35 (piece-w q)))
+         (h (max 0.30 (piece-h q)))
+         (y (piece-y q))
+         (lane (piece-lane q))
+         (x0 (- x 0.22))
+         (x1 (+ x w 0.22))
+         (z0 (if (< lane -0.5) -2.7 (- (evo-lane-z lane) 0.72)))
+         (z1 (if (< lane -0.5) 2.7 (+ (evo-lane-z lane) 0.72))))
+    (cond
+      ((= k 2.0) (sp:aabb (sp:vec3 x0 -1.0 z0) (sp:vec3 x1 0.85 z1)))
+      ((= k 3.0) (sp:aabb (sp:vec3 x0 0.0 z0) (sp:vec3 x1 (+ y h 0.16) z1)))
+      ((= k 4.0) (sp:aabb (sp:vec3 x0 (max 0.56 (- y 0.06)) z0) (sp:vec3 x1 (+ y h 1.6) z1)))
+      ((= k 7.0) (sp:aabb (sp:vec3 x0 0.0 z0) (sp:vec3 x1 (+ y h 0.35) z1)))
+      ((= k 8.0) (sp:aabb (sp:vec3 (- x 0.35) (max 0.0 (- y 0.10)) z0)
+                          (sp:vec3 (+ x w 0.35) (+ y h 0.25) z1)))
+      ((or (= k 9.0) (= k 10.0))
+       (sp:aabb (sp:vec3 (- x 0.30) 0.0 z0) (sp:vec3 (+ x w 0.30) 1.45 z1)))
+      (else #f))))
+
+(define (evo-build-envelopes pieces)
+  (if (not embodied-evo-stdlib-loaded)
+    (list)
+    (let loop ((ps pieces) (acc (list)))
+      (if (or (null? ps) (not (pair? ps)))
+        (reverse acc)
+        (let* ((q (car ps))
+               (env (if (evo-hazard? (piece-k q)) (evo-hazard-envelope q) #f)))
+          (loop (cdr ps) (if env (cons env acc) acc)))))))
+
+(define (evo-point-safe? corridor envelopes x y lane)
+  (if (not embodied-evo-stdlib-loaded)
+    #t
+    (let ((pt (sp:vec3 x y (evo-lane-z lane))))
+      (if (not (sp:inside? corridor pt))
+        #f
+        (let loop ((es envelopes))
+          (if (null? es)
+            #t
+            (if (sp:keep-out? (car es) pt)
+              #f
+              (loop (cdr es)))))))))
+
+(define (evo-segment-safe? envelopes x0 y0 l0 x1 y1 l1)
+  (if (not embodied-evo-stdlib-loaded)
+    #t
+    (let ((cap (sp:capsule (sp:vec3 x0 y0 (evo-lane-z l0))
+                           (sp:vec3 x1 y1 (evo-lane-z l1))
+                           0.12)))
+      (let loop ((es envelopes))
+        (if (null? es)
+          #t
+          (if (sp:intersects? cap (car es))
+            #f
+            (loop (cdr es))))))))
+
+; Sort hazards by x ascending (small list per chunk, insertion sort is O(n) nearly-sorted).
+(define (evo-insert-hazard q xs)
+  (if (null? xs)
+    (list q)
+    (if (< (piece-x q) (piece-x (car xs)))
+      (cons q xs)
+      (cons (car xs) (evo-insert-hazard q (cdr xs))))))
+
+(define (evo-sorted-hazards pieces)
+  (let loop ((ps pieces) (acc (list)))
+    (if (or (null? ps) (not (pair? ps)))
+      acc
+      (let ((q (car ps)))
+        (loop (cdr ps)
+              (if (evo-hazard? (piece-k q))
+                (evo-insert-hazard q acc)
+                acc))))))
+
+; ============================================================================
+; 2. Temporal Guard Reaction Lead Verification (std/temporal-guard)
+; ============================================================================
+
+; Check whether a spatial gap dx at speed pace satisfies the temporal reaction lead
+; (>= min-lead-s seconds) using std/temporal-guard clock + freshness check.
+(define (evo-lead-ok? dx pace min-lead-s)
+  (let* ((sp (max 1.0 (evo-num pace 10.0)))
+         (lead-ms (floor (* (/ (max 0.0 (evo-num dx 0.0)) sp) 1000.0)))
+         (need-ms (floor (* (evo-num min-lead-s EVO-KID-LEAD-S) 1000.0))))
+    (if (not embodied-evo-stdlib-loaded)
+      (>= lead-ms need-ms)
+      ; Use tg:make-clock & tg:fresh-within?: if we set clock to need-ms and
+      ; timestamp to (need-ms - lead-ms), age = lead-ms.
+      ; We want lead-ms >= need-ms, i.e., NOT fresh-within (need-ms - 1).
+      (let ((clk (tg:make-clock lead-ms)))
+        (not (tg:fresh-within? 0 (max 0 (- need-ms 1)) clk))))))
+
+; ============================================================================
+; 3. World-State & Reasoner Setup (std/world-state + std/reasoner)
+; ============================================================================
+
+(define (evo-ws-set! ws entity pred val now-ms)
+  (let ((cur (ws:value ws entity pred)))
+    (if (equal? cur val)
+      ws
+      (let* ((old (ws:values ws entity pred))
+             (ws1 (let loop ((vs old) (w ws))
+                    (if (null? vs)
+                      w
+                      (loop (cdr vs) (ws:retract! w entity pred (car vs) (hash "now" now-ms)))))))
+        (ws:assert! ws1 entity pred val
+                    (hash "now" now-ms "ttl-ms" EVO-FACT-TTL-MS "confidence" 1.0 "source" "embodied-evo"))))))
+
+(define (evo-make-coin-reasoner)
+  (let* ((r0 (reasoner:make (hash "max-steps" 32)))
+         (r1 (reasoner:rule! r0 "r-coin-lower-arc"
+               (hash "when" (list (list "shape:high-arc" "miss-level" "high"))
+                     "then" (list "coin-evo" "action" "lower-arc")
+                     "priority" 30)))
+         (r2 (reasoner:rule! r1 "r-coin-simplify-lane"
+               (hash "when" (list (list "shape:switch" "miss-level" "high"))
+                     "then" (list "coin-evo" "action" "simplify-lane")
+                     "priority" 25)))
+         (r3 (reasoner:rule! r2 "r-coin-guide-lane-0"
+               (hash "when" (list (list "lane:0" "pickup-level" "low"))
+                     "then" (list "coin-evo" "prefer-lane" "0")
+                     "priority" 20)))
+         (r4 (reasoner:rule! r3 "r-coin-guide-lane-1"
+               (hash "when" (list (list "lane:1" "pickup-level" "low"))
+                     "then" (list "coin-evo" "prefer-lane" "1")
+                     "priority" 21)))
+         (r5 (reasoner:rule! r4 "r-coin-guide-lane-2"
+               (hash "when" (list (list "lane:2" "pickup-level" "low"))
+                     "then" (list "coin-evo" "prefer-lane" "2")
+                     "priority" 20)))
+         (r6 (reasoner:rule! r5 "r-coin-enrich"
+               (hash "when" (list (list "player" "coin-mastery" "high")
+                                  (list 'not (list "shape:high-arc" "miss-level" "high")))
+                     "then" (list "coin-evo" "action" "enrich-arc")
+                     "priority" 12)))
+         (r7 (reasoner:rule! r6 "r-coin-steady"
+               (hash "when" (list (list "player" "coin-mastery" "normal")
+                                  (list 'not (list "shape:high-arc" "miss-level" "high"))
+                                  (list 'not (list "shape:switch" "miss-level" "high")))
+                     "then" (list "coin-evo" "action" "steady")
+                     "priority" 5))))
+    r7))
+
+(define (evo-make-obs-reasoner)
+  (let* ((r0 (reasoner:make (hash "max-steps" 32)))
+         (r1 (reasoner:rule! r0 "r-obs-ease-off"
+               (hash "when" (list (list "player" "crash-pressure" "high"))
+                     "then" (list "obs-evo" "action" "ease-off")
+                     "priority" 35)))
+         (r2 (reasoner:rule! r1 "r-obs-avoid-hurdle"
+               (hash "when" (list (list "obs:hurdle" "crash-level" "high"))
+                     "then" (list "obs-evo" "avoid-kind" "hurdle")
+                     "priority" 30)))
+         (r3 (reasoner:rule! r2 "r-obs-avoid-gap"
+               (hash "when" (list (list "obs:gap" "crash-level" "high"))
+                     "then" (list "obs-evo" "avoid-kind" "gap")
+                     "priority" 30)))
+         (r4 (reasoner:rule! r3 "r-obs-avoid-gate"
+               (hash "when" (list (list "obs:gate" "crash-level" "high"))
+                     "then" (list "obs-evo" "avoid-kind" "gate")
+                     "priority" 30)))
+         (r5 (reasoner:rule! r4 "r-obs-avoid-block"
+               (hash "when" (list (list "obs:block" "crash-level" "high"))
+                     "then" (list "obs-evo" "avoid-kind" "block")
+                     "priority" 30)))
+         (r6 (reasoner:rule! r5 "r-obs-avoid-flyer"
+               (hash "when" (list (list "obs:flyer" "crash-level" "high"))
+                     "then" (list "obs-evo" "avoid-kind" "flyer")
+                     "priority" 30)))
+         (r7 (reasoner:rule! r6 "r-obs-avoid-rival"
+               (hash "when" (list (list "obs:rival" "crash-level" "high"))
+                     "then" (list "obs-evo" "avoid-kind" "rival")
+                     "priority" 30)))
+         (r8 (reasoner:rule! r7 "r-obs-widen-nearmiss"
+               (hash "when" (list (list "player" "near-miss-pressure" "high")
+                                  (list 'not (list "player" "crash-pressure" "high")))
+                     "then" (list "obs-evo" "action" "widen-spacing")
+                     "priority" 22)))
+         (r9 (reasoner:rule! r8 "r-obs-ramp-gentle"
+               (hash "when" (list (list "player" "clean-streak" "high")
+                                  (list 'not (list "player" "crash-pressure" "high")))
+                     "then" (list "obs-evo" "action" "ramp-gentle")
+                     "priority" 15)))
+         (r10 (reasoner:rule! r9 "r-obs-steady"
+                (hash "when" (list (list "player" "crash-pressure" "low")
+                                   (list 'not (list "player" "clean-streak" "high"))
+                                   (list 'not (list "player" "near-miss-pressure" "high")))
+                      "then" (list "obs-evo" "action" "steady")
+                      "priority" 5))))
+    r10))
+
+(define (embodied-evo-make . rest)
+  (let ((now-ms (if (and (pair? rest) (number? (car rest))) (car rest) 0)))
+    (if (not embodied-evo-stdlib-loaded)
+      (hash "available" #f "now" now-ms
+            "coin-action" "steady" "obs-action" "steady"
+            "avoid-kinds" (list) "prefer-lane" -1
+            "arc-scale" 1.0 "spacing-scale" 1.0
+            "coin-why" "" "obs-why" "")
+      (hash "available" #t
+            "now" now-ms
+            "ws" (ws:make)
+            "coin-rs" (evo-make-coin-reasoner)
+            "obs-rs" (evo-make-obs-reasoner)
+            "corridor" (evo-track-corridor)
+            ; Decaying observation logs: (ts lane/shape/kind hit? weight)
+            "coin-log" (list)
+            "obs-log" (list)
+            "clean-stretches" 0
+            "recent-crashes" 0
+            "recent-nears" 0
+            ; Derived evolution knobs
+            "coin-action" "steady"
+            "obs-action" "steady"
+            "avoid-kinds" (list)
+            "prefer-lane" -1
+            "arc-scale" 1.0
+            "spacing-scale" 1.0
+            "min-lead-s" EVO-KID-LEAD-S
+            "coin-why" "金币沿安全路径引导"
+            "obs-why" "障碍物保持均衡节奏"
+            "coin-rule" ""
+            "obs-rule" ""
+            "coin-trace" #f
+            "obs-trace" #f
+            "steps" 0))))
+
+; Prune log entries older than EVO-FACT-TTL-MS and compute time-decayed stats.
+(define (evo-prune-log xs now-ms)
+  (let loop ((ys xs) (acc (list)))
+    (if (null? ys)
+      (reverse acc)
+      (let* ((row (car ys))
+             (ts (car row)))
+        (if (<= (- now-ms ts) EVO-FACT-TTL-MS)
+          (loop (cdr ys) (cons row acc))
+          (loop (cdr ys) acc))))))
+
+; Decay factor in (0, 1] based on age.
+(define (evo-decay-weight age-ms)
+  (let ((a (max 0.0 (exact->inexact age-ms))))
+    (/ 1.0 (+ 1.0 (/ a EVO-DECAY-HALF-MS)))))
+
+; Record one coin observation (picked? = #t for pickup, #f for miss).
+; Pure functional update returning new evo-state (call at chunk/level boundary).
+(define (embodied-evo-note-coin st lane shape picked? now-ms)
+  (if (not (hash? st))
+    st
+    (let* ((log0 (evo-prune-log (hash-ref st "coin-log" (list)) now-ms))
+           (entry (list now-ms (floor (evo-num lane 1.0))
+                        (if (string? shape) shape "flat")
+                        (if picked? 1 0)))
+           (log1 (cons entry (if (> (length log0) 80) (take log0 80) log0))))
+      (hash-set st "coin-log" log1))))
+
+; Record one obstacle outcome: outcome is "crash", "near", or "clean".
+(define (embodied-evo-note-obstacle st kind-name outcome now-ms)
+  (if (not (hash? st))
+    st
+    (let* ((log0 (evo-prune-log (hash-ref st "obs-log" (list)) now-ms))
+           (kn (if (string? kind-name) kind-name "hurdle"))
+           (oc (if (string? outcome) outcome "clean"))
+           (entry (list now-ms kn oc))
+           (log1 (cons entry (if (> (length log0) 60) (take log0 60) log0)))
+           (clean0 (hash-ref st "clean-stretches" 0))
+           (clean1 (cond
+                     ((string=? oc "crash") 0)
+                     ((string=? oc "clean") (+ clean0 1))
+                     (else clean0))))
+      (hash-set (hash-set st "obs-log" log1) "clean-stretches" clean1))))
+
+; Helper: summarize coin log for a given shape -> (picked-count total-count decayed-rate)
+(define (evo-shape-stats log shape now-ms)
+  (let loop ((xs log) (got 0) (tot 0) (w-got 0.0) (w-tot 0.0))
+    (if (null? xs)
+      (list got tot (if (> w-tot 0.001) (/ w-got w-tot) 1.0))
+      (let* ((row (car xs))
+             (ts (car row))
+             (sh (caddr row))
+             (hit (cadddr row)))
+        (if (string=? sh shape)
+          (let ((w (evo-decay-weight (- now-ms ts))))
+            (loop (cdr xs) (+ got hit) (+ tot 1)
+                  (+ w-got (if (= hit 1) w 0.0)) (+ w-tot w)))
+          (loop (cdr xs) got tot w-got w-tot))))))
+
+; Helper: summarize coin log for a given lane (0, 1, 2) -> (picked total decayed-rate)
+(define (evo-lane-stats log lane now-ms)
+  (let loop ((xs log) (got 0) (tot 0) (w-got 0.0) (w-tot 0.0))
+    (if (null? xs)
+      (list got tot (if (> w-tot 0.001) (/ w-got w-tot) 1.0))
+      (let* ((row (car xs))
+             (ts (car row))
+             (ln (cadr row))
+             (hit (cadddr row)))
+        (if (= ln lane)
+          (let ((w (evo-decay-weight (- now-ms ts))))
+            (loop (cdr xs) (+ got hit) (+ tot 1)
+                  (+ w-got (if (= hit 1) w 0.0)) (+ w-tot w)))
+          (loop (cdr xs) got tot w-got w-tot))))))
+
+; Helper: summarize overall coin pickup rate -> (picked total decayed-rate)
+(define (evo-coin-overall log now-ms)
+  (let loop ((xs log) (got 0) (tot 0) (w-got 0.0) (w-tot 0.0))
+    (if (null? xs)
+      (list got tot (if (> w-tot 0.001) (/ w-got w-tot) 0.5))
+      (let* ((row (car xs))
+             (ts (car row))
+             (hit (cadddr row))
+             (w (evo-decay-weight (- now-ms ts))))
+        (loop (cdr xs) (+ got hit) (+ tot 1)
+              (+ w-got (if (= hit 1) w 0.0)) (+ w-tot w))))))
+
+; Helper: summarize obstacle log for a kind -> (crashes nears cleans decayed-crashes)
+(define (evo-obs-kind-stats log kind now-ms)
+  (let loop ((xs log) (cr 0) (nr 0) (cl 0) (w-cr 0.0))
+    (if (null? xs)
+      (list cr nr cl w-cr)
+      (let* ((row (car xs))
+             (ts (car row))
+             (kn (cadr row))
+             (oc (caddr row)))
+        (if (string=? kn kind)
+          (let ((w (evo-decay-weight (- now-ms ts))))
+            (loop (cdr xs)
+                  (if (string=? oc "crash") (+ cr 1) cr)
+                  (if (string=? oc "near") (+ nr 1) nr)
+                  (if (string=? oc "clean") (+ cl 1) cl)
+                  (if (string=? oc "crash") (+ w-cr w) w-cr)))
+          (loop (cdr xs) cr nr cl w-cr))))))
+
+(define (evo-obs-totals log now-ms)
+  (let loop ((xs log) (cr 0) (nr 0) (w-cr 0.0) (w-nr 0.0))
+    (if (null? xs)
+      (list cr nr w-cr w-nr)
+      (let* ((row (car xs))
+             (ts (car row))
+             (oc (caddr row))
+             (w (evo-decay-weight (- now-ms ts))))
+        (loop (cdr xs)
+              (if (string=? oc "crash") (+ cr 1) cr)
+              (if (string=? oc "near") (+ nr 1) nr)
+              (if (string=? oc "crash") (+ w-cr w) w-cr)
+              (if (string=? oc "near") (+ w-nr w) w-nr))))))
+
+(define (evo-explain-rule trace)
+  (if (and (hash? trace) (string? (hash-ref trace "rule" #f)))
+    (hash-ref trace "rule" "")
+    ""))
+
+(define (evo-int->str n)
+  (number->string (floor (evo-num n 0.0))))
+
+; Run one embodied reasoning step (ONLY called at chunk generation / level end!).
+; Updates std/world-state with time-decayed facts, expires stale facts, derives
+; coin & obstacle adaptations via std/reasoner, and extracts reasoner:explain traces.
+(define (embodied-evo-step st now-ms)
+  (if (or (not embodied-evo-stdlib-loaded)
+          (not (hash? st))
+          (not (hash-ref st "available" #f)))
+    st
+    (let* ((coin-log (evo-prune-log (hash-ref st "coin-log" (list)) now-ms))
+           (obs-log (evo-prune-log (hash-ref st "obs-log" (list)) now-ms))
+           (last-exp (hash-ref st "last-exp" 0))
+           (ws0 (if (>= (- now-ms last-exp) 5000)
+                  (ws:expire! (hash-ref st "ws") now-ms)
+                  (hash-ref st "ws")))
+           ; Coin stats
+           (ha (evo-shape-stats coin-log "high-arc" now-ms))
+           (sw (evo-shape-stats coin-log "switch" now-ms))
+           (l0 (evo-lane-stats coin-log 0 now-ms))
+           (l1 (evo-lane-stats coin-log 1 now-ms))
+           (l2 (evo-lane-stats coin-log 2 now-ms))
+           (ov (evo-coin-overall coin-log now-ms))
+           (ha-high-miss? (and (>= (cadr ha) 3) (<= (caddr ha) 0.45)))
+           (sw-high-miss? (and (>= (cadr sw) 3) (<= (caddr sw) 0.45)))
+           (l0-low? (and (>= (cadr l0) 3) (<= (caddr l0) 0.40)))
+           (l1-low? (and (>= (cadr l1) 3) (<= (caddr l1) 0.40)))
+           (l2-low? (and (>= (cadr l2) 3) (<= (caddr l2) 0.40)))
+           (mastery (cond
+                      ((and (>= (cadr ov) 6) (>= (caddr ov) 0.78)) "high")
+                      (else "normal")))
+           ; Assert coin facts into world-state
+           (ws1 (evo-ws-set! ws0 "shape:high-arc" "miss-level" (if ha-high-miss? "high" "low") now-ms))
+           (ws2 (evo-ws-set! ws1 "shape:switch" "miss-level" (if sw-high-miss? "high" "low") now-ms))
+           (ws3 (evo-ws-set! ws2 "lane:0" "pickup-level" (if l0-low? "low" "ok") now-ms))
+           (ws4 (evo-ws-set! ws3 "lane:1" "pickup-level" (if l1-low? "low" "ok") now-ms))
+           (ws5 (evo-ws-set! ws4 "lane:2" "pickup-level" (if l2-low? "low" "ok") now-ms))
+           (ws6 (evo-ws-set! ws5 "player" "coin-mastery" mastery now-ms))
+           ; Obstacle stats
+           (otot (evo-obs-totals obs-log now-ms))
+           (tot-cr (car otot))
+           (tot-nr (cadr otot))
+           (w-cr (caddr otot))
+           (w-nr (cadddr otot))
+           (clean-st (hash-ref st "clean-stretches" 0))
+           (crash-press (if (or (>= tot-cr 2) (>= w-cr 1.4)) "high" "low"))
+           (near-press (if (or (>= tot-nr 3) (>= w-nr 2.2)) "high" "low"))
+           (clean-hi (if (>= clean-st 3) "high" "low"))
+           (ws7 (evo-ws-set! ws6 "player" "crash-pressure" crash-press now-ms))
+           (ws8 (evo-ws-set! ws7 "player" "near-miss-pressure" near-press now-ms))
+           (ws9 (evo-ws-set! ws8 "player" "clean-streak" clean-hi now-ms))
+           ; Per-kind obstacle crash facts
+           (kinds (list "hurdle" "gap" "gate" "block" "flyer" "rival"))
+           (ws10 (let loop ((ks kinds) (w ws9))
+                   (if (null? ks)
+                     w
+                     (let* ((kn (car ks))
+                            (ks-st (evo-obs-kind-stats obs-log kn now-ms))
+                            (hi? (or (>= (car ks-st) 2) (>= (cadddr ks-st) 1.35))))
+                       (loop (cdr ks)
+                             (evo-ws-set! w (string-append "obs:" kn)
+                                          "crash-level" (if hi? "high" "low") now-ms))))))
+           ; Derive coin & obstacle adaptations via std/reasoner
+           (coin-rs (hash-ref st "coin-rs"))
+           (obs-rs (hash-ref st "obs-rs"))
+           (dirty? (or (= (hash-ref st "steps" 0) 0)
+                      (not (equal? ws10 (hash-ref st "ws")))))
+           (c-res (if dirty? (reasoner:derive coin-rs ws10 (hash "now" now-ms)) #f))
+           (ws-c (if dirty? (hash-ref c-res "world") #f))
+           (c-rs1 (if dirty? (hash-ref c-res "reasoner") coin-rs))
+           (c-acts (if dirty? (ws:values ws-c "coin-evo" "action") (list)))
+           (coin-act (if dirty?
+                       (cond
+                         ((member "lower-arc" c-acts) "lower-arc")
+                         ((member "simplify-lane" c-acts) "simplify-lane")
+                         ((member "enrich-arc" c-acts) "enrich-arc")
+                         (else "steady"))
+                       (hash-ref st "coin-action" "steady")))
+           (c-pref-vals (if dirty? (ws:values ws-c "coin-evo" "prefer-lane") (list)))
+           (prefer-lane (if dirty?
+                          (cond
+                            ((member "1" c-pref-vals) 1)
+                            ((member "0" c-pref-vals) 0)
+                            ((member "2" c-pref-vals) 2)
+                            (else -1))
+                          (hash-ref st "prefer-lane" -1)))
+           (c-trace (if dirty?
+                      (reasoner:explain c-rs1 ws-c (list "coin-evo" "action" coin-act))
+                      (hash-ref st "coin-trace" #f)))
+           (c-rule (if dirty? (evo-explain-rule c-trace) (hash-ref st "coin-rule" "")))
+           ; Obstacle derivation
+           (o-res (if dirty? (reasoner:derive obs-rs ws10 (hash "now" now-ms)) #f))
+           (ws-o (if dirty? (hash-ref o-res "world") #f))
+           (o-rs1 (if dirty? (hash-ref o-res "reasoner") obs-rs))
+           (o-acts (if dirty? (ws:values ws-o "obs-evo" "action") (list)))
+           (obs-act (if dirty?
+                      (cond
+                        ((member "ease-off" o-acts) "ease-off")
+                        ((member "widen-spacing" o-acts) "widen-spacing")
+                        ((member "ramp-gentle" o-acts) "ramp-gentle")
+                        (else "steady"))
+                      (hash-ref st "obs-action" "steady")))
+           (avoid-kinds (if dirty?
+                          (ws:values ws-o "obs-evo" "avoid-kind")
+                          (hash-ref st "avoid-kinds" (list))))
+           (o-trace (if dirty?
+                      (if (pair? avoid-kinds)
+                        (reasoner:explain o-rs1 ws-o (list "obs-evo" "avoid-kind" (car avoid-kinds)))
+                        (reasoner:explain o-rs1 ws-o (list "obs-evo" "action" obs-act)))
+                      (hash-ref st "obs-trace" #f)))
+           (o-rule (if dirty? (evo-explain-rule o-trace) (hash-ref st "obs-rule" "")))
+           ; Compute concrete knob scales
+           (arc-scale (cond
+                        ((string=? coin-act "lower-arc") 0.80)
+                        ((string=? coin-act "enrich-arc") 1.05)
+                        (else 0.95)))
+           (spacing-scale (cond
+                            ((string=? obs-act "ease-off") 1.28)
+                            ((string=? obs-act "widen-spacing") 1.15)
+                            ((string=? obs-act "ramp-gentle") 0.96)
+                            (else 1.0)))
+           (min-lead-s (cond
+                         ((string=? obs-act "ease-off") EVO-EASE-LEAD-S)
+                         ((string=? obs-act "widen-spacing") 0.56)
+                         (else EVO-KID-LEAD-S)))
+           ; Human-readable Chinese explanations
+           (coin-why (cond
+                       ((string=? coin-act "lower-arc")
+                        (string-append "最近 " (evo-int->str (cadr ha)) " 个高弧线只吃到 "
+                                       (evo-int->str (car ha)) " 个（" c-rule "），已降低弧线改为低弧/平铺引路"))
+                       ((string=? coin-act "simplify-lane")
+                        (string-append "最近 " (evo-int->str (cadr sw)) " 个变道引导只吃到 "
+                                       (evo-int->str (car sw)) " 个（" c-rule "），已简化为直行安全引导线"))
+                       ((string=? coin-act "enrich-arc")
+                        (string-append "最近金币拾取率高（" (evo-int->str (car ov)) "/"
+                                       (evo-int->str (cadr ov)) "，" c-rule "），适度增加趣味弧线"))
+                       (else "金币沿空间安全路径引导，提前 0.5 秒出现")))
+           (obs-why (cond
+                      ((pair? avoid-kinds)
+                       (let* ((ak (car avoid-kinds))
+                              (ks-st (evo-obs-kind-stats obs-log ak now-ms)))
+                         (string-append "最近在" (evo-kind-zh ak) "上撞了 "
+                                        (evo-int->str (car ks-st)) " 次（" o-rule
+                                        "），已减少" (evo-kind-zh ak) "并拉大间距")))
+                      ((string=? obs-act "ease-off")
+                       (string-append "最近连续撞击 " (evo-int->str tot-cr) " 次（" o-rule
+                                      "），已放缓难度并加大反应时间"))
+                      ((string=? obs-act "widen-spacing")
+                       (string-append "最近惊险擦边 " (evo-int->str tot-nr) " 次（" o-rule
+                                      "），已适当拉宽障碍间距"))
+                      ((string=? obs-act "ramp-gentle")
+                       (string-append "连续 " (evo-int->str clean-st) " 段无撞击（" o-rule
+                                      "），温和提升组合趣味"))
+                      (else "障碍物保持儿童友好节奏与安全通道"))))
+      (hash "available" #t
+            "now" now-ms
+            "ws" (ws:clear-delta! ws10)
+            "coin-rs" c-rs1
+            "obs-rs" o-rs1
+            "last-exp" (if (>= (- now-ms last-exp) 5000) now-ms last-exp)
+            "corridor" (hash-ref st "corridor")
+            "coin-log" coin-log
+            "obs-log" obs-log
+            "clean-stretches" clean-st
+            "recent-crashes" tot-cr
+            "recent-nears" tot-nr
+            "coin-action" coin-act
+            "obs-action" obs-act
+            "avoid-kinds" avoid-kinds
+            "prefer-lane" prefer-lane
+            "arc-scale" arc-scale
+            "spacing-scale" spacing-scale
+            "min-lead-s" min-lead-s
+            "coin-why" coin-why
+            "obs-why" obs-why
+            "coin-rule" c-rule
+            "obs-rule" o-rule
+            "coin-trace" c-trace
+            "obs-trace" o-trace
+            "steps" (+ (hash-ref st "steps" 0) 1)))))
+
+; ============================================================================
+; 4. Safe-Path Guide Coin Layout (std/spatial + std/temporal-guard)
+; ============================================================================
+
+; Find the best clear lane near cur-lane at x-mid, preferring prefer-lane if safe.
+(define (evo-pick-safe-lane corridor envelopes x-mid y cur-lane prefer-lane)
+  (let ((cands (cond
+                 ((and (>= prefer-lane 0) (<= prefer-lane 2))
+                  (list (exact->inexact prefer-lane) cur-lane 1.0 0.0 2.0))
+                 ((< cur-lane 0.5) (list 0.0 1.0 2.0))
+                 ((> cur-lane 1.5) (list 2.0 1.0 0.0))
+                 (else (list 1.0 0.0 2.0)))))
+    (let loop ((ls cands))
+      (if (null? ls)
+        cur-lane
+        (if (evo-point-safe? corridor envelopes x-mid y (car ls))
+          (car ls)
+          (loop (cdr ls)))))))
+
+; Emit a short line of coins from x-start to x-end along lane/y, checking spatial safety
+; and optional coin-spot-ok? predicate (passed by caller so lib/coins.aura gates always hold).
+(define (evo-emit-line corridor envelopes x-start x-end step lane y spot-fn acc)
+  (let loop ((x x-start) (out acc))
+    (if (> x (+ x-end 0.01))
+      out
+      (let ((yc (evo-clamp y 0.42 1.36)))
+        (if (and (evo-point-safe? corridor envelopes x yc lane)
+                 (or (not spot-fn) (spot-fn x lane yc)))
+          (loop (+ x step) (cons (piece 5.0 x 0.42 0.42 yc lane) out))
+          (loop (+ x step) out))))))
+
+; Emit a jump arc over [x0, x1] on lane with peak height y-peak.
+(define (evo-emit-arc corridor envelopes x0 x1 lane y-peak spot-fn acc)
+  (let* ((mid (* 0.5 (+ x0 x1)))
+         (span (max 1.2 (- x1 x0)))
+         (pts (list (list (- mid (* 0.42 span)) (evo-clamp (+ EVO-COIN-Y-FLAT (* 0.48 (- y-peak EVO-COIN-Y-FLAT))) 0.45 1.35))
+                    (list mid (evo-clamp y-peak 0.45 1.36))
+                    (list (+ mid (* 0.42 span)) (evo-clamp (+ EVO-COIN-Y-FLAT (* 0.48 (- y-peak EVO-COIN-Y-FLAT))) 0.45 1.35)))))
+    (let loop ((ps pts) (out acc))
+      (if (null? ps)
+        out
+        (let* ((px (car (car ps)))
+               (py (cadr (car ps))))
+          (if (and (evo-point-safe? corridor envelopes px py lane)
+                   (or (not spot-fn) (spot-fn px lane py)))
+            (loop (cdr ps) (cons (piece 5.0 px 0.42 0.42 py lane) out))
+            (loop (cdr ps) out)))))))
+
+; Build guiding coins along the spatial safe path through hazards!
+; Returns (hash "coins" (list of coin pieces) "shapes" (list of shape names)
+;               "lanes" (list of lanes) "lead-ok" count "lead-total" count
+;               "safe-covered" count "hazard-count" count).
+; Guarantees:
+;   - First guiding coin before each hazard appears ~0.5 s ahead (std/temporal-guard)
+;     when open ground exists before it.
+;   - Every coin lies outside all hazard keep-out AABBs (std/spatial) and passes spot-fn.
+;   - Coins follow the real safe action: jump over hurdle/gap, slide under gate/low-flyer,
+;     lane-shift around block/flyer/rival.
+(define (embodied-evo-guide-coins pieces pace span evo-state . rest)
+  (let* ((spot-fn (if (and (pair? rest) (procedure? (car rest))) (car rest) #f))
+         (sp (max 2.0 (evo-num pace 10.0)))
+         (hazards (evo-sorted-hazards pieces))
+         (corridor (if (and (hash? evo-state) (hash-ref evo-state "corridor" #f))
+                     (hash-ref evo-state "corridor")
+                     (if embodied-evo-stdlib-loaded (evo-track-corridor) #f)))
+         (envelopes (evo-build-envelopes hazards))
+         (arc-scale (if (hash? evo-state) (evo-num (hash-ref evo-state "arc-scale" 1.0) 1.0) 1.0))
+         (coin-act (if (hash? evo-state) (hash-ref evo-state "coin-action" "steady") "steady"))
+         (pref-lane (if (hash? evo-state) (hash-ref evo-state "prefer-lane" -1) -1))
+         (min-lead-s (if (hash? evo-state) (evo-num (hash-ref evo-state "min-lead-s" EVO-KID-LEAD-S) EVO-KID-LEAD-S) EVO-KID-LEAD-S))
+         (lead-m (* sp min-lead-s))
+         (simplify? (string=? coin-act "simplify-lane"))
+         (lower-arc? (string=? coin-act "lower-arc")))
+    (if (or (not embodied-evo-stdlib-loaded) (null? hazards))
+      (hash "coins" (list) "shapes" (list) "lanes" (list)
+            "lead-ok" 0 "lead-total" 0 "safe-covered" 0 "hazard-count" 0)
+      (let loop ((hs hazards) (cur-lane 1.0) (prev-end 0.8) (acc (list))
+                 (shapes (list)) (lanes (list)) (lead-ok 0) (lead-tot 0) (covered 0))
+        (if (null? hs)
+          (hash "coins" (reverse acc)
+                "shapes" (reverse shapes)
+                "lanes" (reverse lanes)
+                "lead-ok" lead-ok
+                "lead-total" lead-tot
+                "safe-covered" covered
+                "hazard-count" (length hazards))
+          (let* ((q (car hs))
+                 (k (piece-k q))
+                 (hx (piece-x q))
+                 (hw (max 0.4 (piece-w q)))
+                 (hy (piece-y q))
+                 (hh (max 0.3 (piece-h q)))
+                 (h-end (+ hx hw))
+                 (h-mid (+ hx (* 0.5 hw)))
+                 ; First guiding coin x: at least lead-m (~0.5 s) before hazard when space allows
+                 (lead-x0 (max (+ prev-end 0.65) (- hx lead-m)))
+                 (lead-dx (- hx lead-x0))
+                 (ok-lead? (evo-lead-ok? lead-dx sp min-lead-s)))
+            (cond
+              ; Gate (k=4): slide low under it at y=0.45
+              ((= k 4.0)
+               (let* ((target-lane (if (evo-point-safe? corridor envelopes h-mid EVO-COIN-Y-SLIDE cur-lane)
+                                     cur-lane
+                                     (evo-pick-safe-lane corridor envelopes h-mid EVO-COIN-Y-SLIDE cur-lane pref-lane)))
+                      (a1 (evo-emit-line corridor envelopes lead-x0 (- hx 2.35) EVO-COIN-STEP-M
+                                         target-lane EVO-COIN-Y-FLAT spot-fn acc))
+                      (a2 (evo-emit-line corridor envelopes (- hx 2.0) (+ h-end 0.65) 1.05
+                                         target-lane EVO-COIN-Y-SLIDE spot-fn a1)))
+                 (loop (cdr hs) target-lane (+ h-end 0.75) a2
+                       (cons "low-slide" shapes) (cons target-lane lanes)
+                       (if ok-lead? (+ lead-ok 1) lead-ok) (+ lead-tot 1)
+                       (if (> (length a2) (length acc)) (+ covered 1) covered))))
+
+              ; Hurdle (k=3) or Gap (k=2): jump arc (or clear lane if single-lane hurdle & lower-arc)
+              ((or (= k 2.0) (= k 3.0))
+               (let* ((single-lane? (and (= k 3.0) (>= (piece-lane q) -0.1)))
+                      (alt-lane (if (and single-lane? lower-arc?)
+                                  (evo-pick-safe-lane corridor envelopes h-mid EVO-COIN-Y-FLAT cur-lane pref-lane)
+                                  cur-lane))
+                      (dodge-flat? (and single-lane? lower-arc?
+                                        (evo-point-safe? corridor envelopes h-mid EVO-COIN-Y-FLAT alt-lane))))
+                 (if dodge-flat?
+                   (let* ((a1 (evo-emit-line corridor envelopes lead-x0 (+ h-end 0.5) EVO-COIN-STEP-M
+                                             alt-lane EVO-COIN-Y-FLAT spot-fn acc)))
+                     (loop (cdr hs) alt-lane (+ h-end 0.75) a1
+                           (cons "flat" shapes) (cons alt-lane lanes)
+                           (if ok-lead? (+ lead-ok 1) lead-ok) (+ lead-tot 1)
+                           (if (> (length a1) (length acc)) (+ covered 1) covered)))
+                   (let* ((min-clear (+ hy hh 0.22))
+                          (raw-peak (if lower-arc?
+                                      (max min-clear EVO-COIN-Y-ARC-LO)
+                                      (max min-clear (* EVO-COIN-Y-ARC-HI arc-scale))))
+                          (y-peak (evo-clamp raw-peak 0.92 1.35))
+                          (a1 (evo-emit-line corridor envelopes lead-x0 (- hx 2.55) EVO-COIN-STEP-M
+                                             cur-lane EVO-COIN-Y-FLAT spot-fn acc))
+                          (a2 (evo-emit-arc corridor envelopes (- hx 2.15) (+ h-end 1.35)
+                                            cur-lane y-peak spot-fn a1)))
+                     (loop (cdr hs) cur-lane (+ h-end 0.85) a2
+                           (cons (if (>= y-peak 1.12) "high-arc" "flat") shapes)
+                           (cons cur-lane lanes)
+                           (if ok-lead? (+ lead-ok 1) lead-ok) (+ lead-tot 1)
+                           (if (> (length a2) (length acc)) (+ covered 1) covered))))))
+
+              ; Block (k=7), Flyer (k=8), Popper (k=9), Rival (k=10):
+              ; Pick clear lane; for low flyer if current lane can slide under, allow slide line!
+              (else
+               (let* ((can-stay-flat? (evo-point-safe? corridor envelopes h-mid EVO-COIN-Y-FLAT cur-lane))
+                      (can-slide-flyer? (and (= k 8.0)
+                                             (not can-stay-flat?)
+                                             (evo-point-safe? corridor envelopes h-mid EVO-COIN-Y-SLIDE cur-lane)))
+                      (safe-lane (if (and simplify? can-stay-flat?)
+                                   cur-lane
+                                   (evo-pick-safe-lane corridor envelopes h-mid EVO-COIN-Y-FLAT cur-lane pref-lane)))
+                      (changed? (> (abs (- safe-lane cur-lane)) 0.1)))
+                 (if (and can-slide-flyer? (not (evo-point-safe? corridor envelopes h-mid EVO-COIN-Y-FLAT safe-lane)))
+                   (let* ((a1 (evo-emit-line corridor envelopes lead-x0 (- hx 0.65) EVO-COIN-STEP-M
+                                             cur-lane EVO-COIN-Y-FLAT spot-fn acc))
+                          (a2 (evo-emit-line corridor envelopes (- hx 0.35) (+ h-end 0.55) 0.95
+                                             cur-lane EVO-COIN-Y-SLIDE spot-fn a1)))
+                     (loop (cdr hs) cur-lane (+ h-end 0.75) a2
+                           (cons "low-slide" shapes) (cons cur-lane lanes)
+                           (if ok-lead? (+ lead-ok 1) lead-ok) (+ lead-tot 1)
+                           (if (> (length a2) (length acc)) (+ covered 1) covered)))
+                   (let* ((a1 (evo-emit-line corridor envelopes lead-x0 (+ h-end 0.55) EVO-COIN-STEP-M
+                                             safe-lane EVO-COIN-Y-FLAT spot-fn acc)))
+                     (loop (cdr hs) safe-lane (+ h-end 0.75) a1
+                           (cons (if changed? "switch" "flat") shapes)
+                           (cons safe-lane lanes)
+                           (if ok-lead? (+ lead-ok 1) lead-ok) (+ lead-tot 1)
+                           (if (> (length a1) (length acc)) (+ covered 1) covered)))))))))))))
+
+; ============================================================================
+; 5. Obstacle Evolution: Safety Guarantee + Kid-Friendly Spec Adaptation
+; ============================================================================
+
+; Check whether a stretch of pieces has:
+;   1) At least one spatially safe passable path over every hazard (std/spatial)
+;   2) Enough temporal reaction lead between consecutive hazards (std/temporal-guard)
+(define (embodied-evo-check-stretch pieces pace . rest)
+  (let* ((min-lead-s (if (and (pair? rest) (number? (car rest))) (exact->inexact (car rest)) EVO-KID-LEAD-S))
+         (sp (max 2.0 (evo-num pace 10.0)))
+         (hazards (evo-sorted-hazards pieces)))
+    (if (or (not embodied-evo-stdlib-loaded) (null? hazards))
+      (hash "safe" #t "reason" "ok" "min-gap-s" 9.9 "safe-coverage" 1.0 "hazards" (length hazards))
+      (let ((corridor (evo-track-corridor))
+            (envelopes (evo-build-envelopes hazards)))
+        (let loop ((hs hazards) (prev-end -99.0) (min-gap 99.0) (safe-n 0) (tot 0) (bad-why ""))
+          (if (null? hs)
+            (let ((cov (if (> tot 0) (/ (exact->inexact safe-n) (exact->inexact tot)) 1.0)))
+              (hash "safe" (and (= safe-n tot) (string=? bad-why ""))
+                    "reason" (if (string=? bad-why "") "ok" bad-why)
+                    "min-gap-s" (if (> min-gap 90.0) 9.9 min-gap)
+                    "safe-coverage" cov
+                    "hazards" tot))
+            (let* ((q (car hs))
+                   (k (piece-k q))
+                   (hx (piece-x q))
+                   (hw (max 0.35 (piece-w q)))
+                   (h-mid (+ hx (* 0.5 hw)))
+                   ; Check spatial passability across lanes & postures (flat / slide / jump)
+                   (pass? (or (evo-point-safe? corridor envelopes h-mid EVO-COIN-Y-FLAT 0.0)
+                              (evo-point-safe? corridor envelopes h-mid EVO-COIN-Y-FLAT 1.0)
+                              (evo-point-safe? corridor envelopes h-mid EVO-COIN-Y-FLAT 2.0)
+                              (evo-point-safe? corridor envelopes h-mid EVO-COIN-Y-SLIDE 0.0)
+                              (evo-point-safe? corridor envelopes h-mid EVO-COIN-Y-SLIDE 1.0)
+                              (evo-point-safe? corridor envelopes h-mid EVO-COIN-Y-SLIDE 2.0)
+                              (evo-point-safe? corridor envelopes h-mid 1.32 0.0)
+                              (evo-point-safe? corridor envelopes h-mid 1.32 1.0)
+                              (evo-point-safe? corridor envelopes h-mid 1.32 2.0)))
+                   (gap-dx (if (> prev-end -50.0) (- hx prev-end) 999.0))
+                   (gap-s (/ gap-dx sp))
+                   ; Same-x clustered multi-lane blocks count as one beat (gap-dx < 0.6)
+                   (distinct-beat? (and (> prev-end -50.0) (>= gap-dx 0.6)))
+                   (lead-ok? (or (not distinct-beat?) (evo-lead-ok? gap-dx sp min-lead-s)))
+                   (why1 (cond
+                           ((not (string=? bad-why "")) bad-why)
+                           ((not pass?) "no-safe-path")
+                           ((not lead-ok?) "reaction-too-short")
+                           (else ""))))
+              (loop (cdr hs)
+                    (max prev-end (+ hx hw))
+                    (if (and distinct-beat? (< gap-s min-gap)) gap-s min-gap)
+                    (if pass? (+ safe-n 1) safe-n)
+                    (+ tot 1)
+                    why1))))))))
+
+; Adapt an obstacle spec list (as used by lib/gen.aura & lib/combo-evo.aura)
+; according to embodied-evo-state:
+;   - swaps avoided obstacle kinds to kid-friendlier alternatives
+;   - widens ground spacing when easing off or after frequent near-misses
+(define (embodied-evo-adapt-specs specs evo-state)
+  (if (or (not (pair? specs)) (not (hash? evo-state)) (not (hash-ref evo-state "available" #f)))
+    specs
+    (let ((avoid (hash-ref evo-state "avoid-kinds" (list)))
+          (sp-scale (evo-num (hash-ref evo-state "spacing-scale" 1.0) 1.0)))
+      (let loop ((xs specs) (acc (list)))
+        (if (null? xs)
+          (reverse acc)
+          (let* ((s (car xs))
+                 (tag (if (and (pair? s) (string? (car s))) (car s) "")))
+            (cond
+              ; Widen ground padding when easing off / widening spacing
+              ((and (string=? tag "ground") (> sp-scale 1.01) (pair? (cdr s)) (number? (cadr s)))
+               (loop (cdr xs) (cons (list "ground" (evo-clamp (* (cadr s) sp-scale) 3.6 14.0)) acc)))
+              ; Swap avoided kinds to kid-friendlier equivalents
+              ((and (string=? tag "flyer") (member "flyer" avoid))
+               (loop (cdr xs) (cons (list "gate" 0.78 0.82 "ribbon") acc)))
+              ((and (string=? tag "gap") (member "gap" avoid))
+               (loop (cdr xs) (cons (list "hurdle" 0.42 0.52 "log") acc)))
+              ((and (string=? tag "hurdle") (member "hurdle" avoid))
+               (loop (cdr xs) (cons (list "gate" 0.80 0.82 "ribbon") acc)))
+              ((and (string=? tag "gate") (member "gate" avoid))
+               (loop (cdr xs) (cons (list "block" 1.0 0.70 0.70 "stump") acc)))
+              ((and (string=? tag "block") (member "block" avoid))
+               (loop (cdr xs) (cons (list "gate" 0.80 0.82 "ribbon") acc)))
+              ((and (string=? tag "rival") (member "rival" avoid))
+               (loop (cdr xs) (cons (list "block" 0.0 0.70 0.70 "stump") acc)))
+              (else
+               (loop (cdr xs) (cons s acc))))))))))
+
+; Public snapshot for telemetry / explanations / tests.
+(define (embodied-evo-snapshot st)
+  (if (not (hash? st))
+    (hash "available" embodied-evo-stdlib-loaded "steps" 0)
+    (hash "available" (hash-ref st "available" #f)
+          "steps" (hash-ref st "steps" 0)
+          "coin-action" (hash-ref st "coin-action" "steady")
+          "obs-action" (hash-ref st "obs-action" "steady")
+          "avoid-kinds" (hash-ref st "avoid-kinds" (list))
+          "prefer-lane" (hash-ref st "prefer-lane" -1)
+          "arc-scale" (hash-ref st "arc-scale" 1.0)
+          "spacing-scale" (hash-ref st "spacing-scale" 1.0)
+          "min-lead-s" (hash-ref st "min-lead-s" EVO-KID-LEAD-S)
+          "coin-why" (hash-ref st "coin-why" "")
+          "obs-why" (hash-ref st "obs-why" "")
+          "coin-rule" (hash-ref st "coin-rule" "")
+          "obs-rule" (hash-ref st "obs-rule" "")
+          "recent-crashes" (hash-ref st "recent-crashes" 0)
+          "recent-nears" (hash-ref st "recent-nears" 0)
+          "clean-stretches" (hash-ref st "clean-stretches" 0))))

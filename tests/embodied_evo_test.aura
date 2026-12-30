@@ -1,0 +1,176 @@
+; Tests for lib/embodied-evo.aura and its integration into coins, gen, combo-evo:
+;   1. Spatial safety envelopes + safe-path guide coins (hurdle + low flyer + gate + block)
+;   2. Temporal guard reaction lead (>= 0.50 s)
+;   3. World-state time decay + reasoner coin adaptation + consecutive-step cache preservation
+;   4. Reasoner obstacle adaptation (flyer crashes -> avoid-flyer + ease-off + explanation)
+;   5. Obstacle spec adaptation + stretch safety guarantee (rejects triple-wall & short reaction)
+;   6. Integration with coin-lay-embodied, course-chunk-embodied, combo-embodied-gate, review gates
+;   7. Chunk generation latency budget check
+
+(require "lib/phys")
+(require "lib/embodied-evo")
+(require "lib/coins")
+(require "lib/gen")
+(require "lib/combo-evo")
+(require "lib/review")
+
+(define fails 0)
+(define (check name ok)
+  (if ok
+    (display (string-append "ok   " name "\n"))
+    (begin
+      (set! fails (+ fails 1))
+      (display (string-append "FAIL " name "\n")))))
+
+(if (not (embodied-evo-available?))
+  (begin
+    (display "skip embodied_evo_test: embodied stdlib not available on this Aura binary\n")
+    #t)
+  (begin
+    ; 1. Safe-path guide coins over hurdle + low flyer + gate + block
+    (let* ((st (embodied-evo-make 1000))
+           (pieces (list
+                     (piece 1.0 0.0 42.0 0.2 0.0 -1.0)
+                     (piece 3.0 8.0 0.45 0.65 0.0 -1.0)
+                     (piece 8.0 16.5 0.70 0.45 0.72 1.0)
+                     (piece 4.0 25.0 0.80 0.75 0.78 -1.0)
+                     (piece 7.0 33.5 0.75 0.80 0.0 1.0)))
+           (res (embodied-evo-guide-coins pieces 10.0 42.0 st))
+           (coins (hash-ref res "coins" (list)))
+           (shapes (hash-ref res "shapes" (list)))
+           (envs (evo-build-envelopes pieces))
+           (corr (evo-track-corridor))
+           (all-safe? (let loop ((cs coins))
+                        (if (null? cs)
+                          #t
+                          (let ((c (car cs)))
+                            (if (and (evo-point-safe? corr envs (piece-x c) (piece-y c) (piece-lane c))
+                                     (>= (piece-y c) 0.40) (<= (piece-y c) 1.40))
+                              (loop (cdr cs))
+                              #f)))))
+           (has-arc? (or (member "high-arc" shapes) (member "flat" shapes)))
+           (has-slide? (member "low-slide" shapes)))
+      (check "guide-coins emitted" (>= (length coins) 6))
+      (check "guide-coins all spatially safe & reachable" all-safe?)
+      (check "guide-coins cover all 4 hazards" (= (hash-ref res "safe-covered" 0) 4))
+      (check "guide-coins satisfy >=0.5s temporal lead" (>= (hash-ref res "lead-ok" 0) 4))
+      (check "guide-coins include jump & slide shapes" (and has-arc? has-slide?)))
+
+    ; 2. Temporal guard helper checks
+    (check "temporal-guard accepts 0.55s lead at 10 m/s" (evo-lead-ok? 5.5 10.0 0.50))
+    (check "temporal-guard rejects 0.25s lead at 10 m/s" (not (evo-lead-ok? 2.5 10.0 0.50)))
+
+    ; 3. Coin evolution + consecutive-step cache preservation + time decay
+    (let* ((st0 (embodied-evo-make 1000))
+           (st1 (embodied-evo-note-coin st0 1 "high-arc" #t 2000))
+           (st2 (embodied-evo-note-coin st1 1 "high-arc" #f 3000))
+           (st3 (embodied-evo-note-coin st2 1 "high-arc" #f 4000))
+           (st4 (embodied-evo-note-coin st3 1 "high-arc" #f 5000))
+           (st5 (embodied-evo-note-coin st4 1 "high-arc" #f 6000))
+           (st6 (embodied-evo-step st5 7000))
+           (st6b (embodied-evo-step st6 7500))
+           (snap (embodied-evo-snapshot st6))
+           (snapb (embodied-evo-snapshot st6b))
+           (why (hash-ref snap "coin-why" ""))
+           (rule (hash-ref snap "coin-rule" "")))
+      (check "coin-evo derives lower-arc" (string=? (hash-ref snap "coin-action" "") "lower-arc"))
+      (check "coin-evo preserves lower-arc on cached step" (string=? (hash-ref snapb "coin-action" "") "lower-arc"))
+      (check "coin-evo lowers arc-scale" (< (hash-ref snap "arc-scale" 1.0) 0.90))
+      (check "coin-evo reasoner:explain returns r-coin-lower-arc" (string=? rule "r-coin-lower-arc"))
+      (check "coin-evo Chinese explanation mentions 高弧线 & counts"
+             (and (string-contains? why "5") (string-contains? why "1") (string-contains? why "高弧线")))
+      (let* ((st7 (embodied-evo-step st6b 68000))
+             (snap7 (embodied-evo-snapshot st7)))
+        (check "world-state time decay expires old misses -> steady"
+               (string=? (hash-ref snap7 "coin-action" "") "steady"))))
+
+    ; 4. Obstacle evolution: repeated flyer crashes -> avoid-flyer + ease-off + wider spacing
+    (let* ((st0 (embodied-evo-make 1000))
+           (st1 (embodied-evo-note-obstacle st0 "flyer" "crash" 2000))
+           (st2 (embodied-evo-note-obstacle st1 "flyer" "crash" 3500))
+           (st3 (embodied-evo-note-obstacle st2 "flyer" "crash" 5000))
+           (st4 (embodied-evo-step st3 6000))
+           (st4b (embodied-evo-step st4 6500))
+           (snap (embodied-evo-snapshot st4b))
+           (avoid (hash-ref snap "avoid-kinds" (list)))
+           (why (hash-ref snap "obs-why" ""))
+           (specs (list (list "ground" 6.0) (list "flyer" 1.0 0.72 0.70) (list "ground" 6.0) (list "hurdle" 0.4 0.65)))
+           (adapted (embodied-evo-adapt-specs specs st4b))
+           (no-flyer? (let loop ((xs adapted))
+                        (if (null? xs) #t
+                          (if (string=? (car (car xs)) "flyer") #f (loop (cdr xs))))))
+           (wider-ground? (> (cadr (car adapted)) 7.0)))
+      (check "obs-evo derives ease-off" (string=? (hash-ref snap "obs-action" "") "ease-off"))
+      (check "obs-evo avoids flyer" (if (member "flyer" avoid) #t #f))
+      (check "obs-evo widens spacing-scale" (> (hash-ref snap "spacing-scale" 1.0) 1.2))
+      (check "obs-evo explanation mentions 飞行物" (string-contains? why "飞行物"))
+      (check "obs-evo adapt-specs removes flyer" no-flyer?)
+      (check "obs-evo adapt-specs widens ground" wider-ground?))
+
+    ; 5. Gentle ramp-up on clean streak
+    (let* ((st0 (embodied-evo-make 1000))
+           (st1 (embodied-evo-note-obstacle st0 "hurdle" "clean" 2000))
+           (st2 (embodied-evo-note-obstacle st1 "gate" "clean" 3000))
+           (st3 (embodied-evo-note-obstacle st2 "block" "clean" 4000))
+           (st4 (embodied-evo-step st3 5000))
+           (snap (embodied-evo-snapshot st4)))
+      (check "obs-evo ramps gently after 3 clean stretches"
+             (string=? (hash-ref snap "obs-action" "") "ramp-gentle")))
+
+    ; 6. Stretch safety guarantee
+    (let* ((safe-stretch (list (piece 3.0 8.0 0.45 0.65 0.0 -1.0)
+                               (piece 4.0 16.0 0.80 0.75 0.78 -1.0)))
+           (triple-wall (list (piece 7.0 8.0 0.8 1.5 0.0 0.0)
+                              (piece 7.0 8.0 0.8 1.5 0.0 1.0)
+                              (piece 7.0 8.0 0.8 1.5 0.0 2.0)))
+           (too-close (list (piece 3.0 8.0 0.45 0.65 0.0 -1.0)
+                            (piece 4.0 10.0 0.80 0.75 0.78 -1.0)))
+           (r-safe (embodied-evo-check-stretch safe-stretch 10.0 0.50))
+           (r-wall (embodied-evo-check-stretch triple-wall 10.0 0.50))
+           (r-close (embodied-evo-check-stretch too-close 10.0 0.50)))
+      (check "safe stretch passes spatial+temporal check" (hash-ref r-safe "safe" #f))
+      (check "triple-wall rejected by spatial envelope" (not (hash-ref r-wall "safe" #t)))
+      (check "too-close hazards rejected by temporal guard" (not (hash-ref r-close "safe" #t))))
+
+    ; 7. Integration with coin-lay-embodied, course-chunk-embodied, combo-embodied-gate & review gates
+    (let* ((st0 (embodied-evo-make 1000))
+           (st1 (embodied-evo-step
+                  (embodied-evo-note-obstacle
+                    (embodied-evo-note-obstacle st0 "flyer" "crash" 2000)
+                    "flyer" "crash" 3000)
+                  4000))
+           (speed (feel-speed (feel-for 1)))
+           (ch (course-chunk-embodied #t 42 1 1 speed 1 2 0 0 0 st1))
+           (raw (hash-ref ch "pieces" (list)))
+           (span (hash-ref ch "x1" 20.0))
+           (laid (coin-lay-embodied raw speed span 1.4 8 (coin-blank) 42 st1))
+           (rules (feel-rules 1))
+           (seeds (combo-seed-library 2 "balanced"))
+           (mut (combo-mutate-embodied (car seeds) 12345 2 "balanced" st1))
+           (cg (combo-embodied-gate mut speed rules st1)))
+      (check "course-chunk-embodied returns valid chunk" (and (hash? ch) (pair? raw)))
+      (check "coin-lay-embodied satisfies coin-clear?" (coin-clear? laid))
+      (check "coin-lay-embodied satisfies coin-reachable?" (coin-reachable? laid speed))
+      (check "coin-lay-embodied satisfies review coin-blocked?=#f" (not (coin-blocked? laid speed)))
+      (check "combo-mutate-embodied produces valid genome" (and (hash? mut) (pair? (hash-ref mut "beats" (list)))))
+      (check "combo-embodied-gate returns status hash" (hash? cg)))
+
+    ; 8. Generation latency budget check (20 chunk generations)
+    (let* ((st (embodied-evo-make 1000))
+           (t0 (monotonic-ms))
+           (pieces (list (piece 3.0 8.0 0.45 0.65 0.0 -1.0)
+                         (piece 8.0 16.5 0.70 0.45 0.72 1.0)
+                         (piece 4.0 25.0 0.80 0.75 0.78 -1.0))))
+      (let loop ((i 0) (s st))
+        (if (< i 20)
+          (let ((s1 (embodied-evo-step s (+ 2000 (* i 500)))))
+            (embodied-evo-guide-coins pieces 10.0 34.0 s1)
+            (embodied-evo-check-stretch pieces 10.0 0.50)
+            (loop (+ i 1) s1))
+          (let ((avg-ms (/ (- (monotonic-ms) t0) 20.0)))
+            (display (string-append "gen-avg-ms=" (number->string avg-ms) "\n"))
+            (check "chunk embodied evo avg latency < 25 ms" (< avg-ms 25.0))))))
+
+    (if (= fails 0)
+      #t
+      (error (string-append "embodied_evo_test failed: " (number->string fails))))))

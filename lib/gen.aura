@@ -1,6 +1,7 @@
 ; Chunk grammar: offline patterns, motif layout, and the executable
 ; fairness gate a proposal has to pass before it can be rebound in.
 (require "lib/phys")
+(require "lib/embodied-evo")
 (require "lib/kernel" all:)
 (require "lib/sexp")
 (require "std/string" all:)
@@ -2128,3 +2129,44 @@
       ((>= t 4) (not (= (modulo idx 5) 0)))
       ((>= t 2) (not (= (modulo idx 3) 0)))
       (else (= (modulo idx 2) 1)))))
+
+; Embodied obstacle evolution wrapper around course-chunk (chunk-generation time only).
+; Adapts obstacle mix & spacing according to evo-state (std/world-state + std/reasoner),
+; then verifies spatial safety envelope + temporal reaction lead (std/spatial + std/temporal-guard).
+; Falls back to base course-chunk if unavailable or if adapted stretch does not pass safety gates.
+(define (course-chunk-embodied on? seed index band speed level bumps near overtakes streak evo-state)
+  (let ((base (course-chunk on? seed index band speed level bumps near overtakes streak)))
+    (if (or (not (hash? base))
+            (not (embodied-evo-available?))
+            (not (hash? evo-state))
+            (not (hash-ref evo-state "available" #f)))
+      base
+      (let* ((avoid (hash-ref evo-state "avoid-kinds" (list)))
+             (sp-scale (hash-ref evo-state "spacing-scale" 1.0))
+             (min-lead (hash-ref evo-state "min-lead-s" 0.50))
+             (need-adapt? (or (pair? avoid) (> sp-scale 1.01))))
+        (if (not need-adapt?)
+          base
+          (let* ((table (pattern-table band))
+                 (raw-specs (if (and (pair? table) (pair? (car table)))
+                              (list-ref-or table (modulo (max 0 (floor index)) (length table)) (car table))
+                              (list)))
+                 (adapted-specs (embodied-evo-adapt-specs raw-specs evo-state))
+                 (candidate (if (pair? adapted-specs) (laid-offline adapted-specs speed) #f)))
+            (if (and (hash? candidate)
+                     (hash-ref (embodied-evo-check-stretch (hash-ref candidate "pieces" (list)) speed min-lead) "safe" #f))
+              candidate
+              base)))))))
+
+; Embodied coin-guide wrapper around string-pickups (chunk-generation time only).
+(define (string-pickups-embodied pieces band span pressure worth seed params evo-state)
+  (if (or (not (embodied-evo-available?))
+          (not (hash? evo-state))
+          (not (hash-ref evo-state "available" #f)))
+    (string-pickups pieces band span pressure worth seed params)
+    (begin
+      (load-coins!)
+      (let* ((pace (feel-speed (feel-for band)))
+             (use-params (if (hash? params) params (coin-blank)))
+             (use-seed (if (number? seed) seed (coin-fallback-seed pieces band))))
+        (coin-lay-embodied pieces pace span 1.4 8 use-params use-seed evo-state)))))
