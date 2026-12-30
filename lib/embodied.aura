@@ -1,0 +1,652 @@
+; Embodied common-sense runner perception, reasoning, spatial safety,
+; behavior-tree decision loop, and action-contract gateway built on
+; Aura v0.3.17 embodied stdlib:
+;   - std/world-state    (timestamped, confidence-scored road/runner facts)
+;   - std/reasoner       (symbolic avoidance rules + safety invariants)
+;   - std/temporal-guard (perception freshness, danger debounce, tick watchdog)
+;   - std/spatial        (SE(3) tf-tree world->road->runner + corridor/keep-out)
+;   - std/behavior-tree  (reactive selector + blackboard + Mermaid/JSON export)
+;   - std/action-contract (precondition, freshness, spatial & resource gateway)
+;
+; Gracefully degrades when run on an Aura binary older than v0.3.17
+; (embodied-available? returns #f) so pinned CI stays compatible.
+
+(require "lib/phys")
+
+(define embodied-stdlib-loaded
+  (try
+    (begin
+      (require "std/world-state" all:)
+      (require "std/reasoner" all:)
+      (require "std/temporal-guard" all:)
+      (require "std/spatial" all:)
+      (require "std/behavior-tree" all:)
+      (require "std/action-contract" all:)
+      #t)
+    (catch (e) #f)))
+
+(define (embodied-available?) embodied-stdlib-loaded)
+
+(define EMBODIED-LOOKAHEAD-M 14.0)
+(define EMBODIED-URGENT-JUMP-M 3.6)
+(define EMBODIED-URGENT-SLIDE-M 4.2)
+(define EMBODIED-URGENT-DODGE-M 6.8)
+(define EMBODIED-FRESH-MAX-MS 250)
+(define EMBODIED-FACT-TTL-MS 500)
+(define EMBODIED-WATCHDOG-MS 150)
+(define EMBODIED-LANE-WIDTH 1.6)
+(define EMBODIED-LIVE-STRIDE 30)
+(define EMBODIED-LIVE-WATCHDOG-MS 900)
+
+(define (embodied-lane-z lane)
+  (* (- (exact->inexact lane) 1.0) EMBODIED-LANE-WIDTH))
+
+(define (embodied-kind-name k)
+  (cond
+    ((= k 2.0) "hurdle")
+    ((= k 3.0) "gap")
+    ((= k 4.0) "gate")
+    ((= k 5.0) "block")
+    ((= k 8.0) "flyer")
+    ((= k 10.0) "rival")
+    (else "none")))
+
+(define (embodied-hazard-kind? k)
+  (or (= k 2.0) (= k 3.0) (= k 4.0) (= k 5.0) (= k 8.0) (= k 10.0)))
+
+(define (embodied-blocking-kind? k)
+  (or (= k 5.0) (= k 8.0) (= k 10.0)))
+
+(define (embodied-urgent? k dx)
+  (cond
+    ((or (= k 2.0) (= k 3.0)) (and (>= dx -0.2) (<= dx EMBODIED-URGENT-JUMP-M)))
+    ((= k 4.0) (and (>= dx -0.2) (<= dx EMBODIED-URGENT-SLIDE-M)))
+    ((embodied-blocking-kind? k) (and (>= dx -0.2) (<= dx EMBODIED-URGENT-DODGE-M)))
+    (else #f)))
+
+; Zero-allocation tail-recursive scan of upcoming hazards from a flat piece list or live-st.
+(define (embodied-scan-list ps px lane best-q best-dx l0 l1 l2)
+  (let loop ((xs ps) (bq best-q) (bd best-dx) (s0 l0) (s1 l1) (s2 l2))
+    (if (or (null? xs) (not (pair? xs)))
+      (hash "ahead" bq "ahead-dx" bd "lane-0" s0 "lane-1" s1 "lane-2" s2)
+      (let* ((q (car xs))
+             (k (piece-k q)))
+        (if (or (= k 1.0) (= k 6.0) (not (embodied-hazard-kind? k)))
+          (loop (cdr xs) bq bd s0 s1 s2)
+          (let ((dx (- (piece-x q) px)))
+            (if (or (< dx -0.3) (> dx EMBODIED-LOOKAHEAD-M))
+              (loop (cdr xs) bq bd s0 s1 s2)
+              (let* ((ql (piece-lane q))
+                     (same (or (< ql -0.5) (< (abs (- ql lane)) 0.6)))
+                     (nb-q (if (and same (< dx bd)) q bq))
+                     (nb-d (if (and same (< dx bd)) dx bd))
+                     (tag (cond
+                            ((= k 10.0) "rival")
+                            ((= k 8.0) "flyer")
+                            ((= k 5.0) "blocked")
+                            (else #f)))
+                     (cb (and tag (<= dx EMBODIED-URGENT-DODGE-M)))
+                     (n0 (if (and cb (or (< ql -0.5) (< (abs (- ql 0.0)) 0.6))) tag s0))
+                     (n1 (if (and cb (or (< ql -0.5) (< (abs (- ql 1.0)) 0.6))) tag s1))
+                     (n2 (if (and cb (or (< ql -0.5) (< (abs (- ql 2.0)) 0.6))) tag s2)))
+                (loop (cdr xs) nb-q nb-d n0 n1 n2)))))))))
+
+(define (embodied-scan-pieces pieces-or-live px lane)
+  (if (and (pair? pieces-or-live) (vector? (car pieces-or-live)))
+    (let* ((vec (live-vec pieces-or-live))
+           (head (live-head pieces-or-live))
+           (n (live-n pieces-or-live)))
+      (let loop ((i head) (bq #f) (bd 999.0) (s0 "clear") (s1 "clear") (s2 "clear"))
+        (if (>= i n)
+          (embodied-scan-list (live-movers pieces-or-live) px lane bq bd s0 s1 s2)
+          (let ((q (vector-ref vec i)))
+            (if (not (pair? q))
+              (loop (+ i 1) bq bd s0 s1 s2)
+              (let ((k (piece-k q)))
+                (if (or (= k 1.0) (= k 6.0) (not (embodied-hazard-kind? k)))
+                  (loop (+ i 1) bq bd s0 s1 s2)
+                  (let ((dx (- (piece-x q) px)))
+                    (if (or (< dx -0.3) (> dx EMBODIED-LOOKAHEAD-M))
+                      (loop (+ i 1) bq bd s0 s1 s2)
+                      (let* ((ql (piece-lane q))
+                             (same (or (< ql -0.5) (< (abs (- ql lane)) 0.6)))
+                             (nb-q (if (and same (< dx bd)) q bq))
+                             (nb-d (if (and same (< dx bd)) dx bd))
+                             (tag (cond
+                                    ((= k 10.0) "rival")
+                                    ((= k 8.0) "flyer")
+                                    ((= k 5.0) "blocked")
+                                    (else #f)))
+                             (cb (and tag (<= dx EMBODIED-URGENT-DODGE-M)))
+                             (n0 (if (and cb (or (< ql -0.5) (< (abs (- ql 0.0)) 0.6))) tag s0))
+                             (n1 (if (and cb (or (< ql -0.5) (< (abs (- ql 1.0)) 0.6))) tag s1))
+                             (n2 (if (and cb (or (< ql -0.5) (< (abs (- ql 2.0)) 0.6))) tag s2)))
+                        (loop (+ i 1) nb-q nb-d n0 n1 n2)))))))))))
+    (embodied-scan-list pieces-or-live px lane #f 999.0 "clear" "clear" "clear")))
+
+(define (embodied-lane-status scan lane)
+  (cond
+    ((< lane 0) "oob")
+    ((> lane 2) "oob")
+    ((= lane 0) (hash-ref scan "lane-0" "clear"))
+    ((= lane 1) (hash-ref scan "lane-1" "clear"))
+    (else (hash-ref scan "lane-2" "clear"))))
+
+; Build symbolic reasoner with runner tactical rules and safety invariants.
+(define (embodied-make-reasoner)
+  (let* ((r0 (reasoner:make (hash "max-steps" 32)))
+         (r1 (reasoner:rule! r0 "r-jump-hurdle"
+               (hash "when" (list (list "ahead" "kind" "hurdle")
+                                  (list "ahead" "urgent" #t)
+                                  (list "runner" "alive" #t))
+                     "then" (list "runner" "recommended" "jump")
+                     "priority" 30)))
+         (r2 (reasoner:rule! r1 "r-jump-gap"
+               (hash "when" (list (list "ahead" "kind" "gap")
+                                  (list "ahead" "urgent" #t)
+                                  (list "runner" "alive" #t))
+                     "then" (list "runner" "recommended" "jump")
+                     "priority" 30)))
+         (r3 (reasoner:rule! r2 "r-slide-gate"
+               (hash "when" (list (list "ahead" "kind" "gate")
+                                  (list "ahead" "urgent" #t)
+                                  (list "runner" "alive" #t))
+                     "then" (list "runner" "recommended" "slide")
+                     "priority" 28)))
+         (r4 (reasoner:rule! r3 "r-dodge-block-right"
+               (hash "when" (list (list "ahead" "kind" "block")
+                                  (list "ahead" "urgent" #t)
+                                  (list "lane-right" "status" "clear"))
+                     "then" (list "runner" "recommended" "lane-right")
+                     "priority" 25)))
+         (r5 (reasoner:rule! r4 "r-dodge-block-left"
+               (hash "when" (list (list "ahead" "kind" "block")
+                                  (list "ahead" "urgent" #t)
+                                  (list "lane-left" "status" "clear"))
+                     "then" (list "runner" "recommended" "lane-left")
+                     "priority" 24)))
+         (r6 (reasoner:rule! r5 "r-dodge-rival-right"
+               (hash "when" (list (list "ahead" "kind" "rival")
+                                  (list "ahead" "urgent" #t)
+                                  (list "lane-right" "status" "clear"))
+                     "then" (list "runner" "recommended" "lane-right")
+                     "priority" 26)))
+         (r7 (reasoner:rule! r6 "r-dodge-rival-left"
+               (hash "when" (list (list "ahead" "kind" "rival")
+                                  (list "ahead" "urgent" #t)
+                                  (list "lane-left" "status" "clear"))
+                     "then" (list "runner" "recommended" "lane-left")
+                     "priority" 25)))
+         (r8 (reasoner:rule! r7 "r-dodge-flyer-right"
+               (hash "when" (list (list "ahead" "kind" "flyer")
+                                  (list "ahead" "urgent" #t)
+                                  (list "lane-right" "status" "clear"))
+                     "then" (list "runner" "recommended" "lane-right")
+                     "priority" 26)))
+         (r9 (reasoner:rule! r8 "r-dodge-flyer-left"
+               (hash "when" (list (list "ahead" "kind" "flyer")
+                                  (list "ahead" "urgent" #t)
+                                  (list "lane-left" "status" "clear"))
+                     "then" (list "runner" "recommended" "lane-left")
+                     "priority" 25)))
+         (r10 (reasoner:rule! r9 "r-slide-flyer-fallback"
+                (hash "when" (list (list "ahead" "kind" "flyer")
+                                   (list "ahead" "urgent" #t)
+                                   (list 'not (list "lane-right" "status" "clear"))
+                                   (list 'not (list "lane-left" "status" "clear")))
+                      "then" (list "runner" "recommended" "slide")
+                      "priority" 20)))
+         (r11 (reasoner:rule! r10 "r-cruise"
+                (hash "when" (list (list "ahead" "urgent" #f)
+                                   (list "runner" "alive" #t))
+                      "then" (list "runner" "recommended" "cruise")
+                      "priority" 5)))
+         (r12 (reasoner:invariant! r11 "inv-no-airborne-slide"
+                (hash "when" (list (list "runner" "airborne" #t)
+                                   (list "runner" "sliding" #t))
+                      "message" "runner cannot be simultaneously airborne and sliding"))))
+    r12))
+
+; Track corridor AABB in world frame: valid lanes z in [-2.4, 2.4], y in [-0.5, 6.0].
+(define (embodied-track-corridor)
+  (sp:aabb (sp:vec3 -1000000.0 -0.5 -2.4)
+           (sp:vec3 1000000.0 6.0 2.4)))
+
+; Build action contracts for lane-left, lane-right, jump, slide, cruise.
+(define (embodied-make-contracts)
+  (let* ((corridor (embodied-track-corridor))
+         (alive-fn (lambda (ctx)
+                     (equal? (ws:value (hash-ref ctx "world") "runner" "alive") #t)))
+         (fresh-spec (hash "sensor" "road" "max-age-ms" EMBODIED-FRESH-MAX-MS))
+         (r0 (ac:make))
+         (r1 (ac:define! r0 "lane-left"
+               (hash "description" "shift runner one lane left"
+                     "resources" (list "runner-body")
+                     "fallback" "cruise"
+                     "freshness" fresh-spec
+                     "spatial-check" (hash "envelope" corridor)
+                     "precondition" (lambda (ctx)
+                                      (let ((w (hash-ref ctx "world")))
+                                        (and (equal? (ws:value w "runner" "alive") #t)
+                                             (> (or (ws:value w "runner" "lane") 0) 0)
+                                             (equal? (ws:value w "lane-left" "status") "clear"))))
+                     "invariant" alive-fn
+                     "fn" (lambda (ctx) (hash "ok" #t "action" "lane-left")))))
+         (r2 (ac:define! r1 "lane-right"
+               (hash "description" "shift runner one lane right"
+                     "resources" (list "runner-body")
+                     "fallback" "cruise"
+                     "freshness" fresh-spec
+                     "spatial-check" (hash "envelope" corridor)
+                     "precondition" (lambda (ctx)
+                                      (let ((w (hash-ref ctx "world")))
+                                        (and (equal? (ws:value w "runner" "alive") #t)
+                                             (< (or (ws:value w "runner" "lane") 2) 2)
+                                             (equal? (ws:value w "lane-right" "status") "clear"))))
+                     "invariant" alive-fn
+                     "fn" (lambda (ctx) (hash "ok" #t "action" "lane-right")))))
+         (r3 (ac:define! r2 "jump"
+               (hash "description" "jump over hurdle or gap"
+                     "resources" (list "runner-body")
+                     "fallback" "cruise"
+                     "freshness" fresh-spec
+                     "spatial-check" (hash "envelope" corridor)
+                     "precondition" (lambda (ctx)
+                                      (let ((w (hash-ref ctx "world")))
+                                        (and (equal? (ws:value w "runner" "alive") #t)
+                                             (not (equal? (ws:value w "runner" "airborne") #t)))))
+                     "invariant" alive-fn
+                     "fn" (lambda (ctx) (hash "ok" #t "action" "jump")))))
+         (r4 (ac:define! r3 "slide"
+               (hash "description" "slide under gate or flyer"
+                     "resources" (list "runner-body")
+                     "fallback" "cruise"
+                     "freshness" fresh-spec
+                     "spatial-check" (hash "envelope" corridor)
+                     "precondition" (lambda (ctx)
+                                      (let ((w (hash-ref ctx "world")))
+                                        (and (equal? (ws:value w "runner" "alive") #t)
+                                             (not (equal? (ws:value w "runner" "airborne") #t)))))
+                     "invariant" alive-fn
+                     "fn" (lambda (ctx) (hash "ok" #t "action" "slide")))))
+         (r5 (ac:define! r4 "cruise"
+               (hash "description" "hold current lane safely"
+                     "resources" (list)
+                     "precondition" alive-fn
+                     "invariant" alive-fn
+                     "fn" (lambda (ctx) (hash "ok" #t "action" "cruise"))))))
+    r5))
+
+; Build the runner reactive behavior tree.
+(define (embodied-make-tree)
+  (let* ((gate-act
+           (lambda (act-name)
+             (bt:action
+               (string-append "act-" act-name)
+               (lambda (ctx)
+                 (let* ((bb (hash-ref ctx "bb"))
+                        (reg (bt:bb-get bb "reg"))
+                        (ac-ctx (bt:bb-get bb "ac-ctx"))
+                        (g (ac:gate-action reg act-name ac-ctx))
+                        (ok (equal? (hash-ref g "accepted" #f) #t)))
+                   (if ok
+                     (hash "status" "success"
+                           "bb" (bt:bb-set (bt:bb-set bb "decision" act-name) "gate" g))
+                     (hash "status" "failure"
+                           "bb" (bt:bb-set (bt:bb-set bb "last-reject" g) "gate" g))))))))
+         (want-act
+           (lambda (name act-name)
+             (bt:condition
+               name
+               (lambda (ctx)
+                 (let ((recs (bt:bb-get (hash-ref ctx "bb") "recommended-list" (list))))
+                   (let loop ((xs recs))
+                     (cond
+                       ((or (null? xs) (not (pair? xs))) #f)
+                       ((equal? (car xs) act-name) #t)
+                       (else (loop (cdr xs))))))))))
+         (b-dodge-r (bt:sequence "dodge-right"
+                      (list (want-act "want-right" "lane-right")
+                            (gate-act "lane-right"))))
+         (b-dodge-l (bt:sequence "dodge-left"
+                      (list (want-act "want-left" "lane-left")
+                            (gate-act "lane-left"))))
+         (b-jump (bt:sequence "jump-over"
+                   (list (want-act "want-jump" "jump")
+                         (gate-act "jump"))))
+         (b-slide (bt:sequence "slide-under"
+                    (list (want-act "want-slide" "slide")
+                          (gate-act "slide"))))
+         (b-cruise (bt:action "cruise-hold"
+                     (lambda (ctx)
+                       (let ((bb (hash-ref ctx "bb")))
+                         (hash "status" "success"
+                               "bb" (bt:bb-set bb "decision" "cruise")))))))
+    (let ((b-cruise-fast (bt:sequence "cruise-fast"
+                           (list (want-act "want-cruise" "cruise")
+                                 b-cruise))))
+      (bt:reactive-selector "runner-root"
+        (list b-cruise-fast b-dodge-r b-dodge-l b-jump b-slide b-cruise)))))
+
+; Create a fresh embodied runner agent state (value-semantic hash).
+(define (embodied-make . rest)
+  (if (not embodied-stdlib-loaded)
+    (hash "available" #f "ticks" 0)
+    (let* ((now0 (if (and (pair? rest) (number? (car rest))) (car rest) 0))
+           (wd-ms (if (and (pair? rest) (pair? (cdr rest)) (number? (car (cdr rest))))
+                    (car (cdr rest))
+                    EMBODIED-WATCHDOG-MS))
+           (wd (tg:watchdog (hash "now" now0 "timeout-ms" wd-ms)))
+           (tf0 (sp:tf-add!
+                  (sp:tf-add! (sp:tf-make) "world" #f (sp:se3-identity) (hash))
+                  "road" "world" (sp:se3-identity) (hash))))
+      (hash "available" #t
+            "world" (ws:empty)
+            "reasoner" (embodied-make-reasoner)
+            "contracts" (embodied-make-contracts)
+            "tree" (embodied-make-tree)
+            "bt-state" (bt:make-state (hash "now" now0))
+            "tf" tf0
+            "clock" (tg:make-clock now0)
+            "watchdog" wd
+            "danger-history" (tg:history (hash "limit" 16))
+            "sensor-ts" now0
+            "last-expire-ms" now0
+            "last-perc" #f
+            "last-recs" (list "cruise")
+            "last-pose" #f
+            "ticks" 0
+            "bt-ticks" 0
+            "gate-accepted" 0
+            "gate-rejected" 0
+            "stale-rejections" 0
+            "spatial-rejections" 0
+            "precondition-rejections" 0
+            "watchdog-timeouts" 0
+            "danger-sustained" #f
+            "last-action" "cruise"
+            "last-bt-status" "idle"
+            "last-ahead" "none"
+            "last-ahead-local-x" 999.0
+            "last-world-facts" 0
+            "last-derived-facts" 0
+            "last-explanation-rule" ""))))
+
+; Replace previous value(s) for (ent, pred) only when old != new.
+(define (embodied-sync-fact w ent pred old-val new-val force? fopts)
+  (if (and (not force?) (equal? old-val new-val))
+    w
+    (let ((w1 (if force?
+                (let loop ((vs (ws:values w ent pred)) (acc w))
+                  (if (or (null? vs) (not (pair? vs)))
+                    acc
+                    (loop (cdr vs)
+                          (ws:retract! acc ent pred (car vs)
+                                       (hash "ts" (hash-ref fopts "ts" 0))))))
+                (ws:retract! w ent pred old-val
+                             (hash "ts" (hash-ref fopts "ts" 0))))))
+      (ws:assert! w1 ent pred new-val fopts))))
+
+; Update world-state perception, tf-tree, temporal-guard, reasoner, BT, and action-contract.
+(define (embodied-step em p pieces-or-live now-ms . rest)
+  (if (or (not embodied-stdlib-loaded) (not (hash-ref em "available" #f)))
+    (hash "state" em "action" "cruise" "gate" #f "fresh" #t "watchdog" "ok" "explanation" #f)
+    (let* ((opts (if (and (pair? rest) (hash? (car rest))) (car rest) (hash)))
+           (sensor-ts (hash-ref opts "sensor-ts" now-ms))
+           (px (exact->inexact (player-x p)))
+           (py (exact->inexact (player-y p)))
+           (lane-f (body-lane p))
+           (lane (inexact->exact (floor (+ lane-f 0.5))))
+           (airborne (> py 0.05))
+           (sliding (> (pxs p 3) 0.0))
+           (alive (player-alive? p))
+           ; 1. Temporal guard: clock, freshness, watchdog
+           (clk (tg:clock-set (hash-ref em "clock") now-ms))
+           (fresh-info (tg:freshness sensor-ts EMBODIED-FRESH-MAX-MS clk))
+           (is-fresh (equal? (hash-ref fresh-info "fresh" #f) #t))
+           (wd1 (tg:watchdog-tick (hash-ref em "watchdog") clk))
+           (wd-was-timeout (string=? (tg:watchdog-state wd1) "timeout"))
+           (wd2 (tg:watchdog-heartbeat wd1 clk))
+           ; 2. Scan upcoming road & hazards
+           (scan (embodied-scan-pieces pieces-or-live px lane-f))
+           (ahead-q (hash-ref scan "ahead" #f))
+           (ahead-dx (exact->inexact (hash-ref scan "ahead-dx" 999.0)))
+           (ahead-k (if ahead-q (piece-k ahead-q) 0.0))
+           (ahead-kind (if ahead-q (embodied-kind-name ahead-k) "none"))
+           (ahead-urgent (if ahead-q (embodied-urgent? ahead-k ahead-dx) #f))
+           (left-st (embodied-lane-status scan (- lane 1)))
+           (right-st (embodied-lane-status scan (+ lane 1)))
+           ; Danger debounce history
+           (dh1 (tg:push! (hash-ref em "danger-history") now-ms ahead-urgent))
+           (danger-sust (tg:sustained-for? dh1 #t 120 clk))
+           ; 3. Spatial: update tf-tree only when runner pose changed
+           (runner-z (embodied-lane-z lane))
+           (cur-pose (list px py runner-z))
+           (prev-pose (hash-ref em "last-pose" #f))
+           (tf1 (if (or (not ahead-q) (equal? cur-pose prev-pose))
+                  (hash-ref em "tf")
+                  (sp:tf-add! (hash-ref em "tf") "runner" "road"
+                              (sp:se3 (sp:quat-identity) (sp:vec3 px py runner-z))
+                              (hash "static" #f "ts" now-ms))))
+           (ahead-local-x
+             (if ahead-q
+               (let ((lk (sp:tf-lookup tf1 "runner" "world")))
+                 (if (hash-ref lk "ok" #f)
+                   (let* ((hl (piece-lane ahead-q))
+                          (hz (embodied-lane-z (if (< hl -0.5) lane-f hl)))
+                          (h-world (sp:vec3 (exact->inexact (piece-x ahead-q))
+                                            (exact->inexact (piece-y ahead-q))
+                                            hz))
+                          (h-local (sp:se3-transform-point (hash-ref lk "transform") h-world)))
+                     (sp:vec3-x h-local))
+                   999.0))
+               999.0))
+           ; 4. World-state: diff against cached perception; run ws:expire! when TTL window elapses
+           (cur-perc (list lane airborne sliding alive ahead-kind ahead-urgent left-st right-st))
+           (prev-perc (hash-ref em "last-perc" #f))
+           (last-exp (hash-ref em "last-expire-ms" 0))
+           (need-expire (or (not (pair? prev-perc))
+                            (>= (- now-ms last-exp) EMBODIED-FACT-TTL-MS)))
+           (perc-changed (or need-expire (not (equal? cur-perc prev-perc))))
+           (fopts (hash "ts" sensor-ts "ttl" EMBODIED-FACT-TTL-MS "confidence" 0.95 "policy" "latest"))
+           (w8 (if (not perc-changed)
+                 (hash-ref em "world")
+                 (let* ((w0 (if need-expire (ws:expire! (hash-ref em "world") now-ms) (hash-ref em "world")))
+                        (force? (or need-expire (not (pair? prev-perc))))
+                        (ol (if (pair? prev-perc) (list-ref prev-perc 0) #f))
+                        (oa (if (pair? prev-perc) (list-ref prev-perc 1) #f))
+                        (os (if (pair? prev-perc) (list-ref prev-perc 2) #f))
+                        (ov (if (pair? prev-perc) (list-ref prev-perc 3) #f))
+                        (ok (if (pair? prev-perc) (list-ref prev-perc 4) #f))
+                        (ou (if (pair? prev-perc) (list-ref prev-perc 5) #f))
+                        (oll (if (pair? prev-perc) (list-ref prev-perc 6) #f))
+                        (olr (if (pair? prev-perc) (list-ref prev-perc 7) #f))
+                        (w1 (embodied-sync-fact w0 "runner" "lane" ol lane force? fopts))
+                        (w2 (embodied-sync-fact w1 "runner" "airborne" oa airborne force? fopts))
+                        (w3 (embodied-sync-fact w2 "runner" "sliding" os sliding force? fopts))
+                        (w4 (embodied-sync-fact w3 "runner" "alive" ov alive force? fopts))
+                        (w5 (embodied-sync-fact w4 "ahead" "kind" ok ahead-kind force? fopts))
+                        (w6 (embodied-sync-fact w5 "ahead" "urgent" ou ahead-urgent force? fopts))
+                        (w7 (embodied-sync-fact w6 "lane-left" "status" oll left-st force? fopts)))
+                   (embodied-sync-fact w7 "lane-right" "status" olr right-st force? fopts))))
+           ; 5. Reasoner: incremental symbolic derivation
+           (r-out (reasoner:incremental! (hash-ref em "reasoner") w8 (hash)))
+           (rs1 (hash-ref r-out "reasoner"))
+           (w9 (hash-ref r-out "world"))
+           (recs (if perc-changed (ws:values w9 "runner" "recommended") (hash-ref em "last-recs" (list "cruise"))))
+           (rec-head (if (pair? recs) (car recs) "cruise"))
+           (target-lane
+             (cond
+               ((equal? rec-head "lane-left") (- lane 1))
+               ((equal? rec-head "lane-right") (+ lane 1))
+               (else lane)))
+           (target-pos (sp:vec3 px py (embodied-lane-z target-lane)))
+           (ac-ctx (hash "world" w9
+                         "now" now-ms
+                         "timestamps" (hash "road" sensor-ts)
+                         "position" target-pos
+                         "reasoner" rs1))
+           ; 6. Behavior tree tick with blackboard
+           (bt-st0 (hash-ref em "bt-state"))
+           (bb0 (bt:bb-set
+                  (bt:bb-set
+                    (bt:bb-set
+                      (bt:bb-set (bt:bb) "reg" (hash-ref em "contracts"))
+                      "ac-ctx" ac-ctx)
+                    "recommended-list" recs)
+                  "decision" "cruise"))
+           (bt-st1 (bt:tick-at (hash-ref em "tree")
+                               (hash-set bt-st0 "bb" bb0)
+                               now-ms))
+           (bb1 (hash-ref bt-st1 "bb" bb0))
+           (decision (bt:bb-get bb1 "decision" "cruise"))
+           (gate-res (bt:bb-get bb1 "gate" #f))
+           (last-rej (bt:bb-get bb1 "last-reject" #f))
+           (bt-status (bt:last-status bt-st1))
+           (gate-ok (and (hash? gate-res) (equal? (hash-ref gate-res "accepted" #f) #t)))
+           (rej-obj (if (hash? last-rej) last-rej (if (and (hash? gate-res) (not gate-ok)) gate-res #f)))
+           (rej-kind (if (hash? rej-obj) (hash-ref rej-obj "kind" "") ""))
+           (expl (if (not (string=? decision "cruise"))
+                   (reasoner:explain rs1 w9 (list "runner" "recommended" decision))
+                   #f))
+           (expl-rule (if (hash? expl) (hash-ref expl "rule" "") ""))
+           (wf-cnt (if perc-changed (ws:count w9) (hash-ref em "last-world-facts" 0)))
+           (df-cnt (if perc-changed (length (ws:derived-facts w9)) (hash-ref em "last-derived-facts" 0)))
+           (em2 (hash "available" #t
+                      "world" w9
+                      "reasoner" rs1
+                      "contracts" (hash-ref em "contracts")
+                      "tree" (hash-ref em "tree")
+                      "bt-state" bt-st1
+                      "tf" tf1
+                      "clock" clk
+                      "watchdog" wd2
+                      "danger-history" dh1
+                      "sensor-ts" sensor-ts
+                      "last-expire-ms" (if need-expire now-ms last-exp)
+                      "last-perc" cur-perc
+                      "last-recs" recs
+                      "last-pose" cur-pose
+                      "ticks" (+ (hash-ref em "ticks" 0) 1)
+                      "bt-ticks" (+ (hash-ref em "bt-ticks" 0) 1)
+                      "gate-accepted" (+ (hash-ref em "gate-accepted" 0) (if gate-ok 1 0))
+                      "gate-rejected" (+ (hash-ref em "gate-rejected" 0) (if (hash? rej-obj) 1 0))
+                      "stale-rejections" (+ (hash-ref em "stale-rejections" 0)
+                                            (if (string=? rej-kind "stale-data") 1 0))
+                      "spatial-rejections" (+ (hash-ref em "spatial-rejections" 0)
+                                              (if (string=? rej-kind "spatial") 1 0))
+                      "precondition-rejections" (+ (hash-ref em "precondition-rejections" 0)
+                                                   (if (string=? rej-kind "precondition") 1 0))
+                      "watchdog-timeouts" (+ (hash-ref em "watchdog-timeouts" 0)
+                                             (if wd-was-timeout 1 0))
+                      "danger-sustained" danger-sust
+                      "last-action" decision
+                      "last-bt-status" bt-status
+                      "last-ahead" ahead-kind
+                      "last-ahead-local-x" ahead-local-x
+                      "last-world-facts" wf-cnt
+                      "last-derived-facts" df-cnt
+                      "last-explanation-rule" expl-rule)))
+      (hash "state" em2
+            "action" decision
+            "gate" (if (hash? gate-res) gate-res rej-obj)
+            "fresh" is-fresh
+            "watchdog" (if wd-was-timeout "timeout" "ok")
+            "explanation" expl))))
+
+; Apply an embodied decision ("lane-left"/"lane-right"/"jump"/"slide"/"cruise") to player.
+(define (embodied-apply-action p action)
+  (cond
+    ((string=? action "lane-left") (press-lane p -1.0))
+    ((string=? action "lane-right") (press-lane p 1.0))
+    ((string=? action "jump") (press-jump p))
+    ((string=? action "slide") (press-slide p))
+    (else p)))
+
+; Drop-in embodied autopilot step.
+(define (embodied-autopilot-press p pieces rules em now-ms . rest)
+  (let* ((opts (if (and (pair? rest) (hash? (car rest))) (car rest) (hash)))
+         (res (embodied-step em p pieces now-ms opts))
+         (em2 (hash-ref res "state"))
+         (act (hash-ref res "action" "cruise"))
+         (p2 (if (player-alive? p) (embodied-apply-action p act) p)))
+    (list p2 em2 act)))
+
+; Gate an explicit action through action-contract.
+(define (embodied-gate-input em p action now-ms . rest)
+  (if (or (not embodied-stdlib-loaded) (not (hash-ref em "available" #f)))
+    (hash "accepted" #t "action" action "kind" "pass")
+    (let* ((opts (if (and (pair? rest) (hash? (car rest))) (car rest) (hash)))
+           (sensor-ts (hash-ref opts "sensor-ts" (hash-ref em "sensor-ts" now-ms)))
+           (px (exact->inexact (player-x p)))
+           (py (exact->inexact (player-y p)))
+           (lane (inexact->exact (floor (+ (body-lane p) 0.5))))
+           (target-lane
+             (cond
+               ((string=? action "lane-left") (- lane 1))
+               ((string=? action "lane-right") (+ lane 1))
+               (else lane)))
+           (target-pos (sp:vec3 px py (embodied-lane-z target-lane)))
+           (ctx (hash "world" (hash-ref em "world")
+                      "now" now-ms
+                      "timestamps" (hash "road" sensor-ts)
+                      "position" target-pos
+                      "reasoner" (hash-ref em "reasoner"))))
+      (ac:gate-action (hash-ref em "contracts") action ctx))))
+
+; Compact JSON-serializable telemetry snapshot.
+(define (embodied-snapshot-of em)
+  (if (or (not embodied-stdlib-loaded) (not (hash? em)) (not (hash-ref em "available" #f)))
+    (hash "available" #f "ticks" 0)
+    (hash "available" #t
+          "ticks" (hash-ref em "ticks" 0)
+          "bt-ticks" (hash-ref em "bt-ticks" 0)
+          "gate-accepted" (hash-ref em "gate-accepted" 0)
+          "gate-rejected" (hash-ref em "gate-rejected" 0)
+          "stale-rejections" (hash-ref em "stale-rejections" 0)
+          "spatial-rejections" (hash-ref em "spatial-rejections" 0)
+          "precondition-rejections" (hash-ref em "precondition-rejections" 0)
+          "watchdog-timeouts" (hash-ref em "watchdog-timeouts" 0)
+          "danger-sustained" (hash-ref em "danger-sustained" #f)
+          "last-action" (hash-ref em "last-action" "cruise")
+          "last-bt-status" (hash-ref em "last-bt-status" "idle")
+          "last-ahead" (hash-ref em "last-ahead" "none")
+          "last-ahead-local-x" (hash-ref em "last-ahead-local-x" 999.0)
+          "world-facts" (hash-ref em "last-world-facts" 0)
+          "derived-facts" (hash-ref em "last-derived-facts" 0)
+          "last-explanation-rule" (hash-ref em "last-explanation-rule" ""))))
+
+(define (embodied-mermaid-of em)
+  (if (or (not embodied-stdlib-loaded) (not (hash? em)) (not (hash-ref em "available" #f)))
+    ""
+    (bt:export-mermaid (hash-ref em "tree") (hash-ref em "bt-state"))))
+
+; Process-global live embodied supervisor state used by core/main.aura.
+(define embodied-live-state #f)
+(define embodied-live-counter 0)
+
+(define (embodied-live-reset! . rest)
+  (let ((now0 (if (and (pair? rest) (number? (car rest))) (car rest) 0)))
+    (set! embodied-live-counter 0)
+    (set! embodied-live-state (embodied-make now0 EMBODIED-LIVE-WATCHDOG-MS))
+    #t))
+
+(define (embodied-live-tick! p live-or-pieces now-ms)
+  (if (not embodied-stdlib-loaded)
+    #f
+    (begin
+      (if (not (hash? embodied-live-state))
+        (embodied-live-reset! now-ms)
+        #f)
+      (set! embodied-live-counter (+ embodied-live-counter 1))
+      (if (= (modulo embodied-live-counter EMBODIED-LIVE-STRIDE) 1)
+        (let ((res (embodied-step embodied-live-state p live-or-pieces now-ms)))
+          (set! embodied-live-state (hash-ref res "state" embodied-live-state))
+          res)
+        #f))))
+
+(define (embodied-live-snapshot)
+  (embodied-snapshot-of embodied-live-state))
+
+(define (embodied-live-mermaid)
+  (embodied-mermaid-of embodied-live-state))

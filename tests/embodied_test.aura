@@ -1,0 +1,179 @@
+; Tests for lib/embodied.aura (Aura v0.3.17 embodied common-sense stdlib):
+;   1. std/world-state: timestamped, confidence-scored perception + TTL expiry
+;   2. std/reasoner: symbolic avoidance rules, explanation chains, conflict invariant
+;   3. std/spatial: SE(3) tf-tree world->road->runner + track corridor envelope
+;   4. std/temporal-guard: perception freshness, danger debounce, tick watchdog timeout
+;   5. std/behavior-tree: reactive selector, blackboard, safe fallback, Mermaid export
+;   6. std/action-contract: precondition, stale-data, spatial rejections & acceptance
+;   7. End-to-end embodied autopilot run over real aura-runner physics & obstacles
+
+(require "lib/embodied")
+(require "lib/phys")
+
+(define failed 0)
+(define (expect name ok)
+  (if ok
+    #t
+    (begin
+      (display "FAIL: ")(display name)(newline)
+      (set! failed (+ failed 1)))))
+
+(define require-env (try (getenv "LUMEN_REQUIRE_EMBODIED") (catch (e) "")))
+
+(if (not (embodied-available?))
+  (if (and (string? require-env) (string=? require-env "1"))
+    (begin
+      (display "FAIL: embodied-stdlib-required-but-unavailable")(newline)
+      (exit 1))
+    (begin
+      (display "SKIP: embodied_test (Aura stdlib < v0.3.17)")(newline)
+      (exit 0)))
+  #t)
+
+; Helper: make a player on a given lane at x, optionally airborne.
+(define (mk-player x lane y)
+  (let ((lx (* (- (exact->inexact lane) 1.0) 1.8)))
+    (pset (pset (pset (pset (make-player 1.0) 0 (exact->inexact x))
+                            1 (exact->inexact y))
+                      9 (exact->inexact lane))
+          10 lx)))
+
+; 1. Hurdle ahead -> world-state + reasoner + spatial tf + BT + action-contract => jump
+(define em0 (embodied-make 1000))
+(define p-mid (mk-player 10.0 1 0.0))
+(define hurdle-road (list (piece 1.0 0.0 60.0 0.5 0.0 -1.0)
+                          (piece 2.0 12.5 0.6 0.8 0.0 1.0)))
+(define r-jump (embodied-step em0 p-mid hurdle-road 1016))
+(define em1 (hash-ref r-jump "state"))
+(expect "hurdle-action-jump" (string=? (hash-ref r-jump "action") "jump"))
+(expect "hurdle-fresh" (equal? (hash-ref r-jump "fresh") #t))
+(expect "hurdle-watchdog-ok" (string=? (hash-ref r-jump "watchdog") "ok"))
+(expect "hurdle-expl-rule"
+  (string=? (hash-ref (embodied-snapshot-of em1) "last-explanation-rule") "r-jump-hurdle"))
+(expect "hurdle-local-x-close"
+  (let ((lx (hash-ref (embodied-snapshot-of em1) "last-ahead-local-x")))
+    (and (> lx 2.0) (< lx 3.0))))
+(expect "hurdle-world-facts" (>= (hash-ref (embodied-snapshot-of em1) "world-facts") 8))
+(expect "hurdle-derived-facts" (>= (hash-ref (embodied-snapshot-of em1) "derived-facts") 1))
+(expect "hurdle-gate-accepted" (= (hash-ref (embodied-snapshot-of em1) "gate-accepted") 1))
+
+; 2. Gate ahead -> slide
+(define gate-road (list (piece 1.0 0.0 60.0 0.5 0.0 -1.0)
+                        (piece 4.0 13.0 0.6 0.9 1.0 1.0)))
+(define r-slide (embodied-step em1 p-mid gate-road 1032))
+(define em2 (hash-ref r-slide "state"))
+(expect "gate-action-slide" (string=? (hash-ref r-slide "action") "slide"))
+(expect "gate-expl-rule"
+  (string=? (hash-ref (embodied-snapshot-of em2) "last-explanation-rule") "r-slide-gate"))
+
+; 3. Block ahead on lane 1 with lane 2 clear -> lane-right; with lane 2 blocked -> lane-left
+(define block-road-r (list (piece 1.0 0.0 60.0 0.5 0.0 -1.0)
+                           (piece 5.0 14.0 0.7 1.2 0.0 1.0)))
+(define r-dodge-r (embodied-step em2 p-mid block-road-r 1048))
+(define em3 (hash-ref r-dodge-r "state"))
+(expect "block-dodge-right" (string=? (hash-ref r-dodge-r "action") "lane-right"))
+
+(define block-road-l (list (piece 1.0 0.0 60.0 0.5 0.0 -1.0)
+                           (piece 5.0 14.0 0.7 1.2 0.0 1.0)
+                           (piece 5.0 14.5 0.7 1.2 0.0 2.0)))
+(define r-dodge-l (embodied-step em3 p-mid block-road-l 1064))
+(define em4 (hash-ref r-dodge-l "state"))
+(expect "block-dodge-left" (string=? (hash-ref r-dodge-l "action") "lane-left"))
+
+; 4. Flyer ahead with both neighbors blocked -> fallback rule recommends slide
+(define flyer-trap (list (piece 1.0 0.0 60.0 0.5 0.0 -1.0)
+                         (piece 8.0 14.0 0.6 0.6 0.8 1.0)
+                         (piece 5.0 14.0 0.7 1.2 0.0 0.0)
+                         (piece 5.0 14.0 0.7 1.2 0.0 2.0)))
+(define r-flyer (embodied-step em4 p-mid flyer-trap 1080))
+(define em5 (hash-ref r-flyer "state"))
+(expect "flyer-boxed-slide" (string=? (hash-ref r-flyer "action") "slide"))
+
+; 5. Temporal guard: stale perception (> 250ms old) rejected by action-contract -> BT falls back to cruise
+(define r-stale (embodied-step em5 p-mid hurdle-road 1600 (hash "sensor-ts" 1100)))
+(define em6 (hash-ref r-stale "state"))
+(expect "stale-detected" (equal? (hash-ref r-stale "fresh") #f))
+(expect "stale-fallback-cruise" (string=? (hash-ref r-stale "action") "cruise"))
+(expect "stale-rejection-counted" (>= (hash-ref (embodied-snapshot-of em6) "stale-rejections") 1))
+; Watchdog also detected the 520ms gap (1080 -> 1600 > 150ms)!
+(expect "watchdog-timeout-detected" (string=? (hash-ref r-stale "watchdog") "timeout"))
+(expect "watchdog-timeout-counted" (>= (hash-ref (embodied-snapshot-of em6) "watchdog-timeouts") 1))
+
+; 6. Action-contract rejections: airborne jump (precondition) & lane-left at lane 0 (precondition/spatial)
+(define p-air (mk-player 10.0 1 1.2))
+(define r-air (embodied-step em6 p-air hurdle-road 1616))
+(define em7 (hash-ref r-air "state"))
+(expect "airborne-jump-rejected-fallback-cruise" (string=? (hash-ref r-air "action") "cruise"))
+(expect "airborne-precondition-counted"
+  (>= (hash-ref (embodied-snapshot-of em7) "precondition-rejections") 1))
+
+(define p-left (mk-player 10.0 0 0.0))
+(define r-left-sync (embodied-step em7 p-left (list (piece 1.0 0.0 60.0 0.5 0.0 -1.0)) 1632))
+(define em8 (hash-ref r-left-sync "state"))
+(define g-oob (embodied-gate-input em8 p-left "lane-left" 1632))
+(expect "lane-left-at-lane0-rejected" (equal? (hash-ref g-oob "accepted" #t) #f))
+
+; 7. Danger debounce sustained-for? over > 120 ms of continuous urgent hazard
+(define em-deb0 (embodied-make 2000))
+(define em-deb1 (hash-ref (embodied-step em-deb0 p-mid hurdle-road 2000) "state"))
+(define em-deb2 (hash-ref (embodied-step em-deb1 p-mid hurdle-road 2060) "state"))
+(define em-deb3 (hash-ref (embodied-step em-deb2 p-mid hurdle-road 2130) "state"))
+(expect "danger-sustained-true" (equal? (hash-ref (embodied-snapshot-of em-deb3) "danger-sustained") #t))
+
+; 8. Mermaid export from behavior tree
+(define mmd (embodied-mermaid-of em8))
+(expect "bt-mermaid-nonempty" (and (string? mmd) (> (string-length mmd) 20)))
+
+; 9. End-to-end headless embodied autopilot run over real step-live physics!
+(define rules (rules-of 32.0 11.2 8.0 0.48 0.12 0.12))
+(define course
+  (list
+    (piece 1.0 -5.0 140.0 0.5 0.0 -1.0)
+    (piece 2.0 16.0 0.5 0.7 0.0 1.0)   ; hurdle on lane 1 -> jump
+    (piece 4.0 32.0 0.5 0.8 1.0 1.0)   ; gate on lane 1 -> slide
+    (piece 5.0 48.0 0.7 1.2 0.0 1.0)   ; block on lane 1 -> lane-right to lane 2
+    (piece 2.0 66.0 0.5 0.7 0.0 2.0)   ; hurdle on lane 2 -> jump
+    (piece 5.0 82.0 0.7 1.2 0.0 2.0))) ; block on lane 2 -> lane-left to lane 1
+
+(define st-live (live-absorb (live-blank) course))
+(define sim-res
+  (let loop ((i 0) (p (make-player 1.0)) (st st-live) (em (embodied-make 0))
+             (jumps 0) (slides 0) (swaps 0))
+    (if (or (>= i 750) (not (player-alive? p)) (>= (player-x p) 95.0))
+      (hash "alive" (player-alive? p) "x" (player-x p) "steps" i
+            "jumps" jumps "slides" slides "swaps" swaps "em" em)
+      (let* ((now (* i 16))
+             (ap (embodied-autopilot-press p st rules em now))
+             (p1 (car ap))
+             (em1 (car (cdr ap)))
+             (act (car (cdr (cdr ap))))
+             (sr (step-live p1 st rules PHYS-DT))
+             (p2 (car sr))
+             (st2 (car (cdr sr))))
+        (loop (+ i 1) p2 st2 em1
+              (+ jumps (if (string=? act "jump") 1 0))
+              (+ slides (if (string=? act "slide") 1 0))
+              (+ swaps (if (or (string=? act "lane-left") (string=? act "lane-right")) 1 0)))))))
+
+(expect "e2e-autopilot-alive" (equal? (hash-ref sim-res "alive") #t))
+(expect "e2e-autopilot-cleared-course" (>= (hash-ref sim-res "x") 95.0))
+(expect "e2e-autopilot-did-jumps" (> (hash-ref sim-res "jumps") 0))
+(expect "e2e-autopilot-did-slides" (> (hash-ref sim-res "slides") 0))
+(expect "e2e-autopilot-did-swaps" (> (hash-ref sim-res "swaps") 0))
+
+(if (= failed 0)
+  (begin
+    (display "embodied_test: OK (steps=")
+    (display (hash-ref sim-res "steps"))
+    (display " x=")
+    (display (floor (hash-ref sim-res "x")))
+    (display " jumps=")
+    (display (hash-ref sim-res "jumps"))
+    (display " slides=")
+    (display (hash-ref sim-res "slides"))
+    (display " swaps=")
+    (display (hash-ref sim-res "swaps"))
+    (display ")")(newline))
+  (begin
+    (display "embodied_test: FAILED ")(display failed)(newline)
+    (exit 1)))
