@@ -1,0 +1,166 @@
+; Embodied AI auto-run evaluation (headless, AI test runner only).
+;
+; The embodied pipeline no longer runs in real player sessions. This script
+; is the AI automatic test runner that uses it: an AI runner is driven by
+; lib/embodied.aura through the time-sliced auto driver (one phase per
+; physics step), over seeded roads, for several evolution rounds. Between
+; rounds the AI evolves its reaction lead from what it observed (crashes,
+; near misses and rejected gates), and the per-round metrics show whether
+; the AI auto-run capability improves:
+;   distance         mean survival distance (m), first crash or road end
+;   crash-rate       runs that died / runs (strict fairness rules: a hit ends the run)
+;   gate-reject-rate action-contract rejections / behavior-tree ticks
+;   slice p99/max    embodied work per AI tick (ms), budget target <= 2 ms
+;
+;   aura --quiet --preset dev --grant ffi scripts/embodied-eval.aura
+;   EMBODIED_EVAL_ROUNDS=6 EMBODIED_EVAL_SEEDS=4 aura ... scripts/embodied-eval.aura
+(require "lib/embodied")
+(require "lib/phys")
+(require "lib/gen")
+(try (require "std/ffi" all:) (catch (e) #f))
+
+(define (env-num name fallback)
+  (let ((raw (try (getenv name) (catch (e) ""))))
+    (let ((n (if (and (string? raw) (> (string-length raw) 0)) (string->number raw) #f)))
+      (if (number? n) n fallback))))
+
+(define ROUNDS (inexact->exact (floor (env-num "EMBODIED_EVAL_ROUNDS" 5))))
+(define SEEDS (inexact->exact (floor (env-num "EMBODIED_EVAL_SEEDS" 3))))
+(define ROAD-END (exact->inexact (env-num "EMBODIED_EVAL_ROAD_M" 600.0)))
+; The game's own feel rules (band 2), strict: any hit ends the run.
+(define rules (hash-set (feel-rules 2) "strict" #t))
+(define SPEED (exact->inexact (hash-ref rules "speed" 10.0)))
+(define AUTO-OPTS (hash "g" (exact->inexact (hash-ref rules "g" 32.0))))
+; Enough physics steps to reach the road end at the base speed, plus slack
+; for drag after a bump.
+(define MAX-STEPS (inexact->exact (floor (* 1.5 60.0 (/ ROAD-END SPEED)))))
+
+(define (fmt n)
+  (/ (round (* 100.0 (exact->inexact n))) 100.0))
+
+; Microsecond clock through libc when ffi is granted, else monotonic-ms.
+(define eval-clock
+  (try
+    (let* ((lib (c-load "libc.so.6"))
+           (fn (c-func lib "clock_gettime" "(Int Opaque) -> Int"))
+           (ts (c-alloc 16)))
+      (list fn ts (c-view ts 0 1 'i64) (c-view ts 8 1 'i64)))
+    (catch (e) #f)))
+
+(define (now-us)
+  (if (and eval-clock (= (try ((car eval-clock) 1 (car (cdr eval-clock))) (catch (e) -1)) 0))
+    (+ (* (c-view-ref (car (cdr (cdr eval-clock))) 0) 1000000)
+       (quotient (c-view-ref (car (cdr (cdr (cdr eval-clock)))) 0) 1000))
+    (* (monotonic-ms) 1000)))
+
+; Seeded road from the game's own generator: course-chunk (the paced
+; chunks the live game lays) for this seed, chunk after chunk, so the AI
+; meets the real gaps, hurdles, gates, crates, flyers and rivals at the
+; real spacing. The band ramps from 0 to 4 along the road. Chunks are
+; returned one by one, (x0 . pieces), and streamed in like the game does.
+(define (road-for seed)
+  (let loop ((i 0) (x 0.0) (out (list)))
+    (if (>= x ROAD-END)
+      (reverse (cons (cons x (list (piece 1.0 x 40.0 0.45 0.0 -1.0))) out))
+      (let* ((band (min 4 (quotient i 4)))
+             (ch (course-chunk #t seed i band SPEED 1 0 0 0 0))
+             (ch1 (if (hash? ch) ch (fallback-chunk SPEED)))
+             (span (hash-ref ch1 "x1" 20.0)))
+        (loop (+ i 1) (+ x span) (cons (cons x (shift-pieces (hash-ref ch1 "pieces") x)) out))))))
+
+; The game lays the next chunk while it is still off screen; keep the
+; live road this far ahead of the runner.
+(define STREAM-AHEAD-M 60.0)
+
+; Absorb every pending chunk that starts within STREAM-AHEAD-M of px.
+; Returns (st . pending).
+(define (stream-road st pending px)
+  (if (and (pair? pending) (< (car (car pending)) (+ px STREAM-AHEAD-M)))
+    (stream-road (live-absorb st (cdr (car pending))) (cdr pending) px)
+    (cons st pending)))
+
+(define slice-times (list))
+
+; One AI run. Returns (distance crashed? gate-rejected bt-ticks).
+(define (run-one seed lead)
+  (let ((s0 (stream-road (live-blank) (road-for seed) 0.0)))
+    (let loop ((i 0) (p (make-player 1.0)) (st (car s0)) (pending (cdr s0))
+               (au (embodied-auto-make 0 EMBODIED-LIVE-WATCHDOG-MS lead)))
+      (if (or (>= i MAX-STEPS) (not (player-alive? p)) (>= (player-x p) ROAD-END))
+        (let* ((em (embodied-auto-state au))
+               (snap (embodied-snapshot-of em)))
+          (list (player-x p)
+                (not (player-alive? p))
+                (hash-ref snap "gate-rejected" 0)
+                (hash-ref snap "bt-ticks" 0)))
+        (let* ((t0 (now-us))
+               (au1 (embodied-auto-slice! au p st (* i 16) AUTO-OPTS))
+               (t1 (now-us))
+               (p1 (embodied-auto-press au1 p))
+               (sr (step-live p1 st rules PHYS-DT))
+               (s1 (stream-road (car (cdr sr)) pending (player-x (car sr)))))
+          (set! slice-times (cons (/ (- t1 t0) 1000.0) slice-times))
+          (loop (+ i 1) (car sr) (car s1) (cdr s1) au1))))))
+
+(define (pct xs p)
+  (let* ((s (sort xs <)) (n (length s)))
+    (if (= n 0) 0.0 (list-ref s (min (- n 1) (inexact->exact (floor (* (/ p 100.0) n))))))))
+
+(define (round-eval round lead)
+  (set! slice-times (list))
+  (let loop ((seed 1) (dist 0.0) (crashes 0) (rej 0) (bt 0))
+    (if (> seed SEEDS)
+      (let* ((p99 (pct slice-times 99))
+             (mx (if (pair? slice-times) (car (sort slice-times >)) 0.0))
+             (over (length (filter (lambda (x) (> x 2.0)) slice-times))))
+        (display "round ") (display round)
+        (display " lead ") (display (fmt lead))
+        (display " distance ") (display (fmt (/ dist SEEDS)))
+        (display " crash-rate ") (display (fmt (/ crashes SEEDS)))
+        (display " gate-reject-rate ") (display (/ (floor (+ 0.5 (* 10000.0 (if (> bt 0) (exact->inexact (/ rej bt)) 0.0)))) 10000.0))
+        (display " gate-rejects ") (display rej) (display "/") (display bt)
+        (display " slice-p50 ") (display (fmt (pct slice-times 50)))
+        (display " slice-p99 ") (display (fmt p99))
+        (display " slice-max ") (display (fmt mx))
+        (display " slice-over2ms ") (display over) (display "/") (display (length slice-times))
+        (newline)
+        (list (/ dist SEEDS) (/ crashes SEEDS) lead))
+      (let ((r (run-one seed lead)))
+        (loop (+ seed 1)
+              (+ dist (car r))
+              (+ crashes (if (car (cdr r)) 1 0))
+              (+ rej (car (cdr (cdr r))))
+              (+ bt (car (cdr (cdr (cdr r))))))))))
+
+; Candidate reaction leads, tried in order. Round 0 starts from a lead
+; that reacts too early (2.0). Later rounds propose the next candidate;
+; a proposal is kept only when its mean distance beats the best so far,
+; otherwise the best lead is restored. The same seeds run every round.
+(define CANDIDATES (list 2.0 1.4 0.7 1.0 0.4 1.6))
+
+(define (candidate-at i)
+  (list-ref CANDIDATES (modulo i (length CANDIDATES))))
+
+(if (not (embodied-available?))
+  (begin (display "SKIP: embodied-eval (Aura stdlib < v0.3.17)") (newline))
+  (let loop ((round 0) (lead (candidate-at 0)) (best #f) (first-dist #f))
+    (if (>= round ROUNDS)
+      (begin
+        (display "embodied-eval done first-distance ")
+        (display (fmt (if first-dist first-dist 0.0)))
+        (display " best-distance ")
+        (display (fmt (if best (car best) 0.0)))
+        (display " best-lead ")
+        (display (fmt (if best (car (cdr (cdr best))) 0.0)))
+        (newline))
+      (let* ((res (round-eval round lead))
+             (dist (car res))
+             (crash (car (cdr res)))
+             (better (or (not best)
+                         (> dist (car best))
+                         (and (= dist (car best)) (< crash (car (cdr best))))))
+             (best1 (if better (list dist crash lead) best))
+             (best-lead (car (cdr (cdr best1))))
+             (proposal (candidate-at (+ round 1)))
+             (next-lead (if (= proposal best-lead) (candidate-at (+ round 2)) proposal)))
+        (loop (+ round 1) next-lead best1 (if first-dist first-dist dist))))))

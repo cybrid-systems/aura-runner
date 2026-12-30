@@ -42,7 +42,7 @@
 (define em0 (embodied-make 1000))
 (define p-mid (mk-player 10.0 1 0.0))
 (define hurdle-road (list (piece 1.0 0.0 60.0 0.5 0.0 -1.0)
-                          (piece 2.0 12.5 0.6 0.8 0.0 1.0)))
+                          (piece 3.0 12.5 0.6 0.8 0.0 1.0)))
 (define r-jump (embodied-step em0 p-mid hurdle-road 1016))
 (define em1 (hash-ref r-jump "state"))
 (expect "hurdle-action-jump" (string=? (hash-ref r-jump "action") "jump"))
@@ -68,14 +68,14 @@
 
 ; 3. Block ahead on lane 1 with lane 2 clear -> lane-right; with lane 2 blocked -> lane-left
 (define block-road-r (list (piece 1.0 0.0 60.0 0.5 0.0 -1.0)
-                           (piece 5.0 14.0 0.7 1.2 0.0 1.0)))
+                           (piece 7.0 14.0 0.7 1.2 0.0 1.0)))
 (define r-dodge-r (embodied-step em2 p-mid block-road-r 1048))
 (define em3 (hash-ref r-dodge-r "state"))
 (expect "block-dodge-right" (string=? (hash-ref r-dodge-r "action") "lane-right"))
 
 (define block-road-l (list (piece 1.0 0.0 60.0 0.5 0.0 -1.0)
-                           (piece 5.0 14.0 0.7 1.2 0.0 1.0)
-                           (piece 5.0 14.5 0.7 1.2 0.0 2.0)))
+                           (piece 7.0 14.0 0.7 1.2 0.0 1.0)
+                           (piece 7.0 14.5 0.7 1.2 0.0 2.0)))
 (define r-dodge-l (embodied-step em3 p-mid block-road-l 1064))
 (define em4 (hash-ref r-dodge-l "state"))
 (expect "block-dodge-left" (string=? (hash-ref r-dodge-l "action") "lane-left"))
@@ -83,8 +83,8 @@
 ; 4. Flyer ahead with both neighbors blocked -> fallback rule recommends slide
 (define flyer-trap (list (piece 1.0 0.0 60.0 0.5 0.0 -1.0)
                          (piece 8.0 14.0 0.6 0.6 0.8 1.0)
-                         (piece 5.0 14.0 0.7 1.2 0.0 0.0)
-                         (piece 5.0 14.0 0.7 1.2 0.0 2.0)))
+                         (piece 7.0 14.0 0.7 1.2 0.0 0.0)
+                         (piece 7.0 14.0 0.7 1.2 0.0 2.0)))
 (define r-flyer (embodied-step em4 p-mid flyer-trap 1080))
 (define em5 (hash-ref r-flyer "state"))
 (expect "flyer-boxed-slide" (string=? (hash-ref r-flyer "action") "slide"))
@@ -129,11 +129,11 @@
 (define course
   (list
     (piece 1.0 -5.0 140.0 0.5 0.0 -1.0)
-    (piece 2.0 16.0 0.5 0.7 0.0 1.0)   ; hurdle on lane 1 -> jump
+    (piece 3.0 16.0 0.5 0.7 0.0 1.0)   ; hurdle on lane 1 -> jump
     (piece 4.0 32.0 0.5 0.8 1.0 1.0)   ; gate on lane 1 -> slide
-    (piece 5.0 48.0 0.7 1.2 0.0 1.0)   ; block on lane 1 -> lane-right to lane 2
-    (piece 2.0 66.0 0.5 0.7 0.0 2.0)   ; hurdle on lane 2 -> jump
-    (piece 5.0 82.0 0.7 1.2 0.0 2.0))) ; block on lane 2 -> lane-left to lane 1
+    (piece 7.0 48.0 0.7 1.2 0.0 1.0)   ; block on lane 1 -> lane-right to lane 2
+    (piece 3.0 66.0 0.5 0.7 0.0 2.0)   ; hurdle on lane 2 -> jump
+    (piece 7.0 82.0 0.7 1.2 0.0 2.0))) ; block on lane 2 -> lane-left to lane 1
 
 (define st-live (live-absorb (live-blank) course))
 (define sim-res
@@ -160,6 +160,69 @@
 (expect "e2e-autopilot-did-jumps" (> (hash-ref sim-res "jumps") 0))
 (expect "e2e-autopilot-did-slides" (> (hash-ref sim-res "slides") 0))
 (expect "e2e-autopilot-did-swaps" (> (hash-ref sim-res "swaps") 0))
+
+;10. The sliced AI driver computes the same decision as one whole step.
+; Along the e2e course every whole embodied-step is replayed as a sliced
+; job (perceive / world / reason / rules / bt / finalize) from the same
+; state, and the action and the resulting snapshot must match.
+(define (same-snapshot? a b)
+  (and (= (length (hash-keys a)) (length (hash-keys b)))
+       (let loop ((ks (hash-keys a)))
+         (or (null? ks)
+             (and (equal? (hash-ref a (car ks) #f) (hash-ref b (car ks) #f))
+                  (loop (cdr ks)))))))
+
+(define (run-sliced-job em p st now)
+  (let loop ((job (embodied-job-start em p st now (hash))))
+    (let* ((ph (hash-ref job "phase" 0))
+           (nx (embodied-job-advance job)))
+      (if (= ph 6) nx (loop nx)))))
+
+; The stdlib updates some embodied state in place (tf tree, histories),
+; so each side keeps its own state, built the same way and fed the same
+; inputs every tick.
+(define slice-equiv
+  (let loop ((i 0) (p (make-player 1.0)) (st st-live) (em-a (embodied-make 0)) (em-b (embodied-make 0))
+             (same 0) (diff 0) (first-diff #f))
+    (if (or (>= i 750) (not (player-alive? p)) (>= (player-x p) 95.0))
+      (list same diff first-diff)
+      (let* ((now (* i 16))
+             (whole (embodied-step em-a p st now))
+             (sliced (run-sliced-job em-b p st now))
+             (sa (embodied-snapshot-of (hash-ref whole "state")))
+             (sb (embodied-snapshot-of (hash-ref sliced "state")))
+             (ok (and (equal? (hash-ref whole "action") (hash-ref sliced "action"))
+                      (same-snapshot? sa sb)))
+             (p1 (embodied-apply-action p (hash-ref whole "action" "cruise")))
+             (sr (step-live p1 st rules PHYS-DT)))
+        (loop (+ i 1) (car sr) (car (cdr sr)) (hash-ref whole "state") (hash-ref sliced "state")
+              (if ok (+ same 1) same) (if ok diff (+ diff 1))
+              (if (or ok first-diff) first-diff (list i (hash-ref whole "action") (hash-ref sliced "action") sa sb)))))))
+
+(if (> (car (cdr slice-equiv)) 0)
+  (let* ((fd (car (cdr (cdr slice-equiv)))) (sa (list-ref fd 3)) (sb (list-ref fd 4)))
+    (display "slice-equiv same/diff ") (display (car slice-equiv)) (display "/") (display (car (cdr slice-equiv)))
+    (display " first tick ") (display (car fd)) (newline)
+    (for-each (lambda (k) (if (equal? (hash-ref sa k #f) (hash-ref sb k #f)) #f
+                            (begin (display "  ") (display k) (display " whole=") (display (hash-ref sa k #f))
+                                   (display " sliced=") (display (hash-ref sb k #f)) (newline))))
+              (hash-keys sa)))
+  #f)
+(expect "sliced-job-matches-whole-step" (and (> (car slice-equiv) 100) (= (car (cdr slice-equiv)) 0)))
+
+; 11. Sliced AI auto driver (latency-compensated, one press per decision)
+; clears the same course under the real physics.
+(define auto-res
+  (let loop ((i 0) (p (make-player 1.0)) (st st-live) (au (embodied-auto-make 0)))
+    (if (or (>= i 1500) (not (player-alive? p)) (>= (player-x p) 95.0))
+      (hash "alive" (player-alive? p) "x" (player-x p) "completed" (hash-ref au "completed" 0))
+      (let* ((au1 (embodied-auto-slice! au p st (* i 16) (hash "g" 32.0)))
+             (p1 (embodied-auto-press au1 p))
+             (sr (step-live p1 st rules PHYS-DT)))
+        (loop (+ i 1) (car sr) (car (cdr sr)) au1)))))
+(expect "sliced-auto-alive" (equal? (hash-ref auto-res "alive") #t))
+(expect "sliced-auto-cleared-course" (>= (hash-ref auto-res "x") 95.0))
+(expect "sliced-auto-decisions" (> (hash-ref auto-res "completed") 20))
 
 (if (= failed 0)
   (begin

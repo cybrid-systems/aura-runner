@@ -269,12 +269,38 @@
                (reg1 (hash-set reg0 name (hash-set e1 "score" sc))))
           (hash-set st0 "reg" reg1))))))
 
+; #t when an expired entry is a plain registry record: no last-good body
+; and no top-level workspace binding of that name.
+(define (life-unbound-record? name entry)
+  (let ((lg (hash-ref entry "last-good" "")))
+    (and (string? name)
+         (or (not (string? lg)) (= (string-length lg) 0))
+         (try (begin (eval (string->symbol name)) #f) (catch (e) #t)))))
+
 (define (life-sweep st now-ms)
   (if (not (hash? st))
     (list (life-blank "garden") (list))
     (let* ((reg0 (hash-ref st "reg" (hash)))
            (before-keys (hash-keys reg0))
-           (reg1 (evo-life:sweep! reg0 now-ms))
+           (reg-swept (evo-life:sweep! reg0 now-ms))
+           ; Aura 4977cdcb5 (#6262) keeps an expired fast entry when its
+           ; workspace restore fails. Runner motifs are registry records,
+           ; not workspace defines: when the name has no workspace binding
+           ; and no recorded last-good body there is nothing to restore, so
+           ; the expired motif is reclaimed as before. An entry that still
+           ; names a live binding or a last-good body stays tracked.
+           (reg1 (let loop ((ks before-keys) (acc reg-swept))
+                   (if (null? ks)
+                     acc
+                     (let* ((k (car ks))
+                            (e (hash-ref acc k #f)))
+                       (loop (cdr ks)
+                             (if (and (hash? e)
+                                      (equal? (hash-ref e "sweep-failed" #f) #t)
+                                      (equal? (hash-ref e "swept" #f) #t)
+                                      (life-unbound-record? k e))
+                               (hash-remove acc k)
+                               acc))))))
            (swept (let loop ((ks before-keys) (out (list)))
                     (if (null? ks)
                       (reverse out)
