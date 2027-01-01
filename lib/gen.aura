@@ -1966,10 +1966,30 @@
 
 ; Base speed at Tier 1 is 9.2 m/s (brisker base challenge than 8.0 m/s),
 ; scaling dynamically up to 16.0 m/s as tier rises.
-(define (dynamic-speed-for tier base-speed)
+(define DIFF-WARMUP-MS 30000.0)
+(define DIFF-BLEND-MS 10000.0)
+
+; 0 during the gentle opening, then a smooth blend onto the harder curve.
+(define (dynamic-challenge-blend elapsed)
+  (if (or (not (number? elapsed)) (<= elapsed DIFF-WARMUP-MS))
+    0.0
+    (let ((x (min 1.0 (/ (- (exact->inexact elapsed) DIFF-WARMUP-MS) DIFF-BLEND-MS))))
+      (* x x (- 3.0 (* 2.0 x))))))
+
+; After the opening the same tier runs faster. 16 m/s is the shared
+; world/physics limit; later difficulty continues through denser obstacles.
+(define (dynamic-speed-for tier base-speed . rest)
   (let* ((t (clamp-int tier 1 8))
          (b (if (and (number? base-speed) (> base-speed 0.1)) (exact->inexact base-speed) 8.0))
-         (target (min 16.2 (+ 9.2 (* (- t 1) 0.95)))))
+         (legacy (min 16.2 (+ 9.2 (* (- t 1) 0.95))))
+         (blend (if (and (pair? rest) (number? (car rest)))
+                  (max 0.0 (min 1.0 (exact->inexact (car rest))))
+                  0.0))
+         (n (exact->inexact (- t 1)))
+         (target (if (<= blend 0.0)
+                   legacy
+                   (let ((hard (min 16.0 (+ 9.2 (* 1.25 n) (* -0.039285714 n n)))))
+                     (+ legacy (* blend (- hard legacy)))))))
     (if (> target b) target b)))
 
 ; Rich obstacle combinations covering 8+ distinct obstacle types:
@@ -1977,7 +1997,7 @@
 ;   pendulum (swinging overhead), double-lane barrier/boulder narrow gate,
 ;   collapse gap, spring pad combos, and approaching drone/meteor flyers.
 ; Every sequence starts and ends on ground and leaves a fair, solvable path.
-(define (rich-obstacle-specs tier bias variant)
+(define (rich-base-specs tier bias variant)
   (let* ((t (clamp-int tier 1 8))
          (b (if (string? bias) bias ""))
          (v (modulo (if (number? variant) (floor variant) 0) 8))
@@ -2106,9 +2126,74 @@
              (list "flyer" "comet-orb" 0.0 0.70)
              (list "ground" 8.4))))))
 
-(define (rich-obstacle-chunk tier bias variant speed)
-  (let* ((specs (rich-obstacle-specs tier bias variant))
-         (laid (layout-specs specs 0.0 speed)))
+(define (challenge-rich-pad tier)
+  (let ((t (clamp-int tier 1 8)))
+    (cond ((= t 1) 9.4)
+          ((= t 2) 8.6)
+          ((= t 3) 8.0)
+          ((= t 4) 7.6)
+          ((= t 5) 7.3)
+          ((= t 6) 7.1)
+          ((= t 7) 6.9)
+          (else 6.7))))
+
+(define (challenge-kind sp)
+  (if (and (pair? sp) (string? (car sp))) (car sp) ""))
+
+(define (challenge-extra-kind previous)
+  (if (or (string=? previous "hurdle")
+          (string=? previous "gap")
+          (string=? previous "spring"))
+    "gate"
+    "hurdle"))
+
+; Shorten only the ground between obstacles. The opening ground keeps the
+; first obstacle's preview, the closing ground keeps a landing between
+; chunks, and a spring keeps enough room to come back down.
+; extra is the number of alternating jump/slide obstacles appended.
+(define (challenge-specs specs pad extra hh gb)
+  (if (not (pair? specs))
+    specs
+    (let loop ((xs specs) (prev "") (first #t) (acc (list)))
+      (let* ((sp (car xs))
+             (k (challenge-kind sp)))
+        (cond
+          ((and (string=? k "ground") (null? (cdr xs)))
+           (let add ((i 0) (last prev) (out acc))
+             (if (>= i extra)
+               (reverse (cons sp out))
+               (let* ((ek (challenge-extra-kind last))
+                      (beat (if (string=? ek "gate")
+                              (list "gate" gb 0.78 "laser-gate")
+                              (list "hurdle" hh 0.68 "laser-bar")))
+                      (gap (if (string=? last "spring") (max pad 8.6) pad)))
+                 (add (+ i 1) ek (cons beat (cons (list "ground" gap) out)))))))
+          ((string=? k "ground")
+           (let ((w (spec-num sp 1 pad)))
+             (loop (cdr xs) prev #f
+                   (cons (list "ground"
+                               (if first w
+                                 (if (string=? prev "spring") (max pad 8.6) (min w pad))))
+                         acc))))
+          ((or (string=? k "coin") (string=? k "coin-lane"))
+           (loop (cdr xs) prev #f (cons sp acc)))
+          (else (loop (cdr xs) k #f (cons sp acc))))))))
+
+(define (challenge-extra-count tier)
+  (let ((t (clamp-int tier 1 8)))
+    (cond ((>= t 7) 2) ((>= t 4) 1) (else 0))))
+
+(define (rich-obstacle-specs tier bias variant . rest)
+  (let ((base (rich-base-specs tier bias variant))
+        (t (clamp-int tier 1 8)))
+    (if (or (not (pair? rest)) (not (car rest)) (<= t 1))
+      base
+      (challenge-specs base (challenge-rich-pad t) (challenge-extra-count t)
+                       (min 0.62 (+ 0.44 (* (- t 1) 0.025)))
+                       (max 0.58 (- 0.76 (* (- t 1) 0.022)))))))
+
+(define (rich-lay specs speed)
+  (let ((laid (layout-specs specs 0.0 speed)))
     (if (not laid)
       #f
       (let ((pieces (car laid)))
@@ -2116,9 +2201,12 @@
               "form" (string-append "(seq" (specs-src specs) ")")
               "margin" (spare-time pieces (hash "speed" speed)))))))
 
+(define (rich-obstacle-chunk tier bias variant speed . rest)
+  (rich-lay (rich-obstacle-specs tier bias variant (and (pair? rest) (car rest))) speed))
+
 ; Opening chunk 0 stays a 2-3s warmup; from chunk 1 onward, rich obstacle
 ; stretches appear regularly and increase in frequency with dynamic tier.
-(define (rich-due? index tier bias)
+(define (rich-base-due? index tier bias)
   (let ((idx (if (number? index) (floor index) 0))
         (t (clamp-int tier 1 8))
         (b (if (string? bias) bias "")))
@@ -2129,6 +2217,20 @@
       ((>= t 4) (not (= (modulo idx 5) 0)))
       ((>= t 2) (not (= (modulo idx 3) 0)))
       (else (= (modulo idx 2) 1)))))
+
+; After the opening, more ordinary chunks become obstacle combinations.
+; Leave at least one ordinary chunk in every ten for a breather.
+(define (rich-due? index tier bias . rest)
+  (let ((idx (if (number? index) (floor index) 0))
+        (t (clamp-int tier 1 8))
+        (b (if (string? bias) bias "")))
+    (if (or (not (pair? rest)) (not (car rest))
+            (< idx 2) (> (string-length b) 0) (<= t 1))
+      (rich-base-due? index tier bias)
+      (cond
+        ((>= t 6) (not (= (modulo idx 10) 0)))
+        ((>= t 4) (not (= (modulo idx 6) 0)))
+        (else (not (= (modulo idx 4) 0)))))))
 
 ; Embodied obstacle evolution wrapper around course-chunk (chunk-generation time only).
 ; Adapts obstacle mix & spacing according to evo-state (std/world-state + std/reasoner),

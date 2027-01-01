@@ -1,0 +1,151 @@
+; Progressive difficulty after the gentle opening, and clearability of the harder curves.
+(require "lib/combo-orch")
+
+(define failures 0)
+(define (expect label cond)
+  (if cond #t
+    (begin
+      (set! failures (+ failures 1))
+      (display (string-append "FAIL: " label))
+      (newline))))
+(define (near? a b) (< (abs-num (- a b)) 0.001))
+
+(expect "warmup-keeps-original-curve"
+  (and (= (dynamic-challenge-blend 0.0) 0.0)
+       (= (dynamic-challenge-blend 29999.0) 0.0)
+       (= (dynamic-challenge-blend 30000.0) 0.0)
+       (> (dynamic-challenge-blend 35000.0) 0.0)
+       (< (dynamic-challenge-blend 35000.0) 1.0)
+       (= (dynamic-challenge-blend 40000.0) 1.0)
+       (near? (dynamic-speed-for 4 8.0) 12.05)
+       (near? (dynamic-speed-for 4 8.0 0.0) 12.05)))
+
+(define (frequency tier challenge)
+  (let loop ((i 3) (n 0))
+    (if (>= i 123) n
+      (loop (+ i 1) (if (rich-due? i tier "" challenge) (+ n 1) n)))))
+
+(define (shortest-internal-pad specs)
+  (let loop ((xs (cdr specs)) (best 99.0))
+    (if (null? (cdr xs))
+      best
+      (let ((s (car xs)))
+        (loop (cdr xs)
+              (if (string=? (car s) "ground")
+                (min best (car (cdr s)))
+                best))))))
+
+(let tiers ((t 1))
+  (when (<= t 8)
+    (let ((old (dynamic-speed-for t 8.0))
+          (new (dynamic-speed-for t 8.0 1.0))
+          (mid (dynamic-speed-for t 8.0 0.5)))
+      (expect (string-append "speed-tier-" (number->string t))
+        (and (>= new old) (<= new 16.0) (>= mid old) (<= mid new)
+             (or (= t 1) (> new old))
+             (or (= t 8) (< new (dynamic-speed-for (+ t 1) 8.0 1.0)))))
+      (expect (string-append "frequency-tier-" (number->string t))
+        (and (not (rich-due? 0 t "" #t))
+             (not (rich-due? 1 t "" #t))
+             (>= (frequency t #t) (frequency t #f))
+             (or (= t 1) (> (frequency t #t) (frequency t #f)))
+             (< (frequency t #t) 120)
+             (equal? (rich-due? 5 t "sparse" #t) (rich-due? 5 t "sparse"))))
+      (expect (string-append "spacing-tier-" (number->string t))
+        (let ((old-r (shortest-internal-pad (rich-obstacle-specs t "" 0)))
+              (new-r (shortest-internal-pad (rich-obstacle-specs t "" 0 #t)))
+              (old-c (shortest-internal-pad (combo->specs (car (combo-seed-library t "")))))
+              (new-c (shortest-internal-pad
+                       (combo->specs (combo-apply-challenge (car (combo-seed-library t "")) t #t)))))
+          (and (>= new-r 6.6) (>= new-c 6.6)
+               (if (= t 1)
+                 (and (= old-r new-r) (= old-c new-c))
+                 (and (< new-r old-r) (< new-c old-c))))))
+      (tiers (+ t 1)))))
+
+(define (difficulty-rules sp band)
+  (let ((f (feel-for band)))
+    (rules-of (feel-g f) (feel-jump f) sp (feel-slide f)
+              FEEL-COYOTE FEEL-FORGIVE 25.0 0.0 0.0
+              FEEL-PICKUP-PAD FEEL-JUMP-BUFFER FEEL-SLIDE-BUFFER)))
+
+(define (check-clear label specs sp band)
+  (let ((laid (layout-specs specs 0.0 sp))
+        (r (difficulty-rules sp band)))
+    (expect label
+      (and (pair? laid)
+           (not (specs-has-triple-wall? specs))
+           (<= (budget-violation (car laid)) 0.0)
+           (<= (geom-violation (car laid) r) 0.0)
+           (>= (spare-time (car laid) r) 0.20)
+           (autopilot-clear? (car laid) r)))))
+
+; Every rich variant at an intermediate and the final tier, with the
+; least floaty physics (band 0) and the highest band at the hardest tier.
+(let tiers ((ts (list 4 8)))
+  (when (pair? ts)
+    (let ((t (car ts)))
+      (let variants ((v 0))
+        (when (< v 8)
+          (check-clear
+            (string-append "rich-" (number->string t) "-" (number->string v))
+            (rich-obstacle-specs t "" v #t)
+            (dynamic-speed-for t 8.0 1.0)
+            (if (= t 8) 0 4))
+          (variants (+ v 1))))
+      (tiers (cdr ts)))))
+
+(let springs ((vs (list 3 7)))
+  (when (pair? vs)
+    (check-clear (string-append "spring-rich-" (number->string (car vs)))
+                 (rich-obstacle-specs 8 "" (car vs) #t)
+                 (dynamic-speed-for 8 8.0 1.0) 4)
+    (springs (cdr vs))))
+
+(let seeds ((xs (combo-seed-library 8 "")) (i 0))
+  (when (pair? xs)
+    (let* ((g (combo-apply-challenge (car xs) 8 #t))
+           (sp (dynamic-speed-for 8 8.0 1.0)))
+      (check-clear (string-append "combo-" (number->string i)) (combo->specs g) sp 0)
+      (when (= i 2)
+        (check-clear "spring-combo-higher-jump" (combo->specs g) sp 4))
+      (expect "tight-combo-preferred"
+        (> (combo-score g (hash "margin" 0.6) (list) 8 "" 3 0)
+           (combo-score (hash-set g "pad" 9.0) (hash "margin" 0.6) (list) 8 "" 3 0))))
+    (seeds (cdr xs) (+ i 1))))
+
+(expect "more-obstacles-in-late-combos"
+  (and (> (length (rich-obstacle-specs 8 "" 0 #t))
+          (length (rich-obstacle-specs 8 "" 0)))
+       (> (length (combo->specs (combo-apply-challenge (car (combo-seed-library 8 "")) 8 #t)))
+          (length (combo->specs (car (combo-seed-library 8 "")))))))
+
+; The orchestrator must evolve and physically verify a harder combination.
+(combo-orch-reset!)
+(define evolved
+  (combo-orch-run-cycle 313 8 16.0 "" 3 2
+                        (difficulty-rules 16.0 0) #t))
+(expect "evolved-challenge-clearable"
+  (and (hash? evolved)
+       (hash-ref evolved "ok" #f)
+       (hash-ref (hash-ref evolved "genome") "challenge" #f)
+       (<= (hash-ref (hash-ref evolved "genome") "pad" 99.0) 6.95)
+       (autopilot-clear? (hash-ref evolved "pieces") (difficulty-rules 16.0 0))))
+
+(expect "new-run-restores-gentle-combo"
+  (let ((g (combo-apply-challenge (car (combo-seed-library 3 "")) 3 #t)))
+    (let ((gentle (combo-mutate g 77 3 "" #f)))
+      (and (not (hash-ref gentle "challenge" #f))
+           (>= (hash-ref gentle "pad" 0.0) 7.4)))))
+
+(expect "triple-wall-still-rejected"
+  (let* ((g (hash "tier" 8 "pad" 6.6 "challenge" #t
+                  "beats" (list (list "squeeze" "barrier" "barrier" 1))))
+         (specs (combo->specs g)))
+    (specs-has-triple-wall?
+      (cons (car specs)
+            (cons (list "block" 1.0 1.05 "barrier") (cdr specs))))))
+
+(if (= failures 0)
+  (begin (display "difficulty-curve-test ok") (newline))
+  (error (string-append "difficulty-curve-test failed: " (number->string failures))))

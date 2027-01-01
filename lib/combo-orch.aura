@@ -85,11 +85,11 @@
         (loop (cdr ys) (cons (car ys) head))))))
 
 ; Fast-evaluate a batch of candidate genomes inside one explorer fiber (~12ms for 3 cands).
-(define (eval-candidate-batch strategy cands speed rules recent-sigs tier bias hearts streak)
+(define (eval-candidate-batch strategy cands speed rules recent-sigs tier bias hearts streak . rest)
   (let loop ((xs cands) (best #f) (best-sc -1.0) (ex 0) (pa 0) (re 0))
     (if (or (not (pair? xs)) (null? xs))
       (hash "strategy" strategy "best" best "explored" ex "passed" pa "rejected" re)
-      (let* ((g (car xs))
+      (let* ((g (combo-apply-challenge (car xs) tier (and (pair? rest) (car rest))))
              (gate (combo-fast-gate g speed rules)))
         (try (fiber:yield) (catch (e) #f))
         (if (and (hash? gate) (hash-ref gate "ok" #f))
@@ -116,10 +116,10 @@
              (hearts (hash-ref ctx "hearts" 3))
              (streak (hash-ref ctx "streak" 0))
              (p0 (if (pair? parents) (car parents) (car (combo-seed-library tier bias))))
-             (c1 (combo-mutate p0 (+ seed 101) tier bias))
-             (c2 (combo-mutate p0 (+ seed 211) tier bias))
-             (c3 (combo-mutate p0 (+ seed 313) tier bias)))
-        (eval-candidate-batch "mutate" (list c1 c2 c3) speed rules recent tier bias hearts streak)))
+             (c1 (combo-mutate p0 (+ seed 101) tier bias (hash-ref ctx "challenge" #f)))
+             (c2 (combo-mutate p0 (+ seed 211) tier bias (hash-ref ctx "challenge" #f)))
+             (c3 (combo-mutate p0 (+ seed 313) tier bias (hash-ref ctx "challenge" #f))))
+        (eval-candidate-batch "mutate" (list c1 c2 c3) speed rules recent tier bias hearts streak (hash-ref ctx "challenge" #f))))
 
     ; Fiber 1: Crossover Explorer
     (lambda (ctx)
@@ -138,10 +138,10 @@
                    (car (cdr parents))
                    (list-ref seeds (modulo (+ seed 1) (length seeds)))))
              (pc (list-ref seeds (modulo (+ seed 3) (length seeds))))
-             (c1 (combo-crossover pa pb (+ seed 307) tier))
-             (c2 (combo-crossover pb pa (+ seed 409) tier))
-             (c3 (combo-crossover pa pc (+ seed 521) tier)))
-        (eval-candidate-batch "crossover" (list c1 c2 c3) speed rules recent tier bias hearts streak)))
+             (c1 (combo-crossover pa pb (+ seed 307) tier (hash-ref ctx "challenge" #f)))
+             (c2 (combo-crossover pb pa (+ seed 409) tier (hash-ref ctx "challenge" #f)))
+             (c3 (combo-crossover pa pc (+ seed 521) tier (hash-ref ctx "challenge" #f))))
+        (eval-candidate-batch "crossover" (list c1 c2 c3) speed rules recent tier bias hearts streak (hash-ref ctx "challenge" #f))))
 
     ; Fiber 2: Novelty Explorer
     (lambda (ctx)
@@ -156,7 +156,7 @@
              (c1 (combo-novelty-variant (+ seed 503) tier bias))
              (c2 (combo-novelty-variant (+ seed 607) tier (if (> (string-length bias) 0) bias "plasma")))
              (c3 (combo-novelty-variant (+ seed 719) tier (if (> (string-length bias) 0) bias "drop"))))
-        (eval-candidate-batch "novelty" (list c1 c2 c3) speed rules recent tier bias hearts streak)))
+        (eval-candidate-batch "novelty" (list c1 c2 c3) speed rules recent tier bias hearts streak (hash-ref ctx "challenge" #f))))
 
     ; Fiber 3: Adaptive Explorer
     (lambda (ctx)
@@ -172,10 +172,10 @@
                          (if (>= streak 5) (min 8 (+ tier 1)) tier)))
              (seeds (combo-seed-library eff-tier bias))
              (base (list-ref seeds (modulo (+ seed 2) (length seeds))))
-             (c1 (combo-mutate base (+ seed 709) eff-tier bias))
+             (c1 (combo-mutate base (+ seed 709) eff-tier bias (hash-ref ctx "challenge" #f)))
              (c2 (combo-novelty-variant (+ seed 811) eff-tier (if (> (string-length bias) 0) bias "comet")))
-             (c3 (combo-mutate base (+ seed 919) eff-tier bias)))
-        (eval-candidate-batch "adaptive" (list c1 c2 c3) speed rules recent eff-tier bias hearts streak)))))
+             (c3 (combo-mutate base (+ seed 919) eff-tier bias (hash-ref ctx "challenge" #f))))
+        (eval-candidate-batch "adaptive" (list c1 c2 c3) speed rules recent eff-tier bias hearts streak (hash-ref ctx "challenge" #f))))))
 
 ; Stage 1: propose context
 (define (stage-propose ctx)
@@ -191,6 +191,7 @@
           "bias" bias
           "hearts" (hash-ref ctx "hearts" 3)
           "streak" (hash-ref ctx "streak" 0)
+          "challenge" (hash-ref ctx "challenge" #f)
           "rules" (combo-rules-for sp (hash-ref ctx "rules" #f))
           "parents" parents
           "recent" combo-orch-recent
@@ -255,7 +256,8 @@
          (speed (hash-ref ctx "speed" 10.0))
          (bias (hash-ref ctx "bias" ""))
          (rules (hash-ref ctx "rules"))
-         (seeds (combo-seed-library tier bias)))
+         (seeds (map (lambda (g) (combo-apply-challenge g tier (hash-ref ctx "challenge" #f)))
+                     (combo-seed-library tier bias))))
     (let loop ((xs seeds))
       (if (null? xs)
         (let* ((g (car seeds))
@@ -295,6 +297,7 @@
                (sig (combo-signature g)))
           (hash "ok" #t
                 "genome" g
+                "challenge" (if (hash-ref g "challenge" #f) #t #f)
                 "id" (hash-ref g "id" "combo")
                 "name" (hash-ref g "name" "Evolved Combo")
                 "gen" (hash-ref g "gen" 1)
@@ -352,7 +355,7 @@
     #f))
 
 ; Synchronous 4-stage orch:conduct cycle (used by background agent & unit tests).
-(define (combo-orch-run-cycle seed tier speed bias hearts streak rules)
+(define (combo-orch-run-cycle seed tier speed bias hearts streak rules . rest)
   (combo-orch-ensure-roles!)
   (let* ((sp (exact->inexact speed))
          (init (hash "seed" seed
@@ -361,6 +364,7 @@
                      "bias" (if (string? bias) bias "")
                      "hearts" hearts
                      "streak" streak
+                     "challenge" (if (and (pair? rest) (car rest)) #t #f)
                      "rules" (combo-rules-for sp rules)))
          (res (orch:conduct
                 (list
@@ -392,7 +396,8 @@
         (hash-ref res "rejected" 0)
         (if (hash-ref res "fallback" #f) 1 0)
         (hash-ref res "elapsed" 0)
-        (hash-ref res "specs" (list))))
+        (hash-ref res "specs" (list))
+        (if (hash-ref res "challenge" #f) 1 0)))
 
 (define (combo-orch-unpack-res msg)
   (if (and (pair? msg) (string? (car msg)) (string=? (car msg) "combo-res"))
@@ -413,7 +418,8 @@
             "rejected" (list-ref-or msg 12 0)
             "fallback" (= (list-ref-or msg 13 0) 1)
             "elapsed" (list-ref-or msg 14 0)
-            "specs" (list-ref-or msg 15 (list))))
+            "specs" (list-ref-or msg 15 (list))
+        "challenge" (= (list-ref-or msg 16 0) 1)))
     #f))
 
 (define (combo-orch-handle-req msg)
@@ -425,7 +431,7 @@
            (hearts (list-ref-or msg 5 3))
            (streak (list-ref-or msg 6 0))
            (rules (combo-rules-for speed #f))
-           (res (try (combo-orch-run-cycle seed tier speed bias hearts streak rules)
+           (res (try (combo-orch-run-cycle seed tier speed bias hearts streak rules (= (list-ref-or msg 7 0) 1))
                      (catch (e) #f))))
       (if (and (hash? res) (hash-ref res "ok" #f))
         (combo-orch-pack-res res)
@@ -468,7 +474,7 @@
   #t)
 
 ; Non-blocking request from main tick (buffered channel, only sends when in-flight == 0).
-(define (combo-orch-request! seed tier speed bias hearts streak)
+(define (combo-orch-request! seed tier speed bias hearts streak . rest)
   (if (or (not combo-orch-running)
           (not combo-orch-req-ch)
           (>= (+ (length combo-orch-ready) combo-orch-in-flight) COMBO-ORCH-QUEUE-CAP)
@@ -481,7 +487,8 @@
                            (exact->inexact (if (number? speed) speed 10.0))
                            (if (string? bias) bias "")
                            (clamp-int hearts 1 5)
-                           (max 0 (inexact->exact (floor (if (number? streak) streak 0))))))
+                           (max 0 (inexact->exact (floor (if (number? streak) streak 0))))
+                           (if (and (pair? rest) (car rest)) 1 0)))
                    (catch (e) #f))))
       (if ok
         (begin
@@ -506,7 +513,7 @@
             (loop (+ n 1))))))))
 
 ; Pop one ready evolved combo and compile its verified EDSL form against live rules.
-(define (combo-orch-take! rules-in)
+(define (combo-orch-take! rules-in . options)
   (combo-orch-drain!)
   (if (not (pair? combo-orch-ready))
     #f
@@ -522,6 +529,8 @@
         (let ((laid (try (layout-specs specs 0.0 sp) (catch (e) #f))))
           (if (and (pair? laid)
                    (pair? (car laid))
+                   (not (and (pair? options) (car options)
+                             (hash-ref row "challenge" #f)))
                    (<= (budget-violation (car laid)) 0.0))
             (begin
               (set! combo-orch-taken (+ combo-orch-taken 1))

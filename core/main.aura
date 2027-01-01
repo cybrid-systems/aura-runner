@@ -3193,6 +3193,9 @@
     ch
     (hash-set ch "pieces" (biome-dress-pieces (hash-ref ch "pieces" (list)) biome-now))))
 
+(define (difficulty-challenge?)
+  (>= run-ms DIFF-WARMUP-MS))
+
 ; Replace an ordinary chunk with a sudden stretch when the meter allows.
 ; The meter moves one step toward the target, so a rough patch eases
 ; over the next stretches instead of dropping or spiking at once.
@@ -3214,7 +3217,8 @@
           (set! rules-dirty #t)
           #f))
       (if (and (not speed-lock) (>= next-id 1))
-        (let ((nv (dynamic-speed-for diff-tier (feel-speed (feel-for band)))))
+        (let ((nv (dynamic-speed-for diff-tier (feel-speed (feel-for band))
+                                    (dynamic-challenge-blend run-ms))))
           (if (> (abs-num (- nv speed-now)) 0.05)
             (begin
               (set! speed-now nv)
@@ -3253,7 +3257,8 @@
                                  "speed" (exact->inexact speed-now)
                                  "bias" obstacle-bias
                                  "hearts" run-hearts
-                                 "streak" level-streak))))
+                                 "streak" level-streak
+                                 "challenge" (difficulty-challenge?)))))
          (if (string? id)
            (begin
              (set! combo-orch-offload #t)
@@ -3264,7 +3269,7 @@
     (else
      (when (not combo-orch-running)
        (try (combo-orch-start!) (catch (e) #f)))
-     (try (combo-orch-request! s diff-tier speed-now obstacle-bias run-hearts level-streak)
+     (try (combo-orch-request! s diff-tier speed-now obstacle-bias run-hearts level-streak (difficulty-challenge?))
           (catch (e) #f)))))
 
 (define (combo-orch-tick!)
@@ -3294,19 +3299,20 @@
          (cap (cond ((<= band 0) 1) ((<= band 1) 2) (else 3)))
          (target (min cap target0)))
     (set! surge-meter (surge-step surge-meter target))
-    (if (and ordinary (rich-due? next-id diff-tier obstacle-bias))
+    (if (and ordinary (rich-due? next-id diff-tier obstacle-bias
+                                    (and (difficulty-challenge?) (> run-hearts 1))))
       ; Evolved combos and the generated rich stretch share the rich slots in
       ; turn, so origin "rich" keeps appearing next to origin "combo-orch".
       (let* ((evolved (if (and (not daily-on)
                                (= (modulo rich-variant 2) 0)
                                (or combo-orch-running combo-orch-offload (pair? combo-orch-ready)))
-                        (try (combo-orch-take! (rules-hash)) (catch (e) #f))
+                        (try (combo-orch-take! (rules-hash) (not (difficulty-challenge?))) (catch (e) #f))
                         #f))
              (_ (when (not daily-on)
                   (combo-orch-request-any! (+ seed next-id rich-variant 37))))
              (rich (if (hash? evolved)
                      evolved
-                     (rich-obstacle-chunk diff-tier obstacle-bias rich-variant speed-now))))
+                     (rich-obstacle-chunk diff-tier obstacle-bias rich-variant speed-now (difficulty-challenge?)))))
         (set! rich-variant (+ rich-variant 1))
         (if (and (hash? rich)
                  (<= (budget-violation (hash-ref rich "pieces")) 0.0)
@@ -9261,7 +9267,7 @@
        (set! diff-offset (clamp-int (+ diff-offset 1) -2 5))
        (set! diff-tier (dynamic-diff-tier (player-x player) (player-score player) level-n diff-offset diff-dynamic?))
        (if (not speed-lock)
-         (set! speed-now (dynamic-speed-for diff-tier speed-now))
+         (set! speed-now (dynamic-speed-for diff-tier speed-now (dynamic-challenge-blend run-ms)))
          #f)
        (set! rules-dirty #t)
        (set! rules-thin #f)
@@ -9273,7 +9279,7 @@
        (set! diff-offset 5)
        (set! diff-dynamic? #t)
        (set! diff-tier (dynamic-diff-tier (player-x player) (player-score player) level-n diff-offset diff-dynamic?))
-       (set! speed-now (dynamic-speed-for diff-tier speed-now))
+       (set! speed-now (dynamic-speed-for diff-tier speed-now (dynamic-challenge-blend run-ms)))
        (set! rules-dirty #t)
        (set! rules-thin #f)
        (let ((cue (if zh (string-append "极限挑战模式已开启 · Lv." (int-str diff-tier)) (string-append "Extreme mode · Lv." (int-str diff-tier)))))

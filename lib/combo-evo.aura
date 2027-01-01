@@ -63,6 +63,41 @@
   (let ((t (clamp-int tier 1 8)))
     (min 1.50 (+ 1.05 (* (- t 1) 0.065)))))
 
+; Spacing used by evolution after the opening thirty seconds.
+(define (combo-challenge-pad tier)
+  (let ((t (clamp-int tier 1 8)))
+    (cond ((= t 1) 9.4)
+          ((= t 2) 8.2)
+          ((= t 3) 7.8)
+          ((= t 4) 7.4)
+          ((= t 5) 7.1)
+          ((= t 6) 6.9)
+          ((= t 7) 6.7)
+          (else 6.6))))
+
+; Bring archived parents onto the current tier's curve while retaining
+; small spacing variations for the evolutionary search.
+(define (combo-apply-challenge genome tier on?)
+  (if (not (hash? genome))
+    genome
+    (let ((was (hash-ref genome "challenge" #f))
+          (t (clamp-int (hash-ref genome "tier" tier) 1 8)))
+      (cond
+        (on?
+         (let* ((target (combo-challenge-pad t))
+                (pad (exact->inexact (hash-ref genome "pad" target)))
+                (next (if was
+                        ; Preserve the parent's small spacing variation when
+                        ; moving to another tier, without widening past it.
+                        (let ((old-t (clamp-int (hash-ref genome "challenge-tier" t) 1 8)))
+                          (max target (min (+ target 0.35)
+                                           (+ target (- pad (combo-challenge-pad old-t))))))
+                        target)))
+           (hash-set (hash-set (hash-set genome "challenge" #t) "challenge-tier" t) "pad" next)))
+        (was
+         (hash-set (hash-set genome "challenge" #f) "pad" (combo-pad-for t)))
+        (else genome)))))
+
 ; Action modality of a beat for rhythm/alternation scoring.
 (define (beat-modality b)
   (if (not (pair? b))
@@ -154,8 +189,29 @@
          (list (list "gap" gw)))
         (else (list))))))
 
+; Count pieces without laying the chunk out, keeping the 16-piece budget.
+(define (combo-spec-pieces specs)
+  (let loop ((xs specs) (n 0))
+    (if (null? xs) n (loop (cdr xs) (+ n 1)))))
+
 ; Compile a combo genome to layout-specs list (always starting & ending on ground).
 (define (combo->specs genome)
+  (let ((base (combo-base-specs genome)))
+    (if (and (hash-ref genome "challenge" #f)
+             (> (clamp-int (hash-ref genome "tier" 2) 1 8) 1))
+      (let* ((t (clamp-int (hash-ref genome "tier" 2) 1 8))
+             (room (quotient (max 0 (- 16 (combo-spec-pieces base))) 2))
+             (extra (min room (challenge-extra-count t))))
+        (let ((hard (challenge-specs base
+                        (exact->inexact (max 6.6 (min 12.0 (hash-ref genome "pad" (combo-challenge-pad t)))))
+                        extra (combo-hh-for t) (combo-gb-for t))))
+          (if (pair? hard)
+            (cons (list "ground" (max (combo-pad-for t) (spec-num (car hard) 1 8.0)))
+                  (cdr hard))
+            hard)))
+      base)))
+
+(define (combo-base-specs genome)
   (let* ((tier (clamp-int (hash-ref genome "tier" 2) 1 8))
          (pad (exact->inexact (max 6.8 (min 10.4 (hash-ref genome "pad" (combo-pad-for tier))))))
          (beats (hash-ref genome "beats" (list))))
@@ -373,7 +429,7 @@
       (loop (cdr ys) (- k 1)))))
 
 ; Evolutionary Mutation operator: mutates 1-2 beats, adjusts pad tempo, increments gen.
-(define (combo-mutate genome s tier bias)
+(define (combo-mutate-base genome s tier bias)
   (let* ((beats (hash-ref genome "beats" (list)))
          (n (length beats))
          (s1 (combo-lcg s))
@@ -391,7 +447,15 @@
          (dp (cond ((= (modulo s2 3) 0) -0.35)
                    ((= (modulo s2 3) 1) 0.35)
                    (else 0.0)))
-         (new-pad (max 7.4 (min 9.8 (+ base-pad dp))))
+         (challenge (hash-ref genome "challenge" #f))
+         (challenge-target (combo-challenge-pad tier))
+         (new-pad (if challenge
+                    (max challenge-target
+                         (min (+ challenge-target 0.35)
+                              (+ challenge-target
+                                 (- base-pad (combo-challenge-pad (hash-ref genome "tier" tier)))
+                                 (if (< dp 0.0) -0.35 (if (> dp 0.0) 0.35 0.0)))))
+                    (max 7.4 (min 9.8 (+ base-pad dp)))))
          (gen (+ 1 (hash-ref genome "gen" 1)))
          (base-name (hash-ref genome "name" "Evolved Combo")))
     (hash "id" (string-append "mut-g" (number->string gen) "-" (number->string (modulo s1 997)))
@@ -400,10 +464,19 @@
           "lineage" "mutate"
           "tier" (clamp-int tier 1 8)
           "pad" new-pad
+          "challenge" challenge
+          "challenge-tier" (clamp-int tier 1 8)
           "beats" beats2)))
 
+(define (combo-mutate genome s tier bias . rest)
+  (let* ((on? (if (pair? rest) (car rest) (hash-ref genome "challenge" #f)))
+         (parent (if (or on? (hash-ref genome "challenge" #f))
+                   (combo-apply-challenge (hash-set genome "tier" (clamp-int tier 1 8)) tier on?)
+                   genome)))
+    (combo-apply-challenge (combo-mutate-base parent s tier bias) tier on?)))
+
 ; Evolutionary Crossover / Recombination operator: splices prefix of A with suffix of B.
-(define (combo-crossover pa pb s tier)
+(define (combo-crossover-base pa pb s tier)
   (let* ((ba (hash-ref pa "beats" (list)))
          (bb (hash-ref pb "beats" (list)))
          (na (length ba))
@@ -415,14 +488,25 @@
          (pad-b (exact->inexact (hash-ref pb "pad" (combo-pad-for tier))))
          (pad (/ (+ pad-a pad-b) 2.0))
          (gen (+ 1 (max (hash-ref pa "gen" 1) (hash-ref pb "gen" 1))))
+         (challenge (or (hash-ref pa "challenge" #f) (hash-ref pb "challenge" #f)))
          (s1 (combo-lcg s)))
     (hash "id" (string-append "xov-g" (number->string gen) "-" (number->string (modulo s1 997)))
           "name" (string-append "Hybrid X" (number->string gen) " Combo")
           "gen" gen
           "lineage" "crossover"
           "tier" (clamp-int tier 1 8)
-          "pad" (max 7.4 (min 9.8 pad))
+          "pad" (if challenge (combo-challenge-pad tier) (max 7.4 (min 9.8 pad)))
+          "challenge" (if challenge #t #f)
+          "challenge-tier" (clamp-int tier 1 8)
           "beats" child-beats)))
+
+(define (combo-crossover pa pb s tier . rest)
+  (if (pair? rest)
+    (combo-apply-challenge
+      (combo-crossover-base (combo-apply-challenge pa tier (car rest))
+                            (combo-apply-challenge pb tier (car rest)) s tier)
+      tier (car rest))
+    (combo-crossover-base pa pb s tier)))
 
 ; Novelty explorer: crafts a fresh rhythmic combo featuring new obstacle archetypes.
 (define (combo-novelty-variant s tier bias)
@@ -475,6 +559,29 @@
           "pad" (combo-pad-for t)
           "beats" beats)))
 
+; Fitness pressure toward tighter, longer combinations with alternating
+; actions. Keep the pressure small when the player has one heart left.
+; Hard passability gates run before this score is used.
+(define (combo-challenge-score genome tier hearts)
+  (let ((t (clamp-int tier 1 8)))
+    (if (or (not (hash-ref genome "challenge" #f)) (<= t 1))
+      0.0
+      (let* ((target (combo-challenge-pad t))
+             (pad (exact->inexact (hash-ref genome "pad" target)))
+             (tight (max 0.0 (min 1.0 (/ (- (+ target 0.7) pad) 0.7))))
+             (beats (hash-ref genome "beats" (list)))
+             (length-pts (* 0.25 (exact->inexact (min 5 (length beats)))))
+             (squeeze (let loop ((bs beats) (n 0))
+                        (if (null? bs) n
+                          (loop (cdr bs)
+                                (if (and (pair? (car bs))
+                                         (string=? (car (car bs)) "squeeze"))
+                                  (+ n 1) n)))))
+             (progress (/ (exact->inexact (- t 1)) 7.0)))
+        (* progress (if (<= hearts 1) 0.2 1.0)
+           (+ 0.5 (* 1.6 tight) length-pts
+              (* 0.35 (exact->inexact (min 2 squeeze)))))))))
+
 ; Multi-objective fitness scorer for verified combos.
 ; Rewards:
 ;   - variety: distinct obstacle looks + bonus for new obstacle designs
@@ -518,8 +625,9 @@
             (else 0.2)))
          (variety-pts (+ (* (exact->inexact n-tags) 0.95) (* (exact->inexact new-cnt) 0.65)))
          (lineage (hash-ref genome "lineage" "seed"))
-         (evo-bonus (if (or (string=? lineage "crossover") (string=? lineage "mutate")) 0.45 0.0)))
-    (+ variety-pts rhythm-pts fair-pts novel-pts bias-pts evo-bonus)))
+         (evo-bonus (if (or (string=? lineage "crossover") (string=? lineage "mutate")) 0.45 0.0))
+         (challenge-pts (combo-challenge-score genome tier hearts)))
+    (+ variety-pts rhythm-pts fair-pts novel-pts bias-pts evo-bonus challenge-pts)))
 
 ; Embodied safety-envelope & temporal-lead gate wrapping combo-fast-gate.
 (define (combo-embodied-gate genome speed rules evo-state)
