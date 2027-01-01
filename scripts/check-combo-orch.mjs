@@ -42,7 +42,13 @@ async function waitBoot(timeoutMs = 30000) {
 
 function connectTcp(p) {
   return new Promise((resolve, reject) => {
-    const s = net.createConnection({ host: "127.0.0.1", port: p }, () => resolve(s));
+    const s = net.createConnection({ host: "127.0.0.1", port: p }, () => {
+      // The bridge disables Nagle on its core socket. With Nagle on, a tick
+      // written while an earlier small write is still unacked waits for the
+      // core's delayed ACK, which added ~40 ms to the measured latency.
+      s.setNoDelay(true);
+      resolve(s);
+    });
     s.on("error", reject);
   });
 }

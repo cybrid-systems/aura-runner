@@ -3347,12 +3347,28 @@
 (define evo-guide-seen-nears 0)
 (define evo-guide-last-kind "hurdle")
 
+(define evo-guide-prepared #f)
+(define evo-guide-requested #f)
+
 (define (evo-guide-reset!)
+  (set! evo-guide-prepared #f)
+  (set! evo-guide-requested #f)
   (set! evo-guide-seen-coins 0)
   (set! evo-guide-seen-bumps 0)
   (set! evo-guide-seen-nears 0)
   (set! evo-guide-last-kind "hurdle")
   (set! evo-guide-st (try (embodied-evo-make (monotonic-ms)) (catch (e) #f))))
+
+; A live tick that needs a new chunk waits one tick and asks for the
+; guide step. The idle window after that tick runs it, and the next
+; tick generates the chunk. Waiting until the chunk is due keeps the
+; guide's view of the player as fresh as the synchronous step.
+(define (evo-guide-prepare!)
+  (if (and evo-guide-requested (not road-job) (not evo-guide-prepared))
+    (begin
+      (try (evo-guide-sync!) (catch (e) #f))
+      (set! evo-guide-prepared #t))
+    #f))
 
 (define (evo-guide-sync!)
   (if (not (embodied-evo-available?))
@@ -3396,7 +3412,12 @@
           learned
           (let ((ch (chunk-or-fallback
                       (begin
-                        (try (evo-guide-sync!) (catch (e) #f))
+                        ; The guide step re-derives its rules when the facts moved
+                        ; (~20 ms). The idle window usually ran it already; only
+                        ; step here when it did not.
+                        (if evo-guide-prepared
+                          (set! evo-guide-prepared #f)
+                          (try (evo-guide-sync!) (catch (e) #f)))
                         (course-chunk-embodied wave-on seed next-id band speed-now
                                                level-n level-bumps level-near level-overtakes
                                                level-streak evo-guide-st))
@@ -3472,6 +3493,20 @@
   (if staged-chunk
     #f
     (road-slice!)))
+
+(define (live-road-one!)
+  (cond
+    (staged-chunk #f)
+    ((and (not road-job) (not evo-guide-requested) (not evo-guide-prepared)
+          (embodied-evo-available?)
+          (> next-x (+ (player-x player) 40.0))
+          (not (and (pair? motif-pieces) (> motif-span 0.5) (= (modulo next-id 2) 1))))
+     (set! evo-guide-requested #t))
+    (else
+     (road-slice!)
+     ; A learned motif may generate the chunk without using the guide.
+     (set! evo-guide-requested #f)
+     (set! evo-guide-prepared #f))))
 
 ; Seconds of road in front of the runner. A fixed 42 m is only a few
 ; seconds once the pace is up, and a slow tick used to let the picture
@@ -3554,7 +3589,7 @@
                       (and (not road-job) (> next-x (+ from want))))
                 #t
                 (begin
-                  (road-one!)
+                  (if (= limit 1) (live-road-one!) (road-one!))
                   (loop (+ n 1))))))
           #t)
         (begin
@@ -3579,6 +3614,8 @@
   (publish-phrase! "motif-form" (motif-body motif-now)))
 
 (define (reset-run!)
+  (set! evo-guide-requested #f)
+  (set! evo-guide-prepared #f)
   (set! tick-effects (list))
   (gate-clear!)
   (set! late-notes (list))
@@ -12393,6 +12430,8 @@
   (try (explore-idle!) (catch (e) #f))
   (idle-part-next! "idle-late-notes")
   (flush-late-notes!)
+  (idle-part-next! "idle-evo-guide")
+  (evo-guide-prepare!)
   (idle-part-end!)
   ; One unit per idle window at the page's 50 ms cadence. A gate
   ; follow-up and an evolution step used to be able to stack in the
@@ -12966,6 +13005,23 @@
          (layout-form "(seq (ground 4.0) (gap 1.0) (ground 4.0))" (rules-hash))
          (check-roster "(pals (pal kitten mochi 0.95 0.62 0.35 hop))")
          (phrase-search "pals-form"))
+       (catch (e) #f))
+  ; The first calls above compile, but the tier JIT promotes a function
+  ; only after it has run hot. Physics steps and road slices reach that
+  ; point around the seventh tick, and the compiles landed inside that
+  ; tick (55-110 ms). Run the tick path here, then reset, so the
+  ; promotion happens before the port opens.
+  (try (begin
+         (reset-run!)
+         (let loop ((n 0))
+           (if (< n 120)
+             (begin
+               (one-step!)
+               (if (= (modulo n 12) 0)
+                 (begin (road-slice!) (road-slice!) (road-slice!))
+                 #f)
+               (loop (+ n 1)))))
+         (reset-run!))
        (catch (e) #f))
   (param-boot!)
   (boot-note! 95 "规则好了")
